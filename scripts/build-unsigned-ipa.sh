@@ -25,8 +25,8 @@ xcodebuild \
   CODE_SIGN_IDENTITY="" \
   build
 
-APP="$(find build/dd/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' -type d | head -1)"
-test -n "$APP" || { echo "Error: .app not found"; exit 1; }
+APP="build/dd/Build/Products/Release-iphoneos/RelaySync.app"
+test -d "$APP" || { echo "Error: RelaySync.app not found"; exit 1; }
 
 # Preserve widget & main app entitlements in replaceable ad-hoc signatures (inside-out) so SignTools carries them into the signed IPA.
 WIDGET_APPEX="$APP/PlugIns/RelaySyncWidget.appex"
