@@ -1,0 +1,49 @@
+name: Build Unsigned iOS IPA (SignTools)
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-ios:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read version from project.yml
+        id: ver
+        run: |
+          VER=$(grep -E 'MARKETING_VERSION:' project.yml | head -1 | sed -E 's/.*"([^"]+)".*/\1/')
+          BUILD=$(grep -E 'CURRENT_PROJECT_VERSION:' project.yml | head -1 | sed -E 's/.*"([^"]+)".*/\1/')
+          echo "version=${VER:-1.0.0}" >> "$GITHUB_OUTPUT"
+          echo "build=${BUILD:-1}" >> "$GITHUB_OUTPUT"
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Build & package SignTools-ready unsigned .ipa
+        run: |
+          chmod +x scripts/build-unsigned-ipa.sh
+          ./scripts/build-unsigned-ipa.sh
+          cp build/WhoopBevelSync-unsigned.ipa "build/RelaySync-v${{ steps.ver.outputs.version }}-unsigned.ipa"
+          ls -lh build/*.ipa
+
+      - name: Upload unsigned .ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: RelaySync-v${{ steps.ver.outputs.version }}-b${{ steps.ver.outputs.build }}-unsigned-ipa
+          path: build/RelaySync-v${{ steps.ver.outputs.version }}-unsigned.ipa
+          retention-days: 30
+
+      - name: Publish GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: build/RelaySync-v${{ steps.ver.outputs.version }}-unsigned.ipa
+          generate_release_notes: true

@@ -1,0 +1,6 @@
+// Default bundle identifier prefix & signing team.
+// Override in gitignored Config/BundleIdSecrets.xcconfig for TestFlight / Xcode signing.
+BUNDLE_ID_PREFIX = com.relaysync
+DEVELOPMENT_TEAM =
+
+#include? "BundleIdSecrets.xcconfig"

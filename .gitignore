@@ -1,0 +1,12 @@
+# Secrets & local signing overrides
+Config/BundleIdSecrets.xcconfig
+
+# Generated Xcode project & build artifacts
+WhoopBevelSync.xcodeproj/
+.build/
+DerivedData/
+build/
+*.ipa
+*.xcarchive
+*.xcuserstate
+.DS_Store
