@@ -2,7 +2,6 @@ name: Build Unsigned iOS IPA (SignTools)
 
 on:
   push:
-    branches: [main]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
@@ -34,14 +33,9 @@ jobs:
       - name: Generate Xcode project & run RelaySyncTests (QA gate)
         run: |
           xcodegen generate
-          SIM_ID=$(xcrun simctl list devices available --json | python3 -c '
-          import json, sys
-          data = json.load(sys.stdin)["devices"]
-          for rt in sorted(data.keys(), reverse=True):
-              for d in data[rt]:
-                  if d.get("isAvailable") and "iPhone" in d.get("name", ""):
-                      print(d["udid"]); sys.exit(0)
-          ')
+          SIM_ID=$(xcodebuild -showdestinations -project WhoopBevelSync.xcodeproj -scheme WhoopBevelSync 2>/dev/null \
+            | grep 'platform:iOS Simulator' | grep 'iPhone' | head -1 | sed -E 's/.*id:([^,}]+).*/\1/')
+          test -n "$SIM_ID" || { echo "No iPhone Simulator destination found"; xcodebuild -showdestinations -project WhoopBevelSync.xcodeproj -scheme WhoopBevelSync; exit 1; }
           echo "Running RelaySyncTests on simulator $SIM_ID"
           xcodebuild test \
             -project WhoopBevelSync.xcodeproj \
@@ -49,9 +43,9 @@ jobs:
             -destination "platform=iOS Simulator,id=$SIM_ID" \
             -configuration Debug \
             -derivedDataPath build/dd-test \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY=""
+            CODE_SIGNING_IDENTITY="-" \
+            CODE_SIGN_STYLE=Manual \
+            DEVELOPMENT_TEAM=""
 
       - name: Build & package SignTools-ready unsigned .ipa
         run: |
