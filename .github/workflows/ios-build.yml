@@ -27,6 +27,28 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
+      - name: Generate Xcode project & run RelaySyncTests (QA gate)
+        run: |
+          xcodegen generate
+          SIM_ID=$(xcrun simctl list devices available iPhone --json | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)["devices"]
+          for rt in sorted(data.keys(), reverse=True):
+              for d in data[rt]:
+                  if d.get("isAvailable") and "iPhone" in d.get("name", ""):
+                      print(d["udid"]); sys.exit(0)
+          ')
+          echo "Running RelaySyncTests on simulator $SIM_ID"
+          xcodebuild test \
+            -project WhoopBevelSync.xcodeproj \
+            -scheme WhoopBevelSync \
+            -destination "platform=iOS Simulator,id=$SIM_ID" \
+            -configuration Debug \
+            -derivedDataPath build/dd-test \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
       - name: Build & package SignTools-ready unsigned .ipa
         run: |
           chmod +x scripts/build-unsigned-ipa.sh

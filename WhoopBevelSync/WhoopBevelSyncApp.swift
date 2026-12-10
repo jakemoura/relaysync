@@ -20,7 +20,13 @@ struct WhoopBevelSyncApp: App {
                     switch newPhase {
                     case .active:
                         coordinator.health.refreshAuthStatus()
-                        Task { await coordinator.flushLiveToHealth() }
+                        Task {
+                            await coordinator.flushLiveToHealth()
+                            let lastFull = coordinator.health.lastFullWriteAt
+                            if lastFull == nil || Date().timeIntervalSince(lastFull!) > 15 * 60 {
+                                await coordinator.rescoreAndSyncFull(days: 3)
+                            }
+                        }
                     case .background:
                         coordinator.scheduleBackgroundTasks()
                         Task { await coordinator.flushLiveToHealth() }

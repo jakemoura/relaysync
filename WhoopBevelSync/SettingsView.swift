@@ -17,7 +17,7 @@ struct SettingsView: View {
         .background(AmbientGlassCanvas())
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(.hidden, for: .navigationBar)
+        .toolbarBackground(.automatic, for: .navigationBar)
         .toolbarColorScheme(.dark, for: .navigationBar)
     }
 

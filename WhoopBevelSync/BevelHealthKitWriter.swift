@@ -41,9 +41,9 @@ final class BevelHealthKitWriter: ObservableObject {
     // Cursor keys in UserDefaults so live writes stay fast & idempotent.
     private var hrCursorKey: String { "wbs.hrCursor.v1.\(deviceId)" }
     private var rrSeriesCursorKey: String { "wbs.rrSeriesCursor.v1.\(deviceId)" }
-    private var writtenRRBucketsKey: String { "wbs.writtenRRBuckets.v5.\(deviceId)" }
-    private var hrvCleanMigratedKey: String { "wbs.hrvCleanMigrated.v5.\(deviceId)" }
-    private var prunedSleepNightsKey: String { "wbs.prunedSleepNights.v5.\(deviceId)" }
+    private var writtenRRBucketsKey: String { "wbs.writtenRRBuckets.v6.\(deviceId)" }
+    private var hrvCleanMigratedKey: String { "wbs.hrvCleanMigrated.v6.\(deviceId)" }
+    private var prunedSleepNightsKey: String { "wbs.prunedSleepNights.v6.\(deviceId)" }
     private var stepCounterKey: String { "wbs.lastStepCounter.v1.\(deviceId)" }
     @Published private(set) var lastHRVFilterSummary: String = ""
 
@@ -305,8 +305,8 @@ final class BevelHealthKitWriter: ObservableObject {
 
         // Build scored sleep spans + deep-sleep spans (WHOOP / NOOP #141 style: anchor overnight
         // HRV to Slow-Wave / Deep sleep so REM & tossing/turning don't inflate Bevel RMSSD ~2x).
-        var sleepSpans: [(start: Int, end: Int)] = []
-        var deepSpans: [(start: Int, end: Int)] = []
+        var sleepSpans: [HRVExportPlanner.SleepSpan] = []
+        var deepSpans: [HRVExportPlanner.SleepSpan] = []
         if deepSleepHrvOnly && !sessions.isEmpty {
             let blocks = sessions.map { SleepStageTotals.NightBlock(start: $0.effectiveStartTs, end: $0.endTs) }
             let groups = SleepStageTotals.bridgedNightGroups(blocks, offsetSec: TimeZone.current.secondsFromGMT())
@@ -322,9 +322,9 @@ final class BevelHealthKitWriter: ObservableObject {
                     }
                 }
             for entry in HealthWriteback.mergedSleepPlan(groups: groups) {
-                sleepSpans.append((start: entry.spanStart, end: entry.spanEnd))
+                sleepSpans.append(HRVExportPlanner.SleepSpan(start: entry.spanStart, end: entry.spanEnd))
                 for seg in entry.intervals where seg.kind == .deep {
-                    deepSpans.append((start: seg.start, end: seg.end))
+                    deepSpans.append(HRVExportPlanner.SleepSpan(start: seg.start, end: seg.end))
                 }
             }
         }
@@ -347,15 +347,22 @@ final class BevelHealthKitWriter: ObservableObject {
                 .filter { $0 >= pruneFloor }
         )
 
-        // When a newly scored sleep night arrives after overnight live syncs, ALWAYS purge any
-        // earlier live buckets written inside that sleep span so only Deep / calm-sleep HRV remains.
+        // When a newly scored (or extended!) sleep night arrives after overnight live syncs,
+        // ALWAYS purge earlier live buckets inside [span.start, span.end] so only Deep / calm-sleep
+        // HRV remains. Keyed by "start-end" so a mid-night rescore (e.g. 2:45 AM) does NOT block
+        // re-pruning when the night finishes at wake (e.g. 6:54 AM).
         var prunedNights = Set(
-            (UserDefaults.standard.array(forKey: prunedSleepNightsKey) as? [Int] ?? [])
-                .filter { $0 >= pruneFloor }
+            (UserDefaults.standard.array(forKey: prunedSleepNightsKey) as? [String] ?? [])
+                .filter { key in
+                    guard let startStr = key.split(separator: "-").first,
+                          let startTs = Int(startStr) else { return false }
+                    return startTs >= pruneFloor
+                }
         )
         if deepSleepHrvOnly && !sleepSpans.isEmpty {
-            var prunedChanged = false
-            for span in sleepSpans where !prunedNights.contains(span.start) {
+            let pending = HRVExportPlanner.nightsNeedingPrune(sleepSpans: sleepSpans, alreadyPruned: prunedNights)
+            for item in pending {
+                let span = item.span
                 let spanPred = NSCompoundPredicate(andPredicateWithSubpredicates: [
                     HKQuery.predicateForObjects(from: HKSource.default()),
                     HKQuery.predicateForSamples(
@@ -370,79 +377,32 @@ final class BevelHealthKitWriter: ObservableObject {
                 if canWriteSDNN, let sdnnType {
                     deletedSDNN += (try? await healthStore.deleteObjects(of: sdnnType, predicate: spanPred)) ?? 0
                 }
-                // Allow filtered deep/calm buckets inside this span to be freshly written right below.
                 writtenBuckets = writtenBuckets.filter { $0 < span.start || $0 >= span.end }
-                prunedNights.insert(span.start)
-                prunedChanged = true
+                prunedNights.insert(item.key)
             }
-            if prunedChanged {
+            if !pending.isEmpty {
                 UserDefaults.standard.set(Array(prunedNights), forKey: prunedSleepNightsKey)
             }
         }
 
         // Group R-R intervals into 5-minute buckets.
-        var buckets: [Int: [RRInterval]] = [:]
+        var rawBuckets: [Int: [RRInterval]] = [:]
         for row in rrRows where (300...2000).contains(row.rrMs) {
             let bStart = (row.ts / windowSec) * windowSec
             guard !writtenBuckets.contains(bStart) else { continue }
-            buckets[bStart, default: []].append(row)
+            rawBuckets[bStart, default: []].append(row)
         }
 
-        // Apply WHOOP-style Deep/Calm Sleep filter per scored sleep span:
-        //  1. If explicit `.deep` stage intervals exist (full accel+HR staging), keep ONLY `.deep` buckets.
-        //  2. If NO `.deep` stages exist (Coexist / HR-only staging), keep the calmest 30% of in-sleep
-        //     buckets ranked by lowest HR-drift (5-min SDNN) & lowest HR — physiologically isolating
-        //     Slow-Wave / Deep sleep even without accelerometer data.
-        var keptSleepBuckets = 0
-        var droppedSleepBuckets = 0
-        if deepSleepHrvOnly && !sleepSpans.isEmpty {
-            for span in sleepSpans {
-                let inSpanKeys = buckets.keys.filter { bStart in
-                    let bMid = bStart + windowSec / 2
-                    return bMid >= span.start && bMid < span.end
-                }
-                guard !inSpanKeys.isEmpty else { continue }
-
-                let spanDeepKeys = inSpanKeys.filter { bStart in
-                    let bMid = bStart + windowSec / 2
-                    return deepSpans.contains { bMid >= $0.start && bMid < $0.end }
-                }
-
-                let allowedKeys: Set<Int>
-                if !spanDeepKeys.isEmpty {
-                    allowedKeys = Set(spanDeepKeys)
-                } else {
-                    // Coexist / HR-only fallback: rank in-sleep buckets by stillness/calmness
-                    // (low 5-min SDNN = steady HR, plus low HR = high meanNN). Keep the calmest 30%.
-                    var scored: [(key: Int, calmScore: Double)] = []
-                    for key in inSpanKeys {
-                        guard let rows = buckets[key], rows.count >= HRVAnalyzer.minBeats else { continue }
-                        let a = HRVAnalyzer.analyze(rows)
-                        guard a.nClean >= HRVAnalyzer.minBeats,
-                              let sdnn = a.sdnn,
-                              let meanNN = a.meanNN, meanNN > 0 else { continue }
-                        let meanHR = 60_000.0 / meanNN
-                        // Lower score = calmer slow-wave sleep (steady HR + lower BPM).
-                        let calmScore = sdnn + meanHR * 0.5
-                        scored.append((key: key, calmScore: calmScore))
-                    }
-                    scored.sort { $0.calmScore < $1.calmScore }
-                    let keepCount = max(4, Int((Double(scored.count) * 0.30).rounded(.up)))
-                    allowedKeys = Set(scored.prefix(keepCount).map(\.key))
-                }
-
-                for key in inSpanKeys {
-                    if allowedKeys.contains(key) {
-                        keptSleepBuckets += 1
-                    } else {
-                        buckets.removeValue(forKey: key)
-                        writtenBuckets.insert(key)
-                        droppedSleepBuckets += 1
-                    }
-                }
-            }
-        }
-        lastHRVFilterSummary = "del=\(deletedSeries)s/\(deletedSDNN)q spans=\(sleepSpans.count) deep=\(deepSpans.count) kept=\(keptSleepBuckets) drop=\(droppedSleepBuckets)"
+        let filtered = HRVExportPlanner.filterSleepBuckets(
+            buckets: rawBuckets,
+            sleepSpans: sleepSpans,
+            deepSpans: deepSpans,
+            windowSec: windowSec,
+            deepSleepHrvOnly: deepSleepHrvOnly
+        )
+        let buckets = filtered.kept
+        writtenBuckets.formUnion(filtered.droppedKeys)
+        lastHRVFilterSummary = "del=\(deletedSeries)s/\(deletedSDNN)q spans=\(sleepSpans.count) deep=\(deepSpans.count) kept=\(filtered.keptSleepCount) drop=\(filtered.droppedSleepCount)"
 
         var written = 0
 
@@ -462,95 +422,33 @@ final class BevelHealthKitWriter: ObservableObject {
             let endDate = Date(timeIntervalSince1970: TimeInterval(bEnd))
             var bucketOk = false
 
-            // 1. Write Malik 20% ectopic-filtered HKHeartbeatSeriesSample (for accurate Bevel RMSSD).
-            // Any rejected ectopic/artifact beat sets `precededByGap = true` on the next clean beat
-            // so Bevel never diffs across an artifact or optical dropout.
+            // 1. Write gap-packed, Malik 20% ectopic-filtered HKHeartbeatSeriesSample (for Bevel RMSSD).
             if canWriteSeries {
                 do {
-                    let rrValues = rows.map { Double($0.rrMs) }
-                    let radius = HRVAnalyzer.ectopicWindowRadius
-                    let threshold = HRVAnalyzer.ectopicThreshold
-
-                    let builder = HKHeartbeatSeriesBuilder(healthStore: healthStore, device: .local(), start: startDate)
-                    var elapsedSec: TimeInterval = 0
-                    var previousBeatTs: Int?
-                    var previousAcceptedRR: Double?
-                    var gapPending = false
-                    var cleanWritten = 0
-
-                    for i in 0..<rows.count {
-                        let rr = rrValues[i]
-                        let lo = max(0, i - radius)
-                        let hi = min(rows.count - 1, i + radius)
-                        let windowSorted = rrValues[lo...hi].sorted()
-                        let localMedian = windowSorted[windowSorted.count / 2]
-
-                        // Reject Malik >20% local-median outliers, WHOOP 500ms fill beats at rest,
-                        // and sudden >20% beat-to-beat jumps on adjacent beats.
-                        let tsGap = previousBeatTs.map { (rows[i].ts - $0) > 3 } ?? false
-                        let isOutlier = abs(rr - localMedian) / max(1.0, localMedian) > threshold
-                        let isRestFill = (rows[i].rrMs == 500 && localMedian > 600)
-                        let isJump = (!gapPending && !tsGap) && (previousAcceptedRR.map { abs(rr - $0) / max(1.0, $0) > threshold } ?? false)
-
-                        if isOutlier || isRestFill || isJump {
-                            gapPending = true
-                            continue
+                    let events = HRVExportPlanner.buildCleanBeatSeries(rows: rows, windowSec: windowSec)
+                    if events.count >= HRVAnalyzer.minBeats, let lastElapsed = events.last?.elapsedSec, lastElapsed > 10 {
+                        let builder = HKHeartbeatSeriesBuilder(healthStore: healthStore, device: .local(), start: startDate)
+                        for ev in events {
+                            try await builder.addHeartbeat(at: ev.elapsedSec, precededByGap: ev.precededByGap)
                         }
-
-                        // Advance elapsedSec ONLY for accepted clean beats so that even readers
-                        // that ignore `precededByGap` never see a giant 1.3-2.5s synthetic interval
-                        // spanning a rejected beat.
-                        let rrSec = rr / 1000.0
-                        elapsedSec += rrSec
-                        guard elapsedSec < TimeInterval(windowSec) else { break }
-
-                        let precededByGap = cleanWritten > 0 && (gapPending || tsGap)
-                        try await builder.addHeartbeat(at: elapsedSec, precededByGap: precededByGap)
-                        previousBeatTs = rows[i].ts
-                        previousAcceptedRR = rr
-                        gapPending = false
-                        cleanWritten += 1
-                    }
-
-                    if cleanWritten >= HRVAnalyzer.minBeats && elapsedSec > 10 {
                         try await builder.addMetadata([
-                            HKMetadataKeyExternalUUID: "wbs:hbseries:v5:\(bStart)",
+                            HKMetadataKeyExternalUUID: "wbs:hbseries:v6:\(bStart)",
                         ])
                         _ = try await builder.finishSeries()
                         written += 1
                         bucketOk = true
-                    } else {
-                        builder.discard()
                     }
                 } catch {
                     lastError = "Heartbeat series bucket \(bStart) failed: \(error.localizedDescription)"
                 }
             }
 
-            // 2. Write 5-minute SDNN sample using the median of 60-second sub-windows (matches
-            // Apple Watch's 60s SDNN window so slow REM HR drift doesn't inflate SDNN to 80-110ms).
+            // 2. Write 5-minute SDNN sample using the median of 60-second sub-windows (Apple Watch parity).
             if canWriteSDNN, let sdnnType {
-                var subSDNNs: [Double] = []
-                for subIdx in 0..<5 {
-                    let subStart = bStart + subIdx * 60
-                    let subEnd = subStart + 60
-                    let subRows = rows.filter { $0.ts >= subStart && $0.ts < subEnd }
-                    if subRows.count >= HRVAnalyzer.minBeats,
-                       let subSDNN = HRVAnalyzer.analyze(subRows).sdnn,
-                       subSDNN > 1, subSDNN < 400 {
-                        subSDNNs.append(subSDNN)
-                    }
-                }
-                let finalSDNN: Double? = {
-                    if !subSDNNs.isEmpty {
-                        let sorted = subSDNNs.sorted()
-                        return sorted[sorted.count / 2]
-                    }
-                    return analysis.sdnn
-                }()
+                let finalSDNN = HRVExportPlanner.compute60sMedianSDNN(rows: rows, bucketStart: bStart, fallback: analysis.sdnn)
                 if let sdnn = finalSDNN, sdnn > 1, sdnn < 400 {
                     do {
-                        let key = "wbs:sdnn5m:v5:\(bStart)"
+                        let key = "wbs:sdnn5m:v6:\(bStart)"
                         let sample = HKQuantitySample(
                             type: sdnnType,
                             quantity: HKQuantity(unit: .secondUnit(with: .milli), doubleValue: sdnn),
