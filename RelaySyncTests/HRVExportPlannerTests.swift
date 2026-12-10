@@ -202,4 +202,50 @@ final class HRVExportPlannerTests: XCTestCase {
         XCTAssertEqual(result.kept.count, 24)
         XCTAssertTrue(result.droppedKeys.isEmpty)
     }
+
+    func testSparseDeepSleepUnder20MinFallsBackToCalmest30Percent() {
+        let nightStart = 1_700_000_000
+        let nightEnd = nightStart + 8 * 3600 // 96 buckets
+        let span = HRVExportPlanner.SleepSpan(start: nightStart, end: nightEnd)
+        // Reproduces Dec 9–10 Coexist night: SleepStager only tagged 9 min of Deep sleep (1 bucket)
+        let tinyDeepSpan = HRVExportPlanner.SleepSpan(start: nightStart + 9000, end: nightStart + 9540)
+
+        var buckets: [Int: [RRInterval]] = [:]
+        for i in 0..<30 {
+            let bStart = nightStart + i * 300
+            buckets[bStart] = makeBucket(startTs: bStart, baseRRMs: 940, jitterMs: 14)
+        }
+        for i in 30..<96 {
+            let bStart = nightStart + i * 300
+            buckets[bStart] = makeBucket(startTs: bStart, baseRRMs: 780, jitterMs: 42)
+        }
+
+        let result = HRVExportPlanner.filterSleepBuckets(
+            buckets: buckets,
+            sleepSpans: [span],
+            deepSpans: [tinyDeepSpan],
+            windowSec: 300,
+            deepSleepHrvOnly: true
+        )
+
+        // Must NOT pin the entire night to 1 tiny Deep bucket; must fall back to calmest 30% (29 buckets)
+        XCTAssertEqual(result.keptSleepCount, 29)
+        XCTAssertEqual(result.droppedSleepCount, 67)
+    }
+
+    func testConsecutive500msRestFillBurstRejectedInBothBeatSeriesAndSDNN() {
+        let start = 1_700_000_000
+        var rows = makeBucket(startTs: start, baseRRMs: 880, jitterMs: 13, count: 260)
+        // Inject a burst of 6 consecutive WHOOP 5.0 500ms rest-fill beats (which fools a 5-beat local median!)
+        for idx in 80..<86 {
+            rows[idx] = RRInterval(ts: rows[idx].ts, rrMs: 500)
+        }
+
+        let events = HRVExportPlanner.buildCleanBeatSeries(rows: rows, windowSec: 300)
+        let rmssd = rawSeriesRMSSD(events)
+        XCTAssertLessThan(rmssd, 34.0, "Consecutive 500ms fill burst inflated beat-series RMSSD to \(rmssd)ms")
+
+        let sdnn = HRVExportPlanner.compute60sMedianSDNN(rows: rows, bucketStart: start, fallback: nil) ?? 0
+        XCTAssertLessThan(sdnn, 25.0, "Consecutive 500ms fill burst inflated 60s SDNN to \(sdnn)ms")
+    }
 }

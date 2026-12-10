@@ -41,10 +41,11 @@ final class BevelHealthKitWriter: ObservableObject {
     // Cursor keys in UserDefaults so live writes stay fast & idempotent.
     private var hrCursorKey: String { "wbs.hrCursor.v1.\(deviceId)" }
     private var rrSeriesCursorKey: String { "wbs.rrSeriesCursor.v1.\(deviceId)" }
-    private var writtenRRBucketsKey: String { "wbs.writtenRRBuckets.v6.\(deviceId)" }
-    private var hrvCleanMigratedKey: String { "wbs.hrvCleanMigrated.v6.\(deviceId)" }
-    private var prunedSleepNightsKey: String { "wbs.prunedSleepNights.v6.\(deviceId)" }
+    private var writtenRRBucketsKey: String { "wbs.writtenRRBuckets.v7.\(deviceId)" }
+    private var hrvCleanMigratedKey: String { "wbs.hrvCleanMigrated.v7.\(deviceId)" }
+    private var prunedSleepNightsKey: String { "wbs.prunedSleepNights.v7.\(deviceId)" }
     private var stepCounterKey: String { "wbs.lastStepCounter.v1.\(deviceId)" }
+    private var isWritingHRV = false
     @Published private(set) var lastHRVFilterSummary: String = ""
 
     /// Forces a clean purge + rewrite of the app's HRV series & SDNN on the next sync (e.g. when toggling Deep Sleep HRV).
@@ -268,6 +269,10 @@ final class BevelHealthKitWriter: ObservableObject {
         sessions: [CachedSleepSession] = [],
         deepSleepHrvOnly: Bool = true
     ) async throws -> Int {
+        guard !isWritingHRV else { return 0 }
+        isWritingHRV = true
+        defer { isWritingHRV = false }
+
         let seriesType = HKSeriesType.heartbeat()
         let sdnnType = HKQuantityType.quantityType(forIdentifier: .heartRateVariabilitySDNN)
         let canWriteSeries = healthStore.authorizationStatus(for: seriesType) == .sharingAuthorized
@@ -432,7 +437,7 @@ final class BevelHealthKitWriter: ObservableObject {
                             try await builder.addHeartbeat(at: ev.elapsedSec, precededByGap: ev.precededByGap)
                         }
                         try await builder.addMetadata([
-                            HKMetadataKeyExternalUUID: "wbs:hbseries:v6:\(bStart)",
+                            HKMetadataKeyExternalUUID: "wbs:hbseries:v7:\(bStart)",
                         ])
                         _ = try await builder.finishSeries()
                         written += 1
@@ -448,7 +453,7 @@ final class BevelHealthKitWriter: ObservableObject {
                 let finalSDNN = HRVExportPlanner.compute60sMedianSDNN(rows: rows, bucketStart: bStart, fallback: analysis.sdnn)
                 if let sdnn = finalSDNN, sdnn > 1, sdnn < 400 {
                     do {
-                        let key = "wbs:sdnn5m:v6:\(bStart)"
+                        let key = "wbs:sdnn5m:v7:\(bStart)"
                         let sample = HKQuantitySample(
                             type: sdnnType,
                             quantity: HKQuantity(unit: .secondUnit(with: .milli), doubleValue: sdnn),
@@ -625,9 +630,8 @@ final class BevelHealthKitWriter: ObservableObject {
             if let rhr = row.restingHr, rhr >= 25, rhr <= 140 {
                 add(.restingHeartRate, HKUnit.count().unitDivided(by: .minute()), Double(rhr), row.day, at)
             }
-            if let sdnn = row.avgSdnn, sdnn > 1, sdnn < 400 {
-                add(.heartRateVariabilitySDNN, .secondUnit(with: .milli), sdnn, row.day, at)
-            }
+            // Note: Do NOT write a separate nightly `avgSdnn` sample here — `writeHeartbeatSeriesAndSDNN`
+            // owns all `.heartRateVariabilitySDNN` writes using 60s-windowed SDNN + Deep/Calm filtering.
             if let spo2 = row.spo2Pct, spo2 >= 70, spo2 <= 100 {
                 add(.oxygenSaturation, .percent(), spo2 / 100.0, row.day, at)
             }
