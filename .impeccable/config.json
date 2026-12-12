@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "nested-cards",
+        "value": "*",
+        "files": [
+          "/opt/data/projects/whoop-bevel-sync/preview/relaysync-preview.html"
+        ],
+        "createdAt": "2026-12-12T04:52:37.391Z",
+        "reason": "Device-frame iPhone mockup fixture: outer .phone bezel simulates the iOS viewport, not a nested UI card"
+      }
+    ]
+  }
+}

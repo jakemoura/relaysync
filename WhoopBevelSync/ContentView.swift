@@ -89,7 +89,7 @@ struct ContentView: View {
                 HStack(spacing: 5) {
                     Image(systemName: batteryIconName(for: battery))
                         .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(lowBattery ? DesignTokens.signalWarn : DesignTokens.inkSecondary)
+                        .foregroundStyle(lowBattery ? DesignTokens.signalWarn : DesignTokens.signalLive)
                     Text(battery.map { "\($0)%" } ?? "—")
                         .font(DesignTokens.microFont.monospacedDigit())
                         .foregroundStyle(lowBattery ? DesignTokens.signalWarn : DesignTokens.inkPrimary)
@@ -100,35 +100,49 @@ struct ContentView: View {
                 .overlay(Capsule().strokeBorder(DesignTokens.hairline, lineWidth: 1))
             }
 
-            // Sculpted 240° Live Heart Rate Dial
-            BiometricDialView(
-                bpm: coordinator.ble.liveHeartRate,
-                isLive: isLive,
-                statusCaption: isLive ? "WHOOP 5.0 · 1 Hz" : "Strap idle"
-            )
-            .padding(.top, 6)
+            // Heartbeat Hero + Paired HRV Readouts (cardiac pulse, no dial)
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 7) {
+                        HeartbeatPulseIcon(isLive: isLive, accent: DesignTokens.signalTeal)
+                        Text("Heart rate")
+                            .font(DesignTokens.captionFont.weight(.medium))
+                            .foregroundStyle(DesignTokens.inkSecondary)
+                    }
 
-            // Paired HRV strip (RMSSD | SDNN)
-            HStack(spacing: 0) {
-                hrvReadoutColumn(
-                    label: "Beat HRV (RMSSD)",
-                    value: coordinator.rollingRmssdMs.map { "\(Int($0.rounded()))" } ?? "—",
-                    accent: DesignTokens.signalTeal
-                )
-                Rectangle()
-                    .fill(DesignTokens.hairline)
-                    .frame(width: 1, height: 36)
-                hrvReadoutColumn(
-                    label: "Window HRV (SDNN)",
-                    value: coordinator.rollingSdnnMs.map { "\(Int($0.rounded()))" } ?? "—",
-                    accent: DesignTokens.signalCool
-                )
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(coordinator.ble.liveHeartRate.map { "\($0)" } ?? "—")
+                            .font(.system(size: 64, weight: .light, design: .default).monospacedDigit())
+                            .tracking(-2.4)
+                            .foregroundStyle(DesignTokens.inkPrimary)
+                            .contentTransition(.numericText())
+                            .animation(.easeOut(duration: 0.2), value: coordinator.ble.liveHeartRate)
+                        Text("bpm")
+                            .font(DesignTokens.bodyFont)
+                            .foregroundStyle(DesignTokens.inkTertiary)
+                    }
+                }
+
+                Spacer(minLength: 8)
+
+                VStack(alignment: .trailing, spacing: 12) {
+                    hrvStackedReadout(
+                        label: "Beat HRV · RMSSD",
+                        value: coordinator.rollingRmssdMs.map { "\(Int($0.rounded()))" } ?? "—",
+                        accent: DesignTokens.signalTeal
+                    )
+                    hrvStackedReadout(
+                        label: "Window · SDNN",
+                        value: coordinator.rollingSdnnMs.map { "\(Int($0.rounded()))" } ?? "—",
+                        accent: DesignTokens.signalCool
+                    )
+                }
             }
-            .padding(.top, 4)
+            .padding(.top, 18)
             .padding(.bottom, 14)
 
-            // Live Heart Rate Spline Ribbon
-            LiveRhythmRibbon(samples: coordinator.liveHRHistory)
+            // Live 1 Hz Cardiac Rhythm Waveform
+            LiveRhythmWaveform(samples: coordinator.liveHRHistory, isLive: isLive)
                 .padding(.bottom, 16)
 
             Rectangle()
@@ -171,8 +185,8 @@ struct ContentView: View {
         .instrumentPanel(glowTint: isLive ? DesignTokens.signalTeal : nil)
     }
 
-    private func hrvReadoutColumn(label: String, value: String, accent: Color) -> some View {
-        VStack(spacing: 3) {
+    private func hrvStackedReadout(label: String, value: String, accent: Color) -> some View {
+        VStack(alignment: .trailing, spacing: 2) {
             HStack(spacing: 5) {
                 Circle()
                     .fill(accent)
@@ -190,7 +204,6 @@ struct ContentView: View {
                     .foregroundStyle(DesignTokens.inkTertiary)
             }
         }
-        .frame(maxWidth: .infinity)
     }
 
     private func batteryIconName(for pct: Int?) -> String {
@@ -348,11 +361,11 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - Smart Haptic Alarm Card + 1-Tap Ad-Hoc Presets
+    // MARK: - Smart Haptic Alarm Card + 1-Tap Quick Timers
 
     private var smartAlarmCard: some View {
         let next = coordinator.alarm.nextWake()
-        let activeAdHocCount = coordinator.alarm.oneTimeAlarms.filter { $0.enabled && $0.fireDate > Date() }.count
+        let activeOneTimeCount = coordinator.alarm.oneTimeAlarms.filter { $0.enabled && $0.fireDate > Date() }.count
 
         return VStack(alignment: .leading, spacing: 14) {
             NavigationLink {
@@ -367,8 +380,8 @@ struct ContentView: View {
                             Text("Smart haptic alarm")
                                 .font(DesignTokens.sectionTitle)
                                 .foregroundStyle(DesignTokens.inkPrimary)
-                            if activeAdHocCount > 0 {
-                                Text("\(activeAdHocCount) ad-hoc")
+                            if activeOneTimeCount > 0 {
+                                Text("\(activeOneTimeCount) one-time")
                                     .font(.system(size: 10.5, weight: .medium))
                                     .foregroundStyle(DesignTokens.signalWarn)
                                     .padding(.horizontal, 7)
@@ -398,7 +411,7 @@ struct ContentView: View {
                             .padding(.vertical, 4)
                             .background(Capsule().fill(DesignTokens.signalWarnSoft))
                     } else if next != nil {
-                        Text(coordinator.alarm.strapArmedFor != nil ? "RTC Armed" : "Armed")
+                        Text(coordinator.alarm.strapArmedFor != nil ? "On Strap" : "Armed")
                             .font(DesignTokens.microFont)
                             .foregroundStyle(DesignTokens.signalLive)
                             .padding(.horizontal, 9)
@@ -415,18 +428,18 @@ struct ContentView: View {
 
             Rectangle().fill(DesignTokens.hairline).frame(height: 1)
 
-            // Quick Ad-Hoc 1-tap preset rail (matches Orion Deck's 4-column pill strip)
+            // Quick 1-tap one-time timers & custom alarm shortcut
             HStack(spacing: 8) {
-                quickAdHocButton(title: "20m Nap", icon: "moon.zzz", tint: DesignTokens.signalMoon) {
+                quickTimerButton(title: "20m Nap", icon: "moon.zzz", tint: DesignTokens.signalMoon) {
                     coordinator.alarm.addQuickAdHocAlarm(minutes: 20, label: "20m Nap")
                 }
-                quickAdHocButton(title: "45m", icon: "timer", tint: DesignTokens.signalCool) {
+                quickTimerButton(title: "45m", icon: "timer", tint: DesignTokens.signalCool) {
                     coordinator.alarm.addQuickAdHocAlarm(minutes: 45, label: "45m Timer")
                 }
-                quickAdHocButton(title: "60m", icon: "clock", tint: DesignTokens.signalTeal) {
+                quickTimerButton(title: "60m", icon: "clock", tint: DesignTokens.signalTeal) {
                     coordinator.alarm.addQuickAdHocAlarm(minutes: 60, label: "60m Timer")
                 }
-                quickAdHocButton(title: "Custom", icon: "plus", tint: DesignTokens.signalWarn) {
+                quickTimerButton(title: "Custom", icon: "plus", tint: DesignTokens.signalWarn) {
                     openCustomAlarmSheet = true
                 }
             }
@@ -435,7 +448,7 @@ struct ContentView: View {
         .instrumentPanel()
     }
 
-    private func quickAdHocButton(title: String, icon: String, tint: Color, action: @escaping () -> Void) -> some View {
+    private func quickTimerButton(title: String, icon: String, tint: Color, action: @escaping () -> Void) -> some View {
         Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             action()

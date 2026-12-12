@@ -653,4 +653,19 @@ extension Whoop5BLEClient: CBPeripheralDelegate {
             }
         }
     }
+
+    // MARK: - Simulator Preview Mock Helper
+
+    /// Populates realistic live strap telemetry when launched with `-PREVIEW_MOCK` via `./scripts/preview-sim.sh`.
+    func applyPreviewMock(bpm: Int) {
+        state = .connected
+        strapName = "WHOOP 5.0"
+        firmwareVersion = "50.35.4.0"
+        serialNumber = "W5-PREVIEW-01"
+        batteryPct = 59
+        liveHeartRate = bpm
+        lastFrameAt = Date()
+        lastOffloadAt = Date().addingTimeInterval(-600)
+        bondingHint = nil
+    }
 }

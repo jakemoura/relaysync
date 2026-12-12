@@ -82,7 +82,7 @@ struct SmartAlarmView: View {
                         Circle()
                             .fill(DesignTokens.signalLive)
                             .frame(width: 6, height: 6)
-                        Text("RTC Armed")
+                        Text("On Strap")
                             .font(DesignTokens.microFont)
                             .foregroundStyle(DesignTokens.signalLive)
                     }
@@ -150,16 +150,16 @@ struct SmartAlarmView: View {
         .instrumentPanel(glowTint: next != nil ? DesignTokens.signalWarn : nil)
     }
 
-    // MARK: - Ad-Hoc / One-Time Alarms
+    // MARK: - One-Time Alarms
 
     private var adHocAlarmsCard: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .firstTextBaseline) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Ad-hoc alarms")
+                    Text("One-time alarms")
                         .font(DesignTokens.sectionTitle)
                         .foregroundStyle(DesignTokens.inkPrimary)
-                    Text("One-time alarms & timers · Auto-disarm after firing")
+                    Text("Quick timers & single wakes · Auto-disarm after firing")
                         .font(DesignTokens.microFont)
                         .foregroundStyle(DesignTokens.inkTertiary)
                 }
@@ -484,7 +484,7 @@ struct SmartAlarmView: View {
             }
             .pickerStyle(.segmented)
 
-            Text("Applied when RelaySync triggers the smart wake window or ad-hoc alarms over Bluetooth.")
+            Text("Applied when RelaySync triggers smart wake windows or one-time alarms over Bluetooth.")
                 .font(DesignTokens.microFont)
                 .foregroundStyle(DesignTokens.inkTertiary)
         }
@@ -529,10 +529,10 @@ struct SmartAlarmView: View {
 
     private var howItWorksCard: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Two-layer hardware wake")
+            Text("Two-layer wrist wake")
                 .font(DesignTokens.sectionTitle)
                 .foregroundStyle(DesignTokens.inkPrimary)
-            Text("1. Hardware RTC backup: RelaySync arms the earliest upcoming alarm (ad-hoc or recurring) directly on your WHOOP 5.0 internal clock so it always buzzes even if iOS pauses the app.")
+            Text("1. Built-in strap clock backup: RelaySync saves your earliest upcoming alarm directly onto your WHOOP 5.0 strap so it still buzzes even if your iPhone disconnects or pauses the app overnight.")
                 .font(DesignTokens.captionFont)
                 .foregroundStyle(DesignTokens.inkSecondary)
             Text("2. Smart light-sleep window: When a smart window is enabled, RelaySync watches your live heart rate rise above your overnight baseline and wakes you smoothly during light sleep.")

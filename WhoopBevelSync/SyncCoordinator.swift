@@ -92,7 +92,9 @@ final class SyncCoordinator: ObservableObject {
     private var liveRRBuffer: [RRInterval] = []
     private var rollingRRWindow: [Double] = []
     private var liveFlushTimer: Timer?
+    private var previewMockTimer: Timer?
     private var cancellables = Set<AnyCancellable>()
+    private let isPreviewMockMode = ProcessInfo.processInfo.arguments.contains("-PREVIEW_MOCK")
 
     init() {
         self.alarm = SmartAlarmController(ble: ble)
@@ -144,8 +146,58 @@ final class SyncCoordinator: ObservableObject {
             self?.appendLog(msg)
         }
 
-        wireBLECallbacks()
-        Task { await openStoreAndStart() }
+        if isPreviewMockMode {
+            startPreviewMockMode()
+        } else {
+            wireBLECallbacks()
+            Task { await openStoreAndStart() }
+        }
+    }
+
+    private func startPreviewMockMode() {
+        ble.applyPreviewMock(bpm: 64)
+        health.applyPreviewMock()
+        alarm.applyPreviewMock()
+        rollingRmssdMs = 40
+        rollingSdnnMs = 44
+        liveHRHistory = [62, 63, 61, 60, 62, 65, 67, 66, 64, 63, 61, 60, 59, 60, 62, 64, 68, 71, 69, 66, 65, 63, 62, 64, 65, 63, 62, 64, 66, 65, 64]
+        diagHR24h = 84_120
+        diagRR24h = 89_450
+        latestDaily = DailyMetric(
+            day: BevelHealthKitWriter.dayString(Date()),
+            totalSleepMin: 449,
+            efficiency: 0.94,
+            deepMin: 88,
+            remMin: 104,
+            lightMin: 257,
+            disturbances: 4,
+            restingHr: 66,
+            avgHrv: 40,
+            recovery: 66,
+            strain: 6.2,
+            exerciseCount: 0,
+            spo2Pct: 96.9,
+            skinTempDevC: 0.1,
+            respRateBpm: 13.8,
+            steps: 2627,
+            activeKcalEst: 412,
+            avgSdnn: 44,
+            skinTempC: 34.28
+        )
+        appendLog("Preview mock mode active (live 1 Hz simulated stream).")
+        previewMockTimer = Timer.scheduledTimer(withTimeInterval: 1.4, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                let prev = self.liveHRHistory.last ?? 64
+                let delta = Int.random(in: -2...2)
+                let next = min(76, max(56, prev + delta))
+                self.liveHRHistory.append(next)
+                if self.liveHRHistory.count > 36 {
+                    self.liveHRHistory.removeFirst(self.liveHRHistory.count - 36)
+                }
+                self.ble.applyPreviewMock(bpm: next)
+            }
+        }
     }
 
     // MARK: - Bootstrap

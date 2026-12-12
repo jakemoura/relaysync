@@ -727,4 +727,13 @@ final class BevelHealthKitWriter: ObservableObject {
     static func date(from day: String) -> Date? {
         dayFormatter.date(from: day)
     }
+
+    /// Populates realistic HealthKit status when launched with `-PREVIEW_MOCK` via `./scripts/preview-sim.sh`.
+    func applyPreviewMock() {
+        authState = .authorized
+        lastLiveWriteAt = Date().addingTimeInterval(-42)
+        lastFullWriteAt = Date().addingTimeInterval(-840)
+        liveSamplesWrittenToday = 35_377
+        lastError = nil
+    }
 }

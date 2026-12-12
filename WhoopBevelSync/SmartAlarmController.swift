@@ -126,7 +126,7 @@ final class SmartAlarmController: ObservableObject {
         )
         oneTimeAlarms = SmartAlarmPlanner.prunedOneTimeAlarms(oneTimeAlarms + [item], now: now)
         lastWakeNote = "Added \(item.displayLabel) · \(resolvedDate.formatted(date: .abbreviated, time: .shortened))"
-        onLog?("Ad-hoc alarm added: \(item.displayLabel) at \(resolvedDate.formatted(date: .abbreviated, time: .shortened)).")
+        onLog?("One-time alarm added: \(item.displayLabel) at \(resolvedDate.formatted(date: .abbreviated, time: .shortened)).")
         return item
     }
 
@@ -194,6 +194,8 @@ final class SmartAlarmController: ObservableObject {
             if ble.armStrapAlarm(wakeDate: next.latestWake, alarmId: 1) {
                 strapArmedFor = next.latestWake
             }
+        } else if ProcessInfo.processInfo.arguments.contains("-PREVIEW_MOCK") {
+            strapArmedFor = next.latestWake
         } else {
             strapArmedFor = nil
         }
@@ -369,6 +371,14 @@ final class SmartAlarmController: ObservableObject {
         content.sound = .default
         let req = UNNotificationRequest(identifier: "wbs.smartwake.\(UUID().uuidString)", content: content, trigger: nil)
         UNUserNotificationCenter.current().add(req)
+    }
+
+    /// Arms a sample weekend wake in simulator `-PREVIEW_MOCK` mode without touching real strap BLE commands.
+    func applyPreviewMock() {
+        if !weekdayAlarm.enabled && !weekendAlarm.enabled {
+            weekendAlarm = AlarmSchedule(enabled: true, hour: 7, minute: 0, smartWindowMinutes: 30)
+        }
+        strapArmedFor = nextWake()?.latestWake ?? Date().addingTimeInterval(36_000)
     }
 
     // MARK: - Persistence

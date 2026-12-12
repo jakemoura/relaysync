@@ -1,7 +1,7 @@
 # RelaySync — Design System (`DESIGN.md`)
 
 ## Visual World
-**Nocturnal obsidian hardware instrument** (Operate mode), aligned with Orion Deck's calm bedside/wearable aesthetic: deep `#070709` obsidian canvas, sculpted dark obsidian panels (`#15151B → #0D0D12`) with crisp top specular hairlines, warm parchment ivory ink (`#F3F2EE`), a sculptural 240° live Heart Rate dial + smooth rhythm spline, and restrained nocturnal semantic signals.
+**Nocturnal obsidian biometric instrument** (Operate mode), aligned with Orion Deck's calm bedside/wearable aesthetic: deep `#070709` obsidian canvas, sculpted dark obsidian panels (`#15151B → #0D0D12`) with crisp top specular hairlines, warm parchment ivory ink (`#F3F2EE`), a live pulsing heartbeat hero paired with a smooth 1 Hz cardiac rhythm waveform (never a rotary dial), and restrained nocturnal semantic signals.
 
 ## Color Tokens
 | Token | Hex / Value | Role |

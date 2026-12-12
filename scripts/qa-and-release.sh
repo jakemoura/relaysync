@@ -44,6 +44,7 @@ SIM_ID=$(xcodebuild -showdestinations -project WhoopBevelSync.xcodeproj -scheme 
 test -n "$SIM_ID" || { echo "Error: No iPhone Simulator destination found."; exit 1; }
 
 echo "==> Running RelaySyncTests on simulator $SIM_ID..."
+xcrun simctl boot "$SIM_ID" 2>/dev/null || true
 xcodebuild test \
   -project WhoopBevelSync.xcodeproj \
   -scheme WhoopBevelSync \
