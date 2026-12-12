@@ -1,4 +1,4 @@
-name: Build Unsigned iOS IPA (SignTools)
+name: Build Unsigned Sideload IPA
 
 on:
   push:
@@ -47,7 +47,7 @@ jobs:
             CODE_SIGN_STYLE=Manual \
             DEVELOPMENT_TEAM=""
 
-      - name: Build & package SignTools-ready unsigned .ipa
+      - name: Build & package the unsigned sideload .ipa
         run: |
           chmod +x scripts/build-unsigned-ipa.sh
           ./scripts/build-unsigned-ipa.sh

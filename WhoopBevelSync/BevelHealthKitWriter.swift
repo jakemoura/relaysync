@@ -35,7 +35,22 @@ final class BevelHealthKitWriter: ObservableObject {
     @Published private(set) var writtenHRVBucketCount: Int = 0
     @Published private(set) var lastError: String?
 
-    private let healthStore = HKHealthStore()
+    private static let installedSyncRoute: HealthSyncRoute = {
+        #if targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("-PREVIEW_SHORTCUTS") {
+            return .shortcuts
+        }
+        #endif
+        let profileURL = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision")
+        let profileData = profileURL.flatMap { try? Data(contentsOf: $0) }
+        return HealthSyncRoute.resolve(
+            profileData: profileData,
+            healthDataAvailable: HKHealthStore.isHealthDataAvailable()
+        )
+    }()
+
+    let syncRoute: HealthSyncRoute
+    private lazy var healthStore = HKHealthStore()
     private(set) var deviceId: String
 
     /// Updates the active HealthKit cursor namespace when switching between WHOOP 4.0 and 5.0 / MG.
@@ -68,11 +83,8 @@ final class BevelHealthKitWriter: ObservableObject {
 
     init(deviceId: String) {
         self.deviceId = deviceId
-        if RelaySyncBuild.isFreeEdition || !HKHealthStore.isHealthDataAvailable() {
-            authState = .unavailable
-        } else {
-            refreshAuthStatus()
-        }
+        syncRoute = Self.installedSyncRoute
+        refreshAuthStatus()
     }
 
     private var shareTypes: Set<HKSampleType> {
@@ -104,7 +116,7 @@ final class BevelHealthKitWriter: ObservableObject {
     }
 
     func requestAuthorization() async {
-        guard !RelaySyncBuild.isFreeEdition, HKHealthStore.isHealthDataAvailable() else {
+        guard syncRoute == .direct else {
             authState = .unavailable
             return
         }
@@ -119,7 +131,7 @@ final class BevelHealthKitWriter: ObservableObject {
     }
 
     func refreshAuthStatus() {
-        guard !RelaySyncBuild.isFreeEdition, HKHealthStore.isHealthDataAvailable() else {
+        guard syncRoute == .direct else {
             authState = .unavailable
             return
         }
@@ -134,7 +146,6 @@ final class BevelHealthKitWriter: ObservableObject {
     /// Flush recent 1-min Heart Rate buckets, beat-to-beat `HKHeartbeatSeriesSample`,
     /// 5-min HRV (RMSSD for WHOOP/Bevel parity, or 60s-median SDNN), and incremental steps to Apple Health.
     func writeLiveIncrement(store: WhoopStore, exportHrvAsRmssd: Bool = true) async -> Int {
-        guard !RelaySyncBuild.isFreeEdition else { return 0 }
         refreshAuthStatus()
         guard authState == .authorized else { return 0 }
 
@@ -172,7 +183,6 @@ final class BevelHealthKitWriter: ObservableObject {
         deepSleepHrvOnly: Bool = true,
         exportHrvAsRmssd: Bool = true
     ) async {
-        guard !RelaySyncBuild.isFreeEdition else { return }
         refreshAuthStatus()
         guard authState == .authorized else { return }
 

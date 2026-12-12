@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Builds a SignTools-ready unsigned iOS .ipa locally on macOS.
+# Builds the single unsigned iOS .ipa for sideloading on macOS.
 # Output: build/RelaySync-unsigned.ipa
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
@@ -28,17 +28,29 @@ xcodebuild \
 APP="build/dd/Build/Products/Release-iphoneos/RelaySync.app"
 test -d "$APP" || { echo "Error: RelaySync.app not found"; exit 1; }
 
-# Preserve widget & main app entitlements in replaceable ad-hoc signatures (inside-out) so SignTools carries them into the signed IPA.
 WIDGET_APPEX="$APP/PlugIns/RelaySyncWidget.appex"
-if [[ -d "$WIDGET_APPEX" ]]; then
-  codesign --force --sign - \
-    --entitlements RelaySyncWidget/RelaySyncWidget.entitlements \
-    "$WIDGET_APPEX"
+test -d "$WIDGET_APPEX" || { echo "Error: RelaySyncWidget.appex not found" >&2; exit 1; }
+
+# The generated entitlements contain build variables; ad-hoc codesign does not expand them.
+PLIST_BUDDY=/usr/libexec/PlistBuddy
+APP_GROUP=$("$PLIST_BUDDY" -c 'Print :AppGroupID' "$APP/Info.plist")
+WIDGET_GROUP=$("$PLIST_BUDDY" -c 'Print :AppGroupID' "$WIDGET_APPEX/Info.plist")
+if [[ -z "$APP_GROUP" || "$APP_GROUP" != "$WIDGET_GROUP" || "$APP_GROUP" == *'$('* ]]; then
+  echo "Error: the app and widget must have the same resolved App Group ID" >&2
+  exit 1
 fi
 
-codesign --force --sign - \
-  --entitlements WhoopBevelSync/Resources/WhoopBevelSync.entitlements \
-  "$APP"
+ENTITLEMENTS_DIR="$(mktemp -d)"
+trap 'rm -f -- "$ENTITLEMENTS_DIR/app.plist" "$ENTITLEMENTS_DIR/widget.plist"; rmdir -- "$ENTITLEMENTS_DIR"' EXIT
+cp WhoopBevelSync/Resources/WhoopBevelSync.entitlements "$ENTITLEMENTS_DIR/app.plist"
+cp RelaySyncWidget/RelaySyncWidget.entitlements "$ENTITLEMENTS_DIR/widget.plist"
+for plist in "$ENTITLEMENTS_DIR/app.plist" "$ENTITLEMENTS_DIR/widget.plist"; do
+  "$PLIST_BUDDY" -c "Set :com.apple.security.application-groups:0 $APP_GROUP" "$plist"
+done
+
+# Leave capability templates in replaceable signatures, signing inside-out.
+codesign --force --sign - --entitlements "$ENTITLEMENTS_DIR/widget.plist" "$WIDGET_APPEX"
+codesign --force --sign - --entitlements "$ENTITLEMENTS_DIR/app.plist" "$APP"
 
 rm -rf build/Payload build/RelaySync-unsigned.ipa build/WhoopBevelSync-unsigned.ipa
 mkdir -p build/Payload
@@ -46,4 +58,4 @@ cp -R "$APP" build/Payload/
 (cd build && zip -qr RelaySync-unsigned.ipa Payload)
 
 echo ""
-echo "Ready for SignTools: $ROOT_DIR/build/RelaySync-unsigned.ipa"
+echo "Ready to re-sign for sideloading: $ROOT_DIR/build/RelaySync-unsigned.ipa"

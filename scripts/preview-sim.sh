@@ -6,10 +6,10 @@ set -euo pipefail
 # in ~10 seconds without signing or sideloading onto an iPhone.
 #
 # Usage:
-#   ./scripts/preview-sim.sh                      # Full Edition dashboard
-#   ./scripts/preview-sim.sh --onboarding         # Full Edition starting at Onboarding Step 1
-#   ./scripts/preview-sim.sh --free               # Free (Shortcuts) Edition dashboard
-#   ./scripts/preview-sim.sh --free --onboarding  # Free Edition starting at Onboarding Step 1
+#   ./scripts/preview-sim.sh                      # Direct Apple Health dashboard
+#   ./scripts/preview-sim.sh --onboarding         # Start at Onboarding Step 1
+#   ./scripts/preview-sim.sh --free               # Preview the Shortcuts fallback
+#   ./scripts/preview-sim.sh --free --onboarding  # Preview Shortcuts onboarding
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"
@@ -22,9 +22,7 @@ LAUNCH_ARGS=(-PREVIEW_MOCK)
 for arg in "$@"; do
   case "$arg" in
     --free)
-      SCHEME="RelaySyncFree"
-      BUNDLE_ID="com.relaysync.free"
-      APP_NAME="RelaySyncFree.app"
+      LAUNCH_ARGS+=(-PREVIEW_SHORTCUTS)
       ;;
     --onboarding)
       LAUNCH_ARGS+=(-PREVIEW_ONBOARDING)

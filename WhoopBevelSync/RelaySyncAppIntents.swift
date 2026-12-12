@@ -3,8 +3,7 @@ import Foundation
 import WhoopProtocol
 import WhoopStore
 
-/// Native Apple Shortcuts action (`AppIntent`) that works on **both** Paid Developer builds
-/// and **Free Apple ID** sideloaded builds (`RelaySyncFree`, zero paid entitlements!).
+/// Native Apple Shortcuts action (`AppIntent`) that does not require direct HealthKit access.
 ///
 /// Running this action inside an Apple Shortcut (including a "When Bevel is Opened"
 /// Personal Automation with Run Immediately = ON) refreshes `Documents/relaysync_sync.json`

@@ -3,17 +3,6 @@ import WhoopProtocol
 import WhoopStore
 import StrandAnalytics
 
-/// Compile-time edition flag so `RelaySyncFree` (Free Apple ID / AltStore / SideStore)
-/// runs with zero HealthKit or App Group entitlements while sharing 100% of the BLE,
-/// SQLite, sleep-staging, HRV, and smart-alarm engine.
-enum RelaySyncBuild {
-    #if RELAYSYNC_FREE
-    static let isFreeEdition = true
-    #else
-    static let isFreeEdition = false
-    #endif
-}
-
 // MARK: - Shortcuts JSON Schema (designed for Apple Shortcuts `Get Dictionary from Input`)
 
 /// One scalar biometric sample formatted for Apple Shortcuts `Log Health Sample`.

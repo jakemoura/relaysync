@@ -1,5 +1,7 @@
 # TestFlight Deployment Guide — RelaySync
 
+TestFlight is the recommended install for testers. Archive the same `RelaySync` scheme used to build the sideload IPA, but let Xcode sign it for App Store Connect. Do not upload the unsigned GitHub IPA.
+
 Everything in this project is preconfigured for Apple TestFlight:
 - **Neutral display name (`RelaySync`)** & trademark-clean permission prompts
 - **`ITSAppUsesNonExemptEncryption = false`** (skips Export Compliance holds automatically)
@@ -12,7 +14,8 @@ Everything in this project is preconfigured for Apple TestFlight:
 1. Sign into **Xcode → Settings → Accounts** with your Apple Developer account.
 2. Create an App ID at [developer.apple.com/account/resources/identifiers](https://developer.apple.com/account/resources/identifiers/list):
    - **Bundle ID:** `<your-prefix>.app` (e.g. `com.example.relaysync.app`)
-   - **Capabilities:** check **HealthKit**
+   - **Capabilities:** enable **HealthKit**, including **Background Delivery**, and **App Groups**.
+   - Register the widget with `<your-prefix>.app.widget` and configure both IDs to use `group.<your-prefix>.shared`. Keep existing identifiers if this is an update.
 3. Create the app in [appstoreconnect.apple.com](https://appstoreconnect.apple.com) → **Apps → + New App**:
    - **Platform:** iOS
    - **Name:** `RelaySync` (or any unique neutral name you want)
@@ -26,6 +29,8 @@ Everything in this project is preconfigured for Apple TestFlight:
 
 ## Archive & upload to TestFlight
 
+Use a supported stable Xcode version on macOS. Check that the version and build in `project.yml` are eligible for your existing App Store Connect record.
+
 Run either:
 ```bash
 ./scripts/upload-testflight.sh          # CLI archive + direct upload
@@ -34,6 +39,10 @@ or if you prefer clicking **Distribute App** in Xcode's GUI:
 ```bash
 ./scripts/upload-testflight.sh --open   # archives and opens Xcode Organizer
 ```
+
+For the first build after a signing change, validate the archive in Xcode Organizer before uploading. Once TestFlight finishes processing, install it on an iPhone and confirm that onboarding offers direct Apple Health access, sync writes a sample after permission is granted, and the widget can read its shared data. Denying the Health permission should keep the Health access guidance, not switch to Shortcuts.
+
+Separately, sign the GitHub IPA with a free Apple ID and check that onboarding offers Shortcuts instead. Complete setup and run the Shortcut to verify that it writes a sample to Apple Health without RelaySync's direct HealthKit access.
 
 ## Internal vs. External TestFlight
 

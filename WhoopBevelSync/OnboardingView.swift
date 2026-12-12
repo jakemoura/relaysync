@@ -222,11 +222,11 @@ struct OnboardingView: View {
         let authorized = coordinator.health.authState == .authorized
 
         return VStack(alignment: .leading, spacing: 18) {
-            if RelaySyncBuild.isFreeEdition {
+            if coordinator.health.syncRoute == .shortcuts {
                 stepHeader(
                     eyebrow: "STEP 2 OF \(totalSteps) · APPLE SHORTCUTS",
                     title: "Sync via Apple Shortcuts",
-                    subtitle: "Free Apple ID builds sync to Apple Health through a 1-time Apple Shortcut — trigger it automatically whenever you open Bevel."
+                    subtitle: "Direct Apple Health access isn't available. Set up a Shortcut to import your data whenever you open Bevel."
                 )
 
                 VStack(alignment: .leading, spacing: 12) {
@@ -235,7 +235,7 @@ struct OnboardingView: View {
                             .font(.system(size: 20, weight: .medium))
                             .foregroundStyle(DesignTokens.signalTeal)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Zero Paid Developer Account")
+                            Text("No paid account needed")
                                 .font(DesignTokens.bodyMedium)
                                 .foregroundStyle(DesignTokens.inkPrimary)
                             Text("RelaySync exports only new samples (zero duplicates) and exposes a native Shortcuts action for \"When Bevel is Opened\".")
@@ -539,7 +539,7 @@ struct OnboardingView: View {
 
             Button {
                 tapHaptic()
-                let canSyncHealth = RelaySyncBuild.isFreeEdition || coordinator.health.authState == .authorized
+                let canSyncHealth = coordinator.health.syncRoute == .shortcuts || coordinator.health.authState == .authorized
                 if !flow.isLastStep {
                     withAnimation(.easeOut(duration: 0.2)) {
                         flow.advance(healthAuthorized: canSyncHealth)
@@ -563,7 +563,7 @@ struct OnboardingView: View {
 
     private func finishOnboarding(triggerSync: Bool) {
         coordinator.completeOnboarding()
-        if triggerSync && coordinator.health.authState == .authorized {
+        if triggerSync {
             Task { await coordinator.syncNow() }
         }
         dismiss()

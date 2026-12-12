@@ -1,15 +1,15 @@
-# RelaySync Free Edition — Apple Shortcuts Sync Guide (No Paid Apple Developer Account)
+# RelaySync Apple Shortcuts Sync Guide
 
-**`RelaySync-Free-v1.x-unsigned.ipa`** removes all paid Apple Developer entitlements (`HealthKit` and `App Groups`), so you can install RelaySync with any **free Apple ID** using **AltStore**, **SideStore**, or **Sideloadly**.
+RelaySync uses Apple Shortcuts when your installation cannot access HealthKit directly. The same unsigned IPA is used for sideloading with free and paid Apple IDs; the signer must remove any permissions the signing profile does not support. TestFlight users normally sync directly to Apple Health instead.
 
 Everything on the strap side — background Bluetooth Low Energy, WHOOP 4.0 & 5.0 / MG auto-detection, local SQLite storage, `SleepStagerV2`, clean RMSSD/SDNN HRV, and Smart Haptic Alarms — runs natively on your iPhone. Apple's built-in **Shortcuts** app then writes the exported metrics into Apple Health automatically.
 
 ---
 
-## 1. Install `RelaySync-Free` with a Free Apple ID
+## 1. Sideload RelaySync with a Free Apple ID
 
-1. Download **`RelaySync-Free-v1.x-unsigned.ipa`** from the GitHub Releases page.
-2. Open it in **AltStore**, **SideStore** *(recommended — auto-refreshes the 7-day free-ID signature on-device)*, or **Sideloadly** and sign with your personal Apple ID.
+1. Download **`RelaySync-v*-unsigned.ipa`** from [GitHub Releases](../../releases).
+2. Use a tool such as **AltStore**, **SideStore**, or **Sideloadly** to sign with your personal Apple ID. If the signer cannot provision the included widget, choose its option to remove the widget extension if available. The app does not need the widget for Shortcuts sync.
 3. On first launch, trust your Apple ID in **Settings → General → VPN & Device Management**.
 4. Complete RelaySync's 4-step Onboarding to pair your WHOOP 4.0 or 5.0 / MG strap.
 

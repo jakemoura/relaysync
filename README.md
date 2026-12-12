@@ -71,12 +71,17 @@ WHOOP straps record continuous 1 Hz heart rate, beat-to-beat R-R intervals, slee
 
 ## Installation
 
-### Option 1 — Prebuilt Unsigned `.ipa` (SignTools / Sideloading)
-1. Download the latest `RelaySync-v*-unsigned.ipa` from [**GitHub Releases**](../../releases).
-2. Sign and install with **SignTools** (a paid Apple Developer account is required for iOS HealthKit entitlements).
-3. Future releases share the `com.relaysync.app` bundle ID and upgrade in-place while preserving your local SQLite database and alarm schedules.
+### Recommended — TestFlight
 
-### Option 2 — Build from Source (Xcode + XcodeGen)
+Install RelaySync from a TestFlight invitation. No sideloading or developer account is needed for testers. Allow RelaySync to access Apple Health during setup for direct sync.
+
+### Optional — Sideload the Unsigned `.ipa`
+
+1. Download the latest `RelaySync-v*-unsigned.ipa` from [**GitHub Releases**](../../releases).
+2. With a free Apple ID, use a sideloader that removes unsupported signing permissions. If it asks and cannot provision the widget, remove the widget extension. RelaySync will guide you to [Apple Shortcuts sync](SHORTCUTS_GUIDE.md) instead of asking for direct Apple Health access.
+3. If you have a paid Apple Developer account, a compatible signer can preserve direct HealthKit sync and the widget when the matching signing profiles grant those capabilities.
+
+### Build from Source (Xcode + XcodeGen)
 ```bash
 brew install xcodegen
 cp Config/BundleIdSecrets.example.xcconfig Config/BundleIdSecrets.xcconfig
@@ -97,7 +102,7 @@ Launch RelaySync directly in the macOS iOS Simulator with realistic live 1 Hz te
 ```
 
 ### Automated Unit Tests & Release Pipeline
-Every release is gated by `RelaySyncTests` (`ShortcutHealthExporterTests` + `StrapDetectionAndOnboardingTests` + `HRVExportPlannerTests` + `SmartAlarmPlannerTests` — 36 deterministic unit tests covering Free-ID Shortcuts export, 1-tap signed shortcut installer validation & anti-duplicate empty-flush, WHOOP 4.0 vs. 5.0/MG auto-detection, BLE 1/1024s vs raw-ms R-R decoding, CRC8 & CRC16-Modbus framing/ACKs/haptics, onboarding state transitions, Malik ectopic filtering, consecutive 500ms rest-fill burst rejection, 60s-median SDNN, full-interior Deep sleep containment, scale-invariant arousal-spike trimming, one-time alarm precedence, and auto-disarm rules):
+Every release is gated by `RelaySyncTests`, covering the choice between direct HealthKit and Shortcuts, export and onboarding, strap detection, HRV filtering, and alarm planning:
 ```bash
 ./scripts/qa-and-release.sh            # Run all unit tests + build unsigned IPA
 ./scripts/qa-and-release.sh --publish  # Run tests + build + publish GitHub Release

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Runs RelaySyncTests on an available iOS Simulator, then builds a SignTools-ready
+# Runs RelaySyncTests on an available iOS Simulator, then builds the
 # public unsigned IPA (using com.relaysync.app), and optionally publishes to GitHub Releases.
 #
 # Usage:
@@ -20,7 +20,6 @@ VER=$(grep -E 'MARKETING_VERSION:' project.yml | head -1 | sed -E 's/.*"([^"]+)"
 BUILD=$(grep -E 'CURRENT_PROJECT_VERSION:' project.yml | head -1 | sed -E 's/.*"([^"]+)".*/\1/')
 TAG="v${VER}"
 IPA_OUT="build/RelaySync-${TAG}-unsigned.ipa"
-FREE_IPA_OUT="build/RelaySync-Free-${TAG}-unsigned.ipa"
 
 # Temporarily stash local BundleIdSecrets.xcconfig so public Release IPA uses com.relaysync.app
 STASH=""
@@ -59,17 +58,14 @@ xcodebuild test \
   CODE_SIGN_STYLE=Manual \
   DEVELOPMENT_TEAM=""
 
-echo "==> QA tests PASSED! Building Release unsigned IPAs (Full + Free Shortcuts Edition)..."
+echo "==> QA tests passed. Building the unsigned sideload IPA..."
 ./scripts/build-unsigned-ipa.sh
 cp build/RelaySync-unsigned.ipa "$IPA_OUT"
-./scripts/build-free-unsigned-ipa.sh
-cp build/RelaySync-Free-unsigned.ipa "$FREE_IPA_OUT"
 echo "==> Built: $ROOT_DIR/$IPA_OUT"
-echo "==> Built: $ROOT_DIR/$FREE_IPA_OUT"
 
 if $PUBLISH; then
   echo "==> Publishing GitHub Release ${TAG}..."
-  ASSETS=("$IPA_OUT" "$FREE_IPA_OUT")
+  ASSETS=("$IPA_OUT")
   if [[ -f build/RelaySyncImport.shortcut ]]; then
     ASSETS+=(build/RelaySyncImport.shortcut)
   fi

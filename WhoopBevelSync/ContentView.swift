@@ -13,7 +13,7 @@ struct ContentView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: DesignTokens.sectionGap) {
-                    if RelaySyncBuild.isFreeEdition {
+                    if coordinator.health.syncRoute == .shortcuts {
                         shortcutsBridgeBanner
                     } else if coordinator.health.authState != .authorized {
                         healthAuthorizationBanner
@@ -173,7 +173,9 @@ struct ContentView: View {
                     Text(lastSyncHeadline)
                         .font(DesignTokens.captionFont.monospacedDigit())
                         .foregroundStyle(DesignTokens.inkPrimary)
-                    Text("\(coordinator.liveCadence.label) live · \(coordinator.health.liveSamplesWrittenToday.formatted()) synced")
+                    Text(coordinator.health.syncRoute == .shortcuts
+                         ? "\(coordinator.liveCadence.label) live · Shortcuts export"
+                         : "\(coordinator.liveCadence.label) live · \(coordinator.health.liveSamplesWrittenToday.formatted()) synced")
                         .font(DesignTokens.microFont.monospacedDigit())
                         .foregroundStyle(DesignTokens.inkTertiary)
                 }
@@ -242,7 +244,7 @@ struct ContentView: View {
     }
 
     private var lastSyncHeadline: String {
-        if RelaySyncBuild.isFreeEdition {
+        if coordinator.health.syncRoute == .shortcuts {
             if let ts = coordinator.lastShortcutExportAt {
                 return "Shortcuts drop · \(ts.formatted(date: .omitted, time: .shortened))"
             }
@@ -526,7 +528,7 @@ struct ContentView: View {
                     .font(.system(size: 18, weight: .medium))
                     .foregroundStyle(DesignTokens.signalTeal)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Apple Shortcuts Sync (Free Edition)")
+                    Text("Apple Shortcuts Sync")
                         .font(DesignTokens.bodyMedium)
                         .foregroundStyle(DesignTokens.inkPrimary)
                     Text(coordinator.lastShortcutExportSummary)

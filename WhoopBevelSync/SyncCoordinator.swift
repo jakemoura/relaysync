@@ -373,7 +373,7 @@ final class SyncCoordinator: ObservableObject {
             _ = await persistStreams(streams)
         }
 
-        if RelaySyncBuild.isFreeEdition {
+        if health.syncRoute == .shortcuts {
             _ = await exportForShortcuts()
         } else {
             let written = await health.writeLiveIncrement(store: store, exportHrvAsRmssd: exportHrvAsRmssd)
@@ -498,7 +498,7 @@ final class SyncCoordinator: ObservableObject {
             _ = try? await store.upsertWorkouts(allWorkouts, deviceId: compId)
         }
 
-        if RelaySyncBuild.isFreeEdition {
+        if health.syncRoute == .shortcuts {
             _ = await exportForShortcuts()
         } else {
             await health.writeFullBackfill(
@@ -515,7 +515,7 @@ final class SyncCoordinator: ObservableObject {
         await refreshPipelineDiagnostics()
         monitor.recordFreshSync()
         pushWidgetSnapshot()
-        if RelaySyncBuild.isFreeEdition {
+        if health.syncRoute == .shortcuts {
             appendLog("Scored \(dailies.count) day(s), \(allSleeps.count) sleep(s) → Shortcuts export (\(lastShortcutExportSummary)).")
         } else {
             appendLog("Scored \(dailies.count) day(s), \(allSleeps.count) sleep(s), \(allWorkouts.count) workout(s) → Apple Health (HR24h=\(diagHR24h), RR24h=\(diagRR24h), HRV buckets=\(health.writtenHRVBucketCount), \(health.lastHRVFilterSummary)).")

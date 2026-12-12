@@ -29,14 +29,16 @@ enum SharedWidgetStore {
         Bundle.main.object(forInfoDictionaryKey: "AppGroupID") as? String
     }
 
-    private static var defaults: UserDefaults {
-        if let gid = appGroupId, !gid.isEmpty, let suite = UserDefaults(suiteName: gid) {
-            return suite
+    private static let defaults: UserDefaults? = {
+        guard let gid = appGroupId, !gid.isEmpty,
+              FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: gid) != nil else {
+            return nil
         }
-        return .standard
-    }
+        return UserDefaults(suiteName: gid)
+    }()
 
     static func save(_ snapshot: RelayWidgetSnapshot) {
+        guard let defaults else { return }
         if let data = try? JSONEncoder().encode(snapshot) {
             defaults.set(data, forKey: snapshotKey)
         }
@@ -46,7 +48,7 @@ enum SharedWidgetStore {
     }
 
     static func load() -> RelayWidgetSnapshot {
-        guard let data = defaults.data(forKey: snapshotKey),
+        guard let data = defaults?.data(forKey: snapshotKey),
               let decoded = try? JSONDecoder().decode(RelayWidgetSnapshot.self, from: data) else {
             return .empty
         }

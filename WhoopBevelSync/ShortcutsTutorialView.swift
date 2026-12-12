@@ -137,7 +137,7 @@ struct ShortcutsTutorialView: View {
                     .font(.system(size: 18))
                     .foregroundStyle(DesignTokens.signalTeal)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(RelaySyncBuild.isFreeEdition ? "Free Edition · Shortcuts Bridge" : "Shortcuts Bridge Ready")
+                    Text("Shortcuts Bridge")
                         .font(DesignTokens.sectionTitle)
                         .foregroundStyle(DesignTokens.inkPrimary)
                     Text("No paid Apple Developer account needed")
