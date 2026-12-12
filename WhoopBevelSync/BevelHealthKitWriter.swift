@@ -68,7 +68,7 @@ final class BevelHealthKitWriter: ObservableObject {
 
     init(deviceId: String) {
         self.deviceId = deviceId
-        if !HKHealthStore.isHealthDataAvailable() {
+        if RelaySyncBuild.isFreeEdition || !HKHealthStore.isHealthDataAvailable() {
             authState = .unavailable
         } else {
             refreshAuthStatus()
@@ -104,7 +104,7 @@ final class BevelHealthKitWriter: ObservableObject {
     }
 
     func requestAuthorization() async {
-        guard HKHealthStore.isHealthDataAvailable() else {
+        guard !RelaySyncBuild.isFreeEdition, HKHealthStore.isHealthDataAvailable() else {
             authState = .unavailable
             return
         }
@@ -119,7 +119,7 @@ final class BevelHealthKitWriter: ObservableObject {
     }
 
     func refreshAuthStatus() {
-        guard HKHealthStore.isHealthDataAvailable() else {
+        guard !RelaySyncBuild.isFreeEdition, HKHealthStore.isHealthDataAvailable() else {
             authState = .unavailable
             return
         }
@@ -134,6 +134,7 @@ final class BevelHealthKitWriter: ObservableObject {
     /// Flush recent 1-min Heart Rate buckets, beat-to-beat `HKHeartbeatSeriesSample`,
     /// 5-min HRV (RMSSD for WHOOP/Bevel parity, or 60s-median SDNN), and incremental steps to Apple Health.
     func writeLiveIncrement(store: WhoopStore, exportHrvAsRmssd: Bool = true) async -> Int {
+        guard !RelaySyncBuild.isFreeEdition else { return 0 }
         refreshAuthStatus()
         guard authState == .authorized else { return 0 }
 
@@ -171,6 +172,7 @@ final class BevelHealthKitWriter: ObservableObject {
         deepSleepHrvOnly: Bool = true,
         exportHrvAsRmssd: Bool = true
     ) async {
+        guard !RelaySyncBuild.isFreeEdition else { return }
         refreshAuthStatus()
         guard authState == .authorized else { return }
 

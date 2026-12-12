@@ -97,7 +97,7 @@ Launch RelaySync directly in the macOS iOS Simulator with realistic live 1 Hz te
 ```
 
 ### Automated Unit Tests & Release Pipeline
-Every release is gated by `RelaySyncTests` (`StrapDetectionAndOnboardingTests` + `HRVExportPlannerTests` + `SmartAlarmPlannerTests` — 29 deterministic unit tests covering WHOOP 4.0 vs. 5.0/MG auto-detection, BLE 1/1024s vs raw-ms R-R decoding, CRC8 & CRC16-Modbus framing/ACKs/haptics, onboarding state transitions, Malik ectopic filtering, consecutive 500ms rest-fill burst rejection, 60s-median SDNN, full-interior Deep sleep containment, scale-invariant arousal-spike trimming, one-time alarm precedence, and auto-disarm rules):
+Every release is gated by `RelaySyncTests` (`ShortcutHealthExporterTests` + `StrapDetectionAndOnboardingTests` + `HRVExportPlannerTests` + `SmartAlarmPlannerTests` — 36 deterministic unit tests covering Free-ID Shortcuts export, 1-tap signed shortcut installer validation & anti-duplicate empty-flush, WHOOP 4.0 vs. 5.0/MG auto-detection, BLE 1/1024s vs raw-ms R-R decoding, CRC8 & CRC16-Modbus framing/ACKs/haptics, onboarding state transitions, Malik ectopic filtering, consecutive 500ms rest-fill burst rejection, 60s-median SDNN, full-interior Deep sleep containment, scale-invariant arousal-spike trimming, one-time alarm precedence, and auto-disarm rules):
 ```bash
 ./scripts/qa-and-release.sh            # Run all unit tests + build unsigned IPA
 ./scripts/qa-and-release.sh --publish  # Run tests + build + publish GitHub Release

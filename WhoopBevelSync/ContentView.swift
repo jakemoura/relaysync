@@ -4,14 +4,18 @@ import WhoopStore
 
 struct ContentView: View {
     @EnvironmentObject var coordinator: SyncCoordinator
+    @Environment(\.openURL) private var openURL
     @State private var openCustomAlarmSheet = false
     @State private var showOnboarding = false
+    @State private var showShortcutsTutorial = false
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: DesignTokens.sectionGap) {
-                    if coordinator.health.authState != .authorized {
+                    if RelaySyncBuild.isFreeEdition {
+                        shortcutsBridgeBanner
+                    } else if coordinator.health.authState != .authorized {
                         healthAuthorizationBanner
                     }
                     if coordinator.ble.state == .scanning || coordinator.ble.state == .disconnected {
@@ -60,6 +64,10 @@ struct ContentView: View {
         }
         .fullScreenCover(isPresented: $showOnboarding) {
             OnboardingView()
+                .environmentObject(coordinator)
+        }
+        .sheet(isPresented: $showShortcutsTutorial) {
+            ShortcutsTutorialView()
                 .environmentObject(coordinator)
         }
     }
@@ -234,6 +242,12 @@ struct ContentView: View {
     }
 
     private var lastSyncHeadline: String {
+        if RelaySyncBuild.isFreeEdition {
+            if let ts = coordinator.lastShortcutExportAt {
+                return "Shortcuts drop · \(ts.formatted(date: .omitted, time: .shortened))"
+            }
+            return "Ready for Shortcuts export"
+        }
         if let ts = coordinator.health.lastLiveWriteAt ?? coordinator.health.lastFullWriteAt {
             return "Apple Health · \(ts.formatted(date: .omitted, time: .shortened))"
         }
@@ -504,6 +518,51 @@ struct ContentView: View {
     }
 
     // MARK: - Contextual Action Banners
+
+    private var shortcutsBridgeBanner: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(DesignTokens.signalTeal)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Apple Shortcuts Sync (Free Edition)")
+                        .font(DesignTokens.bodyMedium)
+                        .foregroundStyle(DesignTokens.inkPrimary)
+                    Text(coordinator.lastShortcutExportSummary)
+                        .font(DesignTokens.captionFont)
+                        .foregroundStyle(DesignTokens.inkSecondary)
+                }
+                Spacer()
+            }
+            HStack(spacing: 10) {
+                Button {
+                    showShortcutsTutorial = true
+                } label: {
+                    Text("Setup Tutorial")
+                        .font(DesignTokens.captionFont.weight(.medium))
+                        .foregroundStyle(DesignTokens.inkPrimary)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .liquidGlassControl()
+                }
+                Button {
+                    Task {
+                        _ = await coordinator.exportForShortcuts()
+                        if let url = ShortcutHealthExporter.runShortcutURL() {
+                            openURL(url)
+                        }
+                    }
+                } label: {
+                    Text("Run Import Shortcut")
+                }
+                .buttonStyle(IvoryActionButtonStyle())
+                Spacer()
+            }
+        }
+        .padding(DesignTokens.panelPadding)
+        .instrumentPanel(glowTint: DesignTokens.signalTeal)
+    }
 
     private var healthAuthorizationBanner: some View {
         HStack(spacing: 12) {

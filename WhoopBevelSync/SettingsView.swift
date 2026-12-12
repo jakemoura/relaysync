@@ -23,6 +23,7 @@ struct SettingsView: View {
     @State private var exportError: String?
     @State private var exportedBundle: ExportedBundleItem?
     @State private var showOnboardingGuide = false
+    @State private var showShortcutsTutorial = false
 
     private var appVersionLabel: String {
         let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
@@ -73,6 +74,10 @@ struct SettingsView: View {
         }
         .fullScreenCover(isPresented: $showOnboardingGuide) {
             OnboardingView()
+                .environmentObject(coordinator)
+        }
+        .sheet(isPresented: $showShortcutsTutorial) {
+            ShortcutsTutorialView()
                 .environmentObject(coordinator)
         }
     }
@@ -322,7 +327,7 @@ struct SettingsView: View {
 
             Rectangle().fill(DesignTokens.hairline).frame(height: 1)
 
-            HStack {
+            HStack(spacing: 10) {
                 Button {
                     showOnboardingGuide = true
                 } label: {
@@ -336,6 +341,24 @@ struct SettingsView: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 9)
                     .liquidGlassControl()
+                }
+
+                Button {
+                    showShortcutsTutorial = true
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .font(.system(size: 12, weight: .semibold))
+                        Text("Shortcuts Sync")
+                            .font(DesignTokens.captionFont.weight(.medium))
+                    }
+                    .foregroundStyle(DesignTokens.signalTeal)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .liquidGlassControl(
+                        tint: DesignTokens.signalTealSoft,
+                        borderTint: DesignTokens.signalTeal.opacity(0.32)
+                    )
                 }
                 Spacer()
             }

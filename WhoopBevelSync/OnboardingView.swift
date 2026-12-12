@@ -13,6 +13,7 @@ struct OnboardingView: View {
 
     @State private var flow = OnboardingFlowState()
     @State private var isRequestingHealth = false
+    @State private var showShortcutsTutorial = false
     private let totalSteps = OnboardingFlowState.totalSteps
 
     var body: some View {
@@ -52,6 +53,10 @@ struct OnboardingView: View {
         }
         .preferredColorScheme(.dark)
         .tint(DesignTokens.signalTeal)
+        .sheet(isPresented: $showShortcutsTutorial) {
+            ShortcutsTutorialView()
+                .environmentObject(coordinator)
+        }
     }
 
     // MARK: - Header Progress + Skip
@@ -217,59 +222,100 @@ struct OnboardingView: View {
         let authorized = coordinator.health.authState == .authorized
 
         return VStack(alignment: .leading, spacing: 18) {
-            stepHeader(
-                eyebrow: "STEP 2 OF \(totalSteps) · APPLE HEALTH",
-                title: "Connect Apple Health",
-                subtitle: "RelaySync streams 1-minute heart rate, HRV, sleep stages, steps, and overnight vitals directly into Apple Health."
-            )
+            if RelaySyncBuild.isFreeEdition {
+                stepHeader(
+                    eyebrow: "STEP 2 OF \(totalSteps) · APPLE SHORTCUTS",
+                    title: "Sync via Apple Shortcuts",
+                    subtitle: "Free Apple ID builds sync to Apple Health through a 1-time Apple Shortcut — trigger it automatically whenever you open Bevel."
+                )
 
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(spacing: 10) {
-                    Image(systemName: authorized ? "checkmark.seal.fill" : "heart.text.square.fill")
-                        .font(.system(size: 20, weight: .medium))
-                        .foregroundStyle(authorized ? DesignTokens.signalLive : DesignTokens.signalTeal)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(authorized ? "Apple Health Connected" : "Permissions Required")
-                            .font(DesignTokens.bodyMedium)
-                            .foregroundStyle(DesignTokens.inkPrimary)
-                        Text(
-                            authorized
-                                ? "Ready to sync live HR, HRV, sleep, steps & vitals."
-                                : "Tap \"Turn On All\" on the Apple Health sheet so every metric syncs."
-                        )
-                        .font(DesignTokens.captionFont)
-                        .foregroundStyle(DesignTokens.inkSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    }
-                    Spacer(minLength: 0)
-                }
-
-                if !authorized {
-                    Button {
-                        guard !isRequestingHealth else { return }
-                        tapHaptic()
-                        isRequestingHealth = true
-                        Task {
-                            await coordinator.health.requestAuthorization()
-                            isRequestingHealth = false
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 10) {
+                        Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                            .font(.system(size: 20, weight: .medium))
+                            .foregroundStyle(DesignTokens.signalTeal)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Zero Paid Developer Account")
+                                .font(DesignTokens.bodyMedium)
+                                .foregroundStyle(DesignTokens.inkPrimary)
+                            Text("RelaySync exports only new samples (zero duplicates) and exposes a native Shortcuts action for \"When Bevel is Opened\".")
+                                .font(DesignTokens.captionFont)
+                                .foregroundStyle(DesignTokens.inkSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
+                        Spacer(minLength: 0)
+                    }
+
+                    Button {
+                        tapHaptic()
+                        showShortcutsTutorial = true
                     } label: {
                         HStack(spacing: 8) {
-                            if isRequestingHealth {
-                                ProgressView()
-                                    .controlSize(.small)
-                                    .tint(DesignTokens.canvas)
-                            }
-                            Text(isRequestingHealth ? "Requesting…" : "Grant Apple Health Access")
+                            Image(systemName: "book.pages.fill")
+                                .font(.system(size: 13, weight: .semibold))
+                            Text("Open Shortcuts & Bevel Tutorial")
                         }
                         .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(IvoryActionButtonStyle(isDisabled: isRequestingHealth))
-                    .disabled(isRequestingHealth)
+                    .buttonStyle(IvoryActionButtonStyle())
                 }
+                .padding(DesignTokens.panelPadding)
+                .instrumentPanel(glowTint: DesignTokens.signalTeal)
+            } else {
+                stepHeader(
+                    eyebrow: "STEP 2 OF \(totalSteps) · APPLE HEALTH",
+                    title: "Connect Apple Health",
+                    subtitle: "RelaySync streams 1-minute heart rate, HRV, sleep stages, steps, and overnight vitals directly into Apple Health."
+                )
+
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(spacing: 10) {
+                        Image(systemName: authorized ? "checkmark.seal.fill" : "heart.text.square.fill")
+                            .font(.system(size: 20, weight: .medium))
+                            .foregroundStyle(authorized ? DesignTokens.signalLive : DesignTokens.signalTeal)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(authorized ? "Apple Health Connected" : "Permissions Required")
+                                .font(DesignTokens.bodyMedium)
+                                .foregroundStyle(DesignTokens.inkPrimary)
+                            Text(
+                                authorized
+                                    ? "Ready to sync live HR, HRV, sleep, steps & vitals."
+                                    : "Tap \"Turn On All\" on the Apple Health sheet so every metric syncs."
+                            )
+                            .font(DesignTokens.captionFont)
+                            .foregroundStyle(DesignTokens.inkSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 0)
+                    }
+
+                    if !authorized {
+                        Button {
+                            guard !isRequestingHealth else { return }
+                            tapHaptic()
+                            isRequestingHealth = true
+                            Task {
+                                await coordinator.health.requestAuthorization()
+                                isRequestingHealth = false
+                            }
+                        } label: {
+                            HStack(spacing: 8) {
+                                if isRequestingHealth {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                        .tint(DesignTokens.canvas)
+                                }
+                                Text(isRequestingHealth ? "Requesting…" : "Grant Apple Health Access")
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(IvoryActionButtonStyle(isDisabled: isRequestingHealth))
+                        .disabled(isRequestingHealth)
+                    }
+                }
+                .padding(DesignTokens.panelPadding)
+                .instrumentPanel(glowTint: authorized ? DesignTokens.signalLive : DesignTokens.signalTeal)
             }
-            .padding(DesignTokens.panelPadding)
-            .instrumentPanel(glowTint: authorized ? DesignTokens.signalLive : DesignTokens.signalTeal)
 
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
@@ -493,12 +539,13 @@ struct OnboardingView: View {
 
             Button {
                 tapHaptic()
+                let canSyncHealth = RelaySyncBuild.isFreeEdition || coordinator.health.authState == .authorized
                 if !flow.isLastStep {
                     withAnimation(.easeOut(duration: 0.2)) {
-                        flow.advance(healthAuthorized: coordinator.health.authState == .authorized)
+                        flow.advance(healthAuthorized: canSyncHealth)
                     }
                 } else {
-                    flow.advance(healthAuthorized: coordinator.health.authState == .authorized)
+                    flow.advance(healthAuthorized: canSyncHealth)
                     finishOnboarding(triggerSync: flow.shouldTriggerInitialSync)
                 }
             } label: {

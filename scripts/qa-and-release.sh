@@ -20,6 +20,7 @@ VER=$(grep -E 'MARKETING_VERSION:' project.yml | head -1 | sed -E 's/.*"([^"]+)"
 BUILD=$(grep -E 'CURRENT_PROJECT_VERSION:' project.yml | head -1 | sed -E 's/.*"([^"]+)".*/\1/')
 TAG="v${VER}"
 IPA_OUT="build/RelaySync-${TAG}-unsigned.ipa"
+FREE_IPA_OUT="build/RelaySync-Free-${TAG}-unsigned.ipa"
 
 # Temporarily stash local BundleIdSecrets.xcconfig so public Release IPA uses com.relaysync.app
 STASH=""
@@ -34,6 +35,9 @@ if [[ -f Config/BundleIdSecrets.xcconfig ]]; then
   STASH="/tmp/BundleIdSecrets.$$.xcconfig"
   mv Config/BundleIdSecrets.xcconfig "$STASH"
 fi
+
+echo "==> Generating & signing RelaySyncImport.shortcut (bundled for 1-tap install)..."
+./scripts/sign-shortcut.sh || echo "Warning: shortcut signing skipped; continuing build."
 
 echo "==> Generating Xcode project (RelaySync ${TAG} build ${BUILD})..."
 xcodegen generate
@@ -55,17 +59,24 @@ xcodebuild test \
   CODE_SIGN_STYLE=Manual \
   DEVELOPMENT_TEAM=""
 
-echo "==> QA tests PASSED! Building Release unsigned IPA..."
+echo "==> QA tests PASSED! Building Release unsigned IPAs (Full + Free Shortcuts Edition)..."
 ./scripts/build-unsigned-ipa.sh
 cp build/RelaySync-unsigned.ipa "$IPA_OUT"
+./scripts/build-free-unsigned-ipa.sh
+cp build/RelaySync-Free-unsigned.ipa "$FREE_IPA_OUT"
 echo "==> Built: $ROOT_DIR/$IPA_OUT"
+echo "==> Built: $ROOT_DIR/$FREE_IPA_OUT"
 
 if $PUBLISH; then
   echo "==> Publishing GitHub Release ${TAG}..."
-  if gh release view "$TAG" >/dev/null 2>&1; then
-    gh release upload "$TAG" "$IPA_OUT" --clobber
-  else
-    gh release create "$TAG" "$IPA_OUT" --title "$TAG" --generate-notes
+  ASSETS=("$IPA_OUT" "$FREE_IPA_OUT")
+  if [[ -f build/RelaySyncImport.shortcut ]]; then
+    ASSETS+=(build/RelaySyncImport.shortcut)
   fi
-  echo "==> Published ${TAG} with $(basename "$IPA_OUT")!"
+  if gh release view "$TAG" >/dev/null 2>&1; then
+    gh release upload "$TAG" "${ASSETS[@]}" --clobber
+  else
+    gh release create "$TAG" "${ASSETS[@]}" --title "$TAG" --generate-notes
+  fi
+  echo "==> Published ${TAG} with ${ASSETS[*]}!"
 fi

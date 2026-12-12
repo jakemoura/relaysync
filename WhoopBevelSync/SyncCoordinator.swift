@@ -114,6 +114,9 @@ final class SyncCoordinator: ObservableObject {
     @Published private(set) var diagHR24h: Int = 0
     @Published private(set) var diagRR24h: Int = 0
     @Published private(set) var diagSleeps48h: Int = 0
+    @Published private(set) var lastShortcutExportAt: Date?
+    @Published private(set) var lastShortcutExportSummary: String = "No export yet"
+    @Published private(set) var lastShortcutExportError: String?
     @Published private(set) var logs: [String] = []
 
     private var store: WhoopStore?
@@ -370,11 +373,15 @@ final class SyncCoordinator: ObservableObject {
             _ = await persistStreams(streams)
         }
 
-        let written = await health.writeLiveIncrement(store: store, exportHrvAsRmssd: exportHrvAsRmssd)
-        if written > 0 {
-            monitor.recordFreshSync()
-            pushWidgetSnapshot()
-            appendLog("Live synced \(written) sample(s) to Apple Health.")
+        if RelaySyncBuild.isFreeEdition {
+            _ = await exportForShortcuts()
+        } else {
+            let written = await health.writeLiveIncrement(store: store, exportHrvAsRmssd: exportHrvAsRmssd)
+            if written > 0 {
+                monitor.recordFreshSync()
+                pushWidgetSnapshot()
+                appendLog("Live synced \(written) sample(s) to Apple Health.")
+            }
         }
     }
 
@@ -491,20 +498,67 @@ final class SyncCoordinator: ObservableObject {
             _ = try? await store.upsertWorkouts(allWorkouts, deviceId: compId)
         }
 
-        await health.writeFullBackfill(
-            store: store,
-            computedDeviceId: compId,
-            days: max(days, 7),
-            includeBodyTemp: includeBodyTemp,
-            includeWorkouts: includeWorkouts,
-            includeSleep: includeSleep,
-            deepSleepHrvOnly: deepSleepHrvOnly,
-            exportHrvAsRmssd: exportHrvAsRmssd
-        )
+        if RelaySyncBuild.isFreeEdition {
+            _ = await exportForShortcuts()
+        } else {
+            await health.writeFullBackfill(
+                store: store,
+                computedDeviceId: compId,
+                days: max(days, 7),
+                includeBodyTemp: includeBodyTemp,
+                includeWorkouts: includeWorkouts,
+                includeSleep: includeSleep,
+                deepSleepHrvOnly: deepSleepHrvOnly,
+                exportHrvAsRmssd: exportHrvAsRmssd
+            )
+        }
         await refreshPipelineDiagnostics()
         monitor.recordFreshSync()
         pushWidgetSnapshot()
-        appendLog("Scored \(dailies.count) day(s), \(allSleeps.count) sleep(s), \(allWorkouts.count) workout(s) → Apple Health (HR24h=\(diagHR24h), RR24h=\(diagRR24h), HRV buckets=\(health.writtenHRVBucketCount), \(health.lastHRVFilterSummary)).")
+        if RelaySyncBuild.isFreeEdition {
+            appendLog("Scored \(dailies.count) day(s), \(allSleeps.count) sleep(s) → Shortcuts export (\(lastShortcutExportSummary)).")
+        } else {
+            appendLog("Scored \(dailies.count) day(s), \(allSleeps.count) sleep(s), \(allWorkouts.count) workout(s) → Apple Health (HR24h=\(diagHR24h), RR24h=\(diagRR24h), HRV buckets=\(health.writtenHRVBucketCount), \(health.lastHRVFilterSummary)).")
+        }
+    }
+
+    // MARK: - Apple Shortcuts Bridge (Free Apple ID / No-Dev-Account Sync)
+
+    @discardableResult
+    func exportForShortcuts() async -> ShortcutHealthExporter.ExportResult? {
+        guard let store else { return nil }
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
+        do {
+            let result = try await ShortcutHealthExporter.export(
+                source: store,
+                deviceId: activeDeviceId,
+                computedDeviceId: activeComputedDeviceId,
+                family: activeFamily,
+                directory: docs,
+                exportHrvAsRmssd: exportHrvAsRmssd,
+                includeBodyTemp: includeBodyTemp,
+                includeSleep: includeSleep
+            )
+            lastShortcutExportAt = Date()
+            lastShortcutExportError = nil
+            if result.payload.hasNewData {
+                lastShortcutExportSummary = "\(result.payload.sampleCount) new sample(s) ready"
+                appendLog("Shortcuts export updated: \(result.payload.sampleCount) new sample(s) → \(ShortcutHealthExporter.fileName).")
+            } else {
+                lastShortcutExportSummary = "Up to date (0 new)"
+            }
+            return result
+        } catch {
+            lastShortcutExportError = "Shortcuts export failed: \(error.localizedDescription)"
+            appendLog("Shortcuts export error: \(error.localizedDescription)")
+            return nil
+        }
+    }
+
+    func resetShortcutWatermark() {
+        ShortcutHealthExporter.resetWatermarks(deviceId: activeDeviceId)
+        lastShortcutExportSummary = "Watermark reset (next export: 7 days)"
+        appendLog("Reset Shortcuts export watermark for \(activeDeviceId).")
     }
 
     func refreshPipelineDiagnostics() async {
