@@ -1,174 +1,428 @@
 import SwiftUI
+import UIKit
 
 struct SmartAlarmView: View {
     @EnvironmentObject var coordinator: SyncCoordinator
-    @ObservedObject var alarm: SmartAlarmController
+
+    var initiallyExpandCustom: Bool = false
+
+    @State private var showCustomComposer = false
+    @State private var customLabel = ""
+    @State private var customDate: Date = SmartAlarmPlanner.nextOccurrence(hour: 6, minute: 0)
+    @State private var customSmartWindow: Int = 0
 
     var body: some View {
         ScrollView {
             VStack(spacing: DesignTokens.sectionGap) {
-                statusAndTestPanel
-                schedulePanel(
-                    title: "Weekdays",
+                statusCard
+                adHocAlarmsCard
+                scheduleCard(
+                    title: "Weekday alarm",
                     subtitle: "Monday – Friday",
-                    schedule: $alarm.weekdayAlarm
+                    schedule: $coordinator.alarm.weekdayAlarm
                 )
-                schedulePanel(
-                    title: "Weekends",
+                scheduleCard(
+                    title: "Weekend alarm",
                     subtitle: "Saturday – Sunday",
-                    schedule: $alarm.weekendAlarm
+                    schedule: $coordinator.alarm.weekendAlarm
                 )
-                intensityPanel
-                hapticClockPanel
-                howItWorksFooter
+                intensityCard
+                hapticClockCard
+                howItWorksCard
             }
-            .padding(DesignTokens.pagePadding)
+            .padding(.horizontal, DesignTokens.pagePadding)
+            .padding(.top, 10)
+            .padding(.bottom, 28)
         }
         .background(AmbientGlassCanvas())
         .navigationTitle("Smart Alarm")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(.hidden, for: .navigationBar)
-        .toolbarColorScheme(.dark, for: .navigationBar)
+        .toolbarBackground(.automatic, for: .navigationBar)
+        .onAppear {
+            if initiallyExpandCustom && !showCustomComposer {
+                showCustomComposer = true
+            }
+        }
     }
 
-    // MARK: - Status & Test Controls
+    // MARK: - Active Status & Controls
 
-    private var statusAndTestPanel: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .firstTextBaseline) {
+    private var statusCard: some View {
+        let next = coordinator.alarm.nextWake()
+
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Next haptic wake")
+                    Text(next == nil ? "Alarm off" : "Next haptic wake")
                         .font(DesignTokens.captionFont)
                         .foregroundStyle(DesignTokens.inkSecondary)
 
-                    if let next = alarm.nextWake() {
-                        Text(nextWakeSummary(next))
-                            .font(DesignTokens.secondaryMetric)
+                    if let next {
+                        Text(nextWakeHeadline(next))
+                            .font(.system(size: 20, weight: .medium).monospacedDigit())
                             .foregroundStyle(DesignTokens.inkPrimary)
+                        Text(nextWakeSubtitle(next))
+                            .font(DesignTokens.captionFont.monospacedDigit())
+                            .foregroundStyle(DesignTokens.inkSecondary)
                     } else {
-                        Text("Off")
-                            .font(DesignTokens.secondaryMetric)
+                        Text("No alarms enabled")
+                            .font(.system(size: 19, weight: .medium))
                             .foregroundStyle(DesignTokens.inkTertiary)
                     }
                 }
-
                 Spacer()
-
-                if alarm.isRinging {
-                    Text("Buzzing")
-                        .font(DesignTokens.captionFont)
-                        .foregroundStyle(DesignTokens.signalLive)
-                } else if let armed = alarm.strapArmedFor {
-                    Text("RTC \(armed.formatted(date: .omitted, time: .shortened))")
-                        .font(DesignTokens.monoLogFont)
-                        .foregroundStyle(DesignTokens.signalLive)
-                } else if alarm.nextWake() != nil {
-                    Text("Pending BLE")
-                        .font(DesignTokens.monoLogFont)
-                        .foregroundStyle(DesignTokens.inkTertiary)
+                if coordinator.alarm.strapArmedFor != nil {
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(DesignTokens.signalLive)
+                            .frame(width: 6, height: 6)
+                        Text("RTC Armed")
+                            .font(DesignTokens.microFont)
+                            .foregroundStyle(DesignTokens.signalLive)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Capsule().fill(DesignTokens.signalLiveSoft))
                 }
             }
-            .padding(16)
 
-            if let note = alarm.lastWakeNote {
+            if let note = coordinator.alarm.lastWakeNote {
                 Text(note)
-                    .font(DesignTokens.monoLogFont)
-                    .foregroundStyle(DesignTokens.inkSecondary)
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 12)
+                    .font(DesignTokens.microFont)
+                    .foregroundStyle(DesignTokens.inkTertiary)
             }
 
-            Rectangle()
-                .fill(DesignTokens.hairline)
-                .frame(height: 1)
+            Rectangle().fill(DesignTokens.hairline).frame(height: 1)
 
             HStack(spacing: 10) {
                 Button {
-                    alarm.testBuzz()
+                    _ = coordinator.alarm.testBuzz()
                 } label: {
-                    Text("Test Buzz")
-                        .font(DesignTokens.bodyMedium)
-                        .foregroundStyle(coordinator.ble.isReadyForCommands ? DesignTokens.inkPrimary : DesignTokens.inkTertiary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                        .background(DesignTokens.surfaceElevated, in: RoundedRectangle(cornerRadius: DesignTokens.controlRadius, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: DesignTokens.controlRadius, style: .continuous)
-                                .strokeBorder(DesignTokens.hairlineStrong, lineWidth: 1)
-                        )
+                    HStack(spacing: 6) {
+                        Image(systemName: "waveform")
+                            .font(.system(size: 13, weight: .medium))
+                        Text("Test Buzz")
+                    }
                 }
+                .buttonStyle(IvoryActionButtonStyle(isDisabled: !coordinator.ble.isReadyForCommands))
                 .disabled(!coordinator.ble.isReadyForCommands)
 
-                Button {
-                    alarm.stopAlarm()
-                } label: {
-                    Text("Stop Haptics")
-                        .font(DesignTokens.bodyMedium)
-                        .foregroundStyle(alarm.isRinging ? DesignTokens.signalError : DesignTokens.inkSecondary)
-                        .frame(maxWidth: .infinity)
+                if coordinator.alarm.isRinging {
+                    Button {
+                        coordinator.alarm.stopAlarm()
+                    } label: {
+                        Text("Stop")
+                            .font(DesignTokens.bodyMedium)
+                            .foregroundStyle(DesignTokens.signalError)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                            .liquidGlassControl(
+                                tint: DesignTokens.signalErrorSoft,
+                                borderTint: DesignTokens.signalError.opacity(0.35)
+                            )
+                    }
+                } else {
+                    Button {
+                        coordinator.alarm.syncAlarmToStrap()
+                    } label: {
+                        Text("Sync to Strap")
+                            .font(DesignTokens.captionFont.weight(.medium))
+                            .foregroundStyle(
+                                coordinator.ble.isReadyForCommands ? DesignTokens.inkPrimary : DesignTokens.inkTertiary
+                            )
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .liquidGlassControl()
+                    }
+                    .disabled(!coordinator.ble.isReadyForCommands)
+                }
+
+                Spacer()
+            }
+        }
+        .padding(DesignTokens.panelPadding)
+        .instrumentPanel(glowTint: next != nil ? DesignTokens.signalWarn : nil)
+    }
+
+    // MARK: - Ad-Hoc / One-Time Alarms
+
+    private var adHocAlarmsCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Ad-hoc alarms")
+                        .font(DesignTokens.sectionTitle)
+                        .foregroundStyle(DesignTokens.inkPrimary)
+                    Text("One-time alarms & timers · Auto-disarm after firing")
+                        .font(DesignTokens.microFont)
+                        .foregroundStyle(DesignTokens.inkTertiary)
+                }
+                Spacer()
+            }
+
+            // 4-column quick presets + Custom composer toggle
+            HStack(spacing: 8) {
+                presetPill(title: "20m Nap", icon: "moon.zzz", tint: DesignTokens.signalMoon) {
+                    coordinator.alarm.addQuickAdHocAlarm(minutes: 20, label: "20m Nap")
+                }
+                presetPill(title: "45m", icon: "timer", tint: DesignTokens.signalCool) {
+                    coordinator.alarm.addQuickAdHocAlarm(minutes: 45, label: "45m Timer")
+                }
+                presetPill(title: "60m", icon: "clock", tint: DesignTokens.signalTeal) {
+                    coordinator.alarm.addQuickAdHocAlarm(minutes: 60, label: "60m Timer")
+                }
+                presetPill(
+                    title: showCustomComposer ? "Close" : "Custom",
+                    icon: showCustomComposer ? "xmark" : "plus",
+                    tint: DesignTokens.signalWarn,
+                    highlighted: showCustomComposer
+                ) {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        if !showCustomComposer {
+                            customDate = defaultCustomDate()
+                        }
+                        showCustomComposer.toggle()
+                    }
+                }
+            }
+
+            // Inline Custom Ad-Hoc Composer (no extra modal required)
+            if showCustomComposer {
+                VStack(alignment: .leading, spacing: 12) {
+                    Rectangle().fill(DesignTokens.hairline).frame(height: 1)
+
+                    TextField("Label (e.g. Early shift, Flight, Nap)", text: $customLabel)
+                        .font(DesignTokens.bodyFont)
+                        .foregroundStyle(DesignTokens.inkPrimary)
+                        .padding(.horizontal, 12)
                         .padding(.vertical, 10)
                         .background(
-                            alarm.isRinging ? DesignTokens.signalErrorMuted : DesignTokens.surfaceElevated,
-                            in: RoundedRectangle(cornerRadius: DesignTokens.controlRadius, style: .continuous)
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(DesignTokens.surfaceWell)
                         )
                         .overlay(
-                            RoundedRectangle(cornerRadius: DesignTokens.controlRadius, style: .continuous)
-                                .strokeBorder(alarm.isRinging ? DesignTokens.signalError.opacity(0.4) : DesignTokens.hairlineStrong, lineWidth: 1)
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(DesignTokens.hairlineStrong, lineWidth: 1)
                         )
+
+                    DatePicker(
+                        "Wake time",
+                        selection: $customDate,
+                        in: Date()...,
+                        displayedComponents: [.date, .hourAndMinute]
+                    )
+                    .font(DesignTokens.bodyFont)
+                    .foregroundStyle(DesignTokens.inkPrimary)
+                    .tint(DesignTokens.signalWarn)
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Smart wake window")
+                            .font(DesignTokens.microFont)
+                            .foregroundStyle(DesignTokens.inkSecondary)
+                        Picker("Smart window", selection: $customSmartWindow) {
+                            ForEach(SmartAlarmController.smartWindowOptions, id: \.self) { mins in
+                                Text(mins == 0 ? "Exact" : "\(mins) min").tag(mins)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                    }
+
+                    HStack(spacing: 10) {
+                        Button {
+                            coordinator.alarm.addOneTimeAlarm(
+                                label: customLabel,
+                                fireDate: customDate,
+                                smartWindowMinutes: customSmartWindow
+                            )
+                            customLabel = ""
+                            customSmartWindow = 0
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                showCustomComposer = false
+                            }
+                        } label: {
+                            Text("Add Alarm")
+                        }
+                        .buttonStyle(IvoryActionButtonStyle())
+
+                        Button("Cancel") {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                showCustomComposer = false
+                            }
+                        }
+                        .font(DesignTokens.captionFont.weight(.medium))
+                        .foregroundStyle(DesignTokens.inkSecondary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+
+                        Spacer()
+                    }
+                    .padding(.top, 2)
                 }
-                .disabled(!coordinator.ble.isReadyForCommands)
             }
-            .padding(16)
+
+            // Saved One-Time Alarms List
+            if !coordinator.alarm.oneTimeAlarms.isEmpty {
+                Rectangle().fill(DesignTokens.hairline).frame(height: 1)
+
+                VStack(spacing: 0) {
+                    ForEach(Array(coordinator.alarm.oneTimeAlarms.enumerated()), id: \.element.id) { idx, item in
+                        if idx > 0 {
+                            Rectangle().fill(DesignTokens.hairline).frame(height: 1)
+                        }
+                        oneTimeAlarmRow(item)
+                    }
+                }
+            }
         }
+        .padding(DesignTokens.panelPadding)
         .instrumentPanel()
     }
 
-    // MARK: - Schedule Card (Weekday / Weekend)
+    private func presetPill(
+        title: String,
+        icon: String,
+        tint: Color,
+        highlighted: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            action()
+        } label: {
+            VStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(tint)
+                Text(title)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(highlighted ? DesignTokens.inkPrimary : DesignTokens.inkSecondary)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 10)
+            .background(
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .fill(highlighted ? tint.opacity(0.16) : Color.white.opacity(0.035))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .strokeBorder(highlighted ? tint.opacity(0.45) : DesignTokens.hairline, lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+    }
 
-    private func schedulePanel(
+    private func oneTimeAlarmRow(_ item: SmartAlarmController.OneTimeAlarm) -> some View {
+        let isPast = item.fireDate <= Date()
+        return HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(item.displayLabel)
+                        .font(DesignTokens.bodyMedium)
+                        .foregroundStyle(item.enabled ? DesignTokens.inkPrimary : DesignTokens.inkTertiary)
+                    if item.smartWindowMinutes > 0 {
+                        Text("\(item.smartWindowMinutes)m smart")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(DesignTokens.signalTeal)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(DesignTokens.signalTealSoft))
+                    }
+                }
+                HStack(spacing: 6) {
+                    Text(formatOneTimeDate(item.fireDate))
+                        .font(DesignTokens.captionFont.monospacedDigit())
+                        .foregroundStyle(DesignTokens.inkSecondary)
+                    if item.enabled && !isPast {
+                        Text("·")
+                            .foregroundStyle(DesignTokens.inkTertiary)
+                        Text(item.fireDate, style: .relative)
+                            .font(DesignTokens.microFont.monospacedDigit())
+                            .foregroundStyle(DesignTokens.signalWarn)
+                    }
+                }
+            }
+
+            Spacer()
+
+            Toggle("", isOn: Binding(
+                get: { item.enabled },
+                set: { coordinator.alarm.toggleOneTimeAlarm(id: item.id, enabled: $0) }
+            ))
+            .labelsHidden()
+            .tint(DesignTokens.signalWarn)
+
+            Button {
+                coordinator.alarm.deleteOneTimeAlarm(id: item.id)
+            } label: {
+                Image(systemName: "trash")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(DesignTokens.inkTertiary)
+                    .frame(width: 34, height: 34)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Delete \(item.displayLabel)")
+        }
+        .padding(.vertical, 10)
+    }
+
+    private func formatOneTimeDate(_ date: Date) -> String {
+        let timeStr = date.formatted(date: .omitted, time: .shortened)
+        if Calendar.current.isDateInToday(date) {
+            return "Today · \(timeStr)"
+        }
+        if Calendar.current.isDateInTomorrow(date) {
+            return "Tomorrow · \(timeStr)"
+        }
+        return "\(date.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())) · \(timeStr)"
+    }
+
+    private func defaultCustomDate() -> Date {
+        let now = Date()
+        let cal = Calendar.current
+        // Default to 1 hour from now rounded to nearest 5 minutes
+        let plusHour = now.addingTimeInterval(3600)
+        var comps = cal.dateComponents([.year, .month, .day, .hour, .minute], from: plusHour)
+        let m = comps.minute ?? 0
+        comps.minute = ((m + 4) / 5) * 5
+        comps.second = 0
+        return cal.date(from: comps) ?? plusHour
+    }
+
+    // MARK: - Recurring Weekday / Weekend Schedule Card
+
+    private func scheduleCard(
         title: String,
         subtitle: String,
         schedule: Binding<SmartAlarmController.AlarmSchedule>
     ) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Toggle(isOn: schedule.enabled) {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
-                        .font(DesignTokens.bodyMedium)
+                        .font(DesignTokens.sectionTitle)
                         .foregroundStyle(DesignTokens.inkPrimary)
                     Text(subtitle)
-                        .font(DesignTokens.captionFont)
-                        .foregroundStyle(DesignTokens.inkSecondary)
+                        .font(DesignTokens.microFont)
+                        .foregroundStyle(DesignTokens.inkTertiary)
                 }
+                Spacer()
+                Toggle("", isOn: schedule.enabled)
+                    .labelsHidden()
+                    .tint(DesignTokens.signalLive)
             }
-            .tint(DesignTokens.signalLive)
-            .padding(16)
 
             if schedule.wrappedValue.enabled {
-                Rectangle()
-                    .fill(DesignTokens.hairline)
-                    .frame(height: 1)
+                Rectangle().fill(DesignTokens.hairline).frame(height: 1)
 
-                HStack {
-                    Text("Latest wake")
-                        .font(DesignTokens.bodyFont)
-                        .foregroundStyle(DesignTokens.inkSecondary)
-                    Spacer()
-                    DatePicker(
-                        "Latest wake",
-                        selection: schedule.timeDate,
-                        displayedComponents: .hourAndMinute
-                    )
-                    .labelsHidden()
-                    .colorScheme(.dark)
-                    .tint(DesignTokens.signalLive)
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
-
-                Rectangle()
-                    .fill(DesignTokens.hairline)
-                    .frame(height: 1)
+                DatePicker(
+                    "Latest wake time",
+                    selection: schedule.timeDate,
+                    displayedComponents: .hourAndMinute
+                )
+                .font(DesignTokens.bodyFont)
+                .foregroundStyle(DesignTokens.inkPrimary)
+                .tint(DesignTokens.signalTeal)
 
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
@@ -176,99 +430,126 @@ struct SmartAlarmView: View {
                             .font(DesignTokens.captionFont)
                             .foregroundStyle(DesignTokens.inkSecondary)
                         Spacer()
-                        Text(windowRangeLabel(schedule.wrappedValue))
-                            .font(DesignTokens.monoLogFont)
-                            .foregroundStyle(DesignTokens.inkPrimary)
+                        Text(windowSummary(schedule.wrappedValue))
+                            .font(DesignTokens.microFont.monospacedDigit())
+                            .foregroundStyle(DesignTokens.signalTeal)
                     }
 
-                    Picker("Window", selection: schedule.smartWindowMinutes) {
+                    Picker("Smart window", selection: schedule.smartWindowMinutes) {
                         ForEach(SmartAlarmController.smartWindowOptions, id: \.self) { mins in
-                            Text(mins == 0 ? "Exact" : "\(mins)m").tag(mins)
+                            Text(mins == 0 ? "Exact" : "\(mins) min").tag(mins)
                         }
                     }
                     .pickerStyle(.segmented)
                 }
-                .padding(16)
             }
         }
+        .padding(DesignTokens.panelPadding)
         .instrumentPanel()
     }
 
-    // MARK: - Intensity
+    private func windowSummary(_ s: SmartAlarmController.AlarmSchedule) -> String {
+        let end = s.timeDate
+        if s.smartWindowMinutes == 0 {
+            return "Exact at \(end.formatted(date: .omitted, time: .shortened))"
+        }
+        let start = end.addingTimeInterval(-Double(s.smartWindowMinutes * 60))
+        return "\(start.formatted(date: .omitted, time: .shortened)) – \(end.formatted(date: .omitted, time: .shortened))"
+    }
 
-    private var intensityPanel: some View {
+    // MARK: - Vibration Intensity
+
+    private var intensityCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Vibration strength")
-                .font(DesignTokens.bodyMedium)
+                .font(DesignTokens.sectionTitle)
                 .foregroundStyle(DesignTokens.inkPrimary)
 
-            Picker("Intensity", selection: $alarm.intensity) {
+            Picker("Vibration strength", selection: $coordinator.alarm.intensity) {
                 ForEach(SmartAlarmController.BuzzIntensity.allCases) { level in
                     Text(level.label).tag(level)
                 }
             }
             .pickerStyle(.segmented)
+
+            Text("Applied when RelaySync triggers the smart wake window or ad-hoc alarms over Bluetooth.")
+                .font(DesignTokens.microFont)
+                .foregroundStyle(DesignTokens.inkTertiary)
         }
-        .padding(16)
+        .padding(DesignTokens.panelPadding)
         .instrumentPanel()
     }
 
-    private var hapticClockPanel: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Haptic clock")
-                    .font(DesignTokens.bodyMedium)
-                    .foregroundStyle(DesignTokens.inkPrimary)
-                Text("Buzzes the time on your wrist in the dark (long = tens, short = units).")
-                    .font(DesignTokens.captionFont)
-                    .foregroundStyle(DesignTokens.inkSecondary)
+    // MARK: - Haptic Clock
+
+    private var hapticClockCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Haptic clock")
+                        .font(DesignTokens.sectionTitle)
+                        .foregroundStyle(DesignTokens.inkPrimary)
+                    Text("Buzzes the current 12-hour time on your wrist without looking at a screen.")
+                        .font(DesignTokens.microFont)
+                        .foregroundStyle(DesignTokens.inkTertiary)
+                }
+                Spacer(minLength: 10)
+                Button {
+                    coordinator.alarm.buzzCurrentTime()
+                } label: {
+                    Text("Buzz Time")
+                        .font(DesignTokens.captionFont.weight(.medium))
+                        .foregroundStyle(
+                            coordinator.ble.isReadyForCommands ? DesignTokens.inkPrimary : DesignTokens.inkTertiary
+                        )
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                        .liquidGlassControl()
+                }
+                .disabled(!coordinator.ble.isReadyForCommands || coordinator.alarm.isRinging)
             }
-            Spacer()
-            Button {
-                alarm.buzzCurrentTime()
-            } label: {
-                Text("Buzz Time")
-                    .font(DesignTokens.captionFont.weight(.semibold))
-                    .foregroundStyle(coordinator.ble.isReadyForCommands ? DesignTokens.inkPrimary : DesignTokens.inkTertiary)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(DesignTokens.surfaceElevated, in: RoundedRectangle(cornerRadius: DesignTokens.controlRadius, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: DesignTokens.controlRadius, style: .continuous)
-                            .strokeBorder(DesignTokens.hairlineStrong, lineWidth: 1)
-                    )
-            }
-            .disabled(!coordinator.ble.isReadyForCommands)
         }
-        .padding(16)
+        .padding(DesignTokens.panelPadding)
         .instrumentPanel()
     }
 
-    private var howItWorksFooter: some View {
-        Text("RelaySync arms your strap's hardware clock for your latest wake time as a fail-safe, and watches live overnight HR inside the smart window to wake you gently as you surface into light sleep.")
-            .font(DesignTokens.captionFont)
-            .foregroundStyle(DesignTokens.inkTertiary)
-            .padding(.horizontal, 4)
+    // MARK: - How It Works
+
+    private var howItWorksCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Two-layer hardware wake")
+                .font(DesignTokens.sectionTitle)
+                .foregroundStyle(DesignTokens.inkPrimary)
+            Text("1. Hardware RTC backup: RelaySync arms the earliest upcoming alarm (ad-hoc or recurring) directly on your WHOOP 5.0 internal clock so it always buzzes even if iOS pauses the app.")
+                .font(DesignTokens.captionFont)
+                .foregroundStyle(DesignTokens.inkSecondary)
+            Text("2. Smart light-sleep window: When a smart window is enabled, RelaySync watches your live heart rate rise above your overnight baseline and wakes you smoothly during light sleep.")
+                .font(DesignTokens.captionFont)
+                .foregroundStyle(DesignTokens.inkSecondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(DesignTokens.panelPadding)
+        .instrumentPanel()
     }
 
-    // MARK: - Formatting
-
-    private func nextWakeSummary(_ next: SmartAlarmController.NextWake) -> String {
-        let dayStr = next.latestWake.formatted(.dateTime.weekday(.abbreviated))
-        let endStr = next.latestWake.formatted(date: .omitted, time: .shortened)
-        if next.smartWindowMinutes > 0 {
-            let startStr = next.windowStart.formatted(date: .omitted, time: .shortened)
-            return "\(dayStr) · \(startStr)–\(endStr)"
+    private func nextWakeHeadline(_ wake: SmartAlarmController.NextWake) -> String {
+        let day: String
+        if Calendar.current.isDateInToday(wake.latestWake) {
+            day = "Today"
+        } else if Calendar.current.isDateInTomorrow(wake.latestWake) {
+            day = "Tomorrow"
+        } else {
+            day = wake.latestWake.formatted(.dateTime.weekday(.wide))
         }
-        return "\(dayStr) · \(endStr)"
+        return "\(wake.displayTitle) · \(day)"
     }
 
-    private func windowRangeLabel(_ s: SmartAlarmController.AlarmSchedule) -> String {
-        let end = s.timeDate
-        if s.smartWindowMinutes == 0 {
-            return end.formatted(date: .omitted, time: .shortened)
+    private func nextWakeSubtitle(_ wake: SmartAlarmController.NextWake) -> String {
+        let end = wake.latestWake.formatted(date: .omitted, time: .shortened)
+        if wake.smartWindowMinutes > 0 {
+            let start = wake.windowStart.formatted(date: .omitted, time: .shortened)
+            return "Smart window \(start) – \(end)"
         }
-        let start = end.addingTimeInterval(-Double(s.smartWindowMinutes * 60))
-        return "\(start.formatted(date: .omitted, time: .shortened))–\(end.formatted(date: .omitted, time: .shortened))"
+        return "Exact wake at \(end)"
     }
 }

@@ -1,381 +1,543 @@
 import SwiftUI
+import UIKit
+import WhoopStore
 
 struct ContentView: View {
     @EnvironmentObject var coordinator: SyncCoordinator
+    @State private var openCustomAlarmSheet = false
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: DesignTokens.sectionGap) {
-                    if coordinator.health.authState != .authorized {
-                        healthPermissionBanner
+                    if !coordinator.health.isAuthorized {
+                        healthAuthorizationBanner
+                    }
+                    if coordinator.ble.state == .scanning || coordinator.ble.state == .disconnected {
+                        pairingHintBanner
                     }
 
-                    if let hint = coordinator.ble.bondingHint {
-                        bondingWarningBanner(hint)
-                    }
+                    liveTelemetryInstrument
+                    bevelOvernightPanel
+                    smartAlarmCard
 
-                    if let err = coordinator.health.lastError {
+                    if let err = coordinator.health.lastError ?? coordinator.ble.lastError {
                         errorBanner(err)
                     }
-
-                    liveTelemetryStage
-                    overnightBevelLedger
-                    smartAlarmCard
                 }
-                .padding(DesignTokens.pagePadding)
+                .padding(.horizontal, DesignTokens.pagePadding)
+                .padding(.top, 8)
+                .padding(.bottom, 24)
             }
             .background(AmbientGlassCanvas())
-            .navigationTitle("WHOOP 5.0")
+            .navigationTitle("RelaySync")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(.hidden, for: .navigationBar)
-            .toolbarColorScheme(.dark, for: .navigationBar)
+            .toolbarBackground(.automatic, for: .navigationBar)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
-                    let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
-                    Text("v\(ver) (\(build))")
-                        .font(DesignTokens.monoLogFont)
-                        .foregroundStyle(DesignTokens.inkTertiary)
-                }
                 ToolbarItem(placement: .topBarTrailing) {
                     NavigationLink {
                         SettingsView()
-                            .environmentObject(coordinator)
                     } label: {
-                        Text("Settings")
-                            .font(DesignTokens.bodyMedium)
+                        Image(systemName: "gearshape")
+                            .font(.system(size: 16, weight: .medium))
                             .foregroundStyle(DesignTokens.inkPrimary)
                     }
+                    .accessibilityLabel("Settings")
                 }
             }
+            .navigationDestination(isPresented: $openCustomAlarmSheet) {
+                SmartAlarmView(initiallyExpandCustom: true)
+            }
         }
-        .tint(DesignTokens.signalLive)
+        .tint(DesignTokens.signalTeal)
     }
 
-    // MARK: - Live Telemetry Stage (Signature)
+    // MARK: - Hero Live Telemetry Instrument
 
-    private var liveTelemetryStage: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(coordinator.ble.state.label)
-                    .font(DesignTokens.captionFont)
-                    .foregroundStyle(coordinator.ble.state.isActive ? DesignTokens.signalLive : DesignTokens.inkSecondary)
+    private var liveTelemetryInstrument: some View {
+        let isLive = coordinator.ble.state.isActive
+        let battery = coordinator.ble.batteryPct
+        let lowBattery = (battery ?? 100) <= 20
+
+        return VStack(spacing: 0) {
+            // Top bar: Live status pill + Battery pill
+            HStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(isLive ? DesignTokens.signalLive : DesignTokens.inkTertiary)
+                        .frame(width: 6.5, height: 6.5)
+                    Text(coordinator.ble.state.label)
+                        .font(DesignTokens.microFont)
+                        .foregroundStyle(isLive ? DesignTokens.signalLive : DesignTokens.inkSecondary)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(
+                    Capsule().fill(isLive ? DesignTokens.signalLiveSoft : Color.white.opacity(0.05))
+                )
+                .overlay(
+                    Capsule().strokeBorder(
+                        isLive ? DesignTokens.signalLive.opacity(0.30) : DesignTokens.hairline,
+                        lineWidth: 1
+                    )
+                )
 
                 Spacer()
 
-                if let battery = coordinator.ble.batteryPct {
-                    Text("\(battery)% battery")
-                        .font(DesignTokens.captionFont.monospacedDigit())
-                        .foregroundStyle(DesignTokens.inkSecondary)
+                HStack(spacing: 5) {
+                    Image(systemName: batteryIconName(for: battery))
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(lowBattery ? DesignTokens.signalWarn : DesignTokens.inkSecondary)
+                    Text(battery.map { "\($0)%" } ?? "—")
+                        .font(DesignTokens.microFont.monospacedDigit())
+                        .foregroundStyle(lowBattery ? DesignTokens.signalWarn : DesignTokens.inkPrimary)
                 }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Capsule().fill(Color.white.opacity(0.045)))
+                .overlay(Capsule().strokeBorder(DesignTokens.hairline, lineWidth: 1))
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 14)
-            .padding(.bottom, 16)
 
-            HStack(alignment: .top, spacing: 16) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Heart rate")
-                        .font(DesignTokens.captionFont)
-                        .foregroundStyle(DesignTokens.inkSecondary)
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text(coordinator.ble.liveHeartRate.map { "\($0)" } ?? "—")
-                            .font(DesignTokens.liveHRFont)
-                            .foregroundStyle(DesignTokens.inkPrimary)
-                        Text("bpm")
-                            .font(DesignTokens.bodyFont)
-                            .foregroundStyle(DesignTokens.inkTertiary)
-                    }
-                }
+            // Sculpted 240° Live Heart Rate Dial
+            BiometricDialView(
+                bpm: coordinator.ble.liveHeartRate,
+                isLive: isLive,
+                statusCaption: isLive ? "WHOOP 5.0 · 1 Hz" : "Strap idle"
+            )
+            .padding(.top, 6)
 
-                Spacer(minLength: 8)
-
-                VStack(alignment: .trailing, spacing: 12) {
-                    VStack(alignment: .trailing, spacing: 2) {
-                        Text("Beat variability (RMSSD)")
-                            .font(DesignTokens.captionFont)
-                            .foregroundStyle(DesignTokens.inkSecondary)
-                        HStack(alignment: .firstTextBaseline, spacing: 4) {
-                            Text(coordinator.rollingRmssdMs.map { String(format: "%.0f", $0) } ?? "—")
-                                .font(DesignTokens.secondaryMetric)
-                                .foregroundStyle(DesignTokens.inkPrimary)
-                            Text("ms")
-                                .font(DesignTokens.captionFont)
-                                .foregroundStyle(DesignTokens.inkTertiary)
-                        }
-                    }
-
-                    VStack(alignment: .trailing, spacing: 2) {
-                        Text("Window variability (SDNN)")
-                            .font(DesignTokens.captionFont)
-                            .foregroundStyle(DesignTokens.inkSecondary)
-                        HStack(alignment: .firstTextBaseline, spacing: 4) {
-                            Text(coordinator.rollingSdnnMs.map { String(format: "%.0f", $0) } ?? "—")
-                                .font(DesignTokens.secondaryMetric)
-                                .foregroundStyle(DesignTokens.inkPrimary)
-                            Text("ms")
-                                .font(DesignTokens.captionFont)
-                                .foregroundStyle(DesignTokens.inkTertiary)
-                        }
-                    }
-                }
+            // Paired HRV strip (RMSSD | SDNN)
+            HStack(spacing: 0) {
+                hrvReadoutColumn(
+                    label: "Beat HRV (RMSSD)",
+                    value: coordinator.rollingRmssdMs.map { "\(Int($0.rounded()))" } ?? "—",
+                    accent: DesignTokens.signalTeal
+                )
+                Rectangle()
+                    .fill(DesignTokens.hairline)
+                    .frame(width: 1, height: 36)
+                hrvReadoutColumn(
+                    label: "Window HRV (SDNN)",
+                    value: coordinator.rollingSdnnMs.map { "\(Int($0.rounded()))" } ?? "—",
+                    accent: DesignTokens.signalCool
+                )
             }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 18)
+            .padding(.top, 4)
+            .padding(.bottom, 14)
+
+            // Live Heart Rate Spline Ribbon
+            LiveRhythmRibbon(samples: coordinator.liveHRHistory)
+                .padding(.bottom, 16)
 
             Rectangle()
                 .fill(DesignTokens.hairline)
                 .frame(height: 1)
 
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(syncStatusHeadline)
+            // Bottom Apple Health sync bar
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(lastSyncHeadline)
                         .font(DesignTokens.captionFont.monospacedDigit())
                         .foregroundStyle(DesignTokens.inkPrimary)
-                    Text("\(coordinator.liveCadence.label) live, \(coordinator.health.liveSamplesWrittenToday) synced")
-                        .font(DesignTokens.captionFont.monospacedDigit())
-                        .foregroundStyle(DesignTokens.inkSecondary)
-                        .lineLimit(1)
+                    Text("\(coordinator.liveCadenceLabel) live · \(coordinator.health.totalSamplesWritten.formatted()) synced")
+                        .font(DesignTokens.microFont.monospacedDigit())
+                        .foregroundStyle(DesignTokens.inkTertiary)
                 }
-
-                Spacer()
-
-                if coordinator.ble.state.isActive {
-                    Button {
-                        Task { await coordinator.syncNow() }
-                    } label: {
-                        Text(coordinator.isSyncing ? "Syncing…" : "Sync now")
-                            .font(DesignTokens.bodyMedium)
-                            .foregroundStyle(DesignTokens.canvas)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 9)
-                            .liquidGlassControl(tint: DesignTokens.signalLive)
+                Spacer(minLength: 8)
+                Button {
+                    if coordinator.ble.state.isActive {
+                        coordinator.syncNow()
+                    } else {
+                        coordinator.ble.start()
                     }
-                    .disabled(coordinator.isSyncing)
-                } else {
-                    Button {
-                        coordinator.ble.startConnecting()
-                    } label: {
-                        Text("Connect")
-                            .font(DesignTokens.bodyMedium)
-                            .foregroundStyle(DesignTokens.canvas)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 9)
-                            .liquidGlassControl(tint: DesignTokens.signalLive)
+                } label: {
+                    HStack(spacing: 6) {
+                        if coordinator.isSyncing {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .tint(DesignTokens.canvas)
+                        }
+                        Text(primaryActionTitle)
                     }
                 }
+                .buttonStyle(IvoryActionButtonStyle(isDisabled: coordinator.isSyncing))
+                .disabled(coordinator.isSyncing)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 14)
+            .padding(.top, 14)
         }
-        .instrumentPanel()
+        .padding(DesignTokens.panelPadding)
+        .instrumentPanel(glowTint: isLive ? DesignTokens.signalTeal : nil)
     }
 
-    // MARK: - Overnight Bevel Ledger
+    private func hrvReadoutColumn(label: String, value: String, accent: Color) -> some View {
+        VStack(spacing: 3) {
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(accent)
+                    .frame(width: 5, height: 5)
+                Text(label)
+                    .font(DesignTokens.microFont)
+                    .foregroundStyle(DesignTokens.inkTertiary)
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                Text(value)
+                    .font(DesignTokens.secondaryMetric)
+                    .foregroundStyle(DesignTokens.inkPrimary)
+                Text("ms")
+                    .font(DesignTokens.microFont)
+                    .foregroundStyle(DesignTokens.inkTertiary)
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
 
-    private var overnightBevelLedger: some View {
+    private func batteryIconName(for pct: Int?) -> String {
+        guard let pct else { return "battery.0percent" }
+        switch pct {
+        case 85...: return "battery.100percent"
+        case 60..<85: return "battery.75percent"
+        case 35..<60: return "battery.50percent"
+        case 15..<35: return "battery.25percent"
+        default: return "battery.0percent"
+        }
+    }
+
+    private var primaryActionTitle: String {
+        if coordinator.isSyncing { return "Syncing" }
+        if !coordinator.ble.state.isActive { return "Connect" }
+        return "Sync Now"
+    }
+
+    private var lastSyncHeadline: String {
+        if let ts = coordinator.health.lastLiveWriteAt ?? coordinator.health.lastFullWriteAt {
+            return "Apple Health · \(ts.formatted(date: .omitted, time: .shortened))"
+        }
+        return "Waiting for first Health push"
+    }
+
+    // MARK: - Bevel Overnight Instrument Panel
+
+    private var bevelOvernightPanel: some View {
         let daily = coordinator.latestDaily
+
         return VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text("Bevel overnight inputs")
-                    .font(DesignTokens.bodyMedium)
+            HStack(alignment: .firstTextBaseline) {
+                Text("Bevel overnight")
+                    .font(DesignTokens.sectionTitle)
                     .foregroundStyle(DesignTokens.inkPrimary)
                 Spacer()
-                if let lastFull = coordinator.health.lastFullWriteAt {
-                    Text(lastFull.formatted(date: .omitted, time: .shortened))
-                        .font(DesignTokens.captionFont.monospacedDigit())
-                        .foregroundStyle(DesignTokens.inkSecondary)
+                if let full = coordinator.health.lastFullWriteAt {
+                    Text("Scored \(full.formatted(date: .omitted, time: .shortened))")
+                        .font(DesignTokens.microFont.monospacedDigit())
+                        .foregroundStyle(DesignTokens.inkTertiary)
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 14)
+            .padding(.bottom, 14)
 
-            ledgerDivider
+            Rectangle().fill(DesignTokens.hairline).frame(height: 1)
 
-            ledgerRow(
-                label: "Resting heart rate",
-                value: daily?.restingHr.map { "\($0)" } ?? "—",
-                unit: "bpm"
-            )
-            ledgerDivider
-            ledgerRow(
-                label: "Sleep duration",
-                value: daily?.totalSleepMin.map { formatMinutes($0) } ?? "—",
-                unit: ""
-            )
-            ledgerDivider
-            ledgerRow(
-                label: "Blood oxygen",
-                value: daily?.spo2Pct.map { String(format: "%.1f%%", $0) } ?? "—",
-                unit: ""
-            )
-            ledgerDivider
-            ledgerRow(
-                label: "Respiratory rate",
-                value: daily?.respRateBpm.map { String(format: "%.1f", $0) } ?? "—",
-                unit: "br/m"
-            )
-            ledgerDivider
-            ledgerRow(
-                label: "Steps today",
-                value: daily?.steps.map { "\($0)" } ?? "—",
-                unit: ""
-            )
+            // Row 1: Resting HR | Sleep Duration
+            HStack(spacing: 0) {
+                overnightCell(
+                    label: "Resting HR",
+                    value: daily?.restingHr.map { "\($0)" } ?? "—",
+                    unit: daily?.restingHr != nil ? "bpm" : nil,
+                    accent: DesignTokens.signalLive
+                )
+                Rectangle().fill(DesignTokens.hairline).frame(width: 1)
+                overnightCell(
+                    label: "Sleep",
+                    value: formatSleep(daily?.totalSleepMin),
+                    unit: nil,
+                    accent: DesignTokens.signalCool
+                )
+            }
+            .frame(height: 68)
+
+            Rectangle().fill(DesignTokens.hairline).frame(height: 1)
+
+            // Row 2: Respiratory Rate | Blood Oxygen
+            HStack(spacing: 0) {
+                overnightCell(
+                    label: "Resp rate",
+                    value: daily?.respRateBpm.map { String(format: "%.1f", $0) } ?? "—",
+                    unit: daily?.respRateBpm != nil ? "br/m" : nil,
+                    accent: DesignTokens.signalTeal
+                )
+                Rectangle().fill(DesignTokens.hairline).frame(width: 1)
+                overnightCell(
+                    label: "Blood oxygen",
+                    value: daily?.spo2Pct.map { String(format: "%.1f%%", $0) } ?? "—",
+                    unit: nil,
+                    accent: DesignTokens.signalMoon
+                )
+            }
+            .frame(height: 68)
+
+            Rectangle().fill(DesignTokens.hairline).frame(height: 1)
+
+            // Row 3: Skin Temp | Steps Today
+            HStack(spacing: 0) {
+                overnightCell(
+                    label: "Skin temp",
+                    value: formatSkinTemp(daily?.skinTempC),
+                    unit: nil,
+                    accent: DesignTokens.signalWarn
+                )
+                Rectangle().fill(DesignTokens.hairline).frame(width: 1)
+                overnightCell(
+                    label: "Steps today",
+                    value: daily?.steps.map { $0.formatted() } ?? "—",
+                    unit: nil,
+                    accent: DesignTokens.inkSecondary
+                )
+            }
+            .frame(height: 68)
         }
+        .padding(.horizontal, DesignTokens.panelPadding)
+        .padding(.top, DesignTokens.panelPadding)
+        .padding(.bottom, 6)
         .instrumentPanel()
     }
 
-    private func ledgerRow(label: String, value: String, unit: String) -> some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text(label)
-                .font(DesignTokens.bodyFont)
-                .foregroundStyle(DesignTokens.inkSecondary)
-            Spacer()
+    private func overnightCell(label: String, value: String, unit: String?, accent: Color) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(accent)
+                    .frame(width: 5.5, height: 5.5)
+                Text(label)
+                    .font(DesignTokens.microFont)
+                    .foregroundStyle(DesignTokens.inkSecondary)
+            }
             HStack(alignment: .firstTextBaseline, spacing: 4) {
                 Text(value)
-                    .font(DesignTokens.ledgerValue)
+                    .font(DesignTokens.tileMetric)
                     .foregroundStyle(value == "—" ? DesignTokens.inkTertiary : DesignTokens.inkPrimary)
-                if !unit.isEmpty {
+                if let unit {
                     Text(unit)
-                        .font(DesignTokens.captionFont)
+                        .font(DesignTokens.microFont)
                         .foregroundStyle(DesignTokens.inkTertiary)
                 }
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 13)
-    }
-
-    private var ledgerDivider: some View {
-        Rectangle()
-            .fill(DesignTokens.hairline)
-            .frame(height: 1)
-            .padding(.leading, 16)
-    }
-
-    // MARK: - Inline Actionable Banners
-
-    private var healthPermissionBanner: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Apple Health write access required")
-                .font(DesignTokens.bodyMedium)
-                .foregroundStyle(DesignTokens.inkPrimary)
-            Text("Allow Heart Rate, Beat-to-Beat Heartbeat Series, HRV, Sleep, RHR, SpO₂, Respiratory Rate, Steps, and Workouts so Bevel receives live updates.")
-                .font(DesignTokens.captionFont)
-                .foregroundStyle(DesignTokens.inkSecondary)
-            Button {
-                Task { await coordinator.health.requestAuthorization() }
-            } label: {
-                Text("Authorize Apple Health")
-                    .font(DesignTokens.bodyMedium)
-                    .foregroundStyle(DesignTokens.canvas)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
-                    .background(DesignTokens.signalWarn, in: RoundedRectangle(cornerRadius: DesignTokens.controlRadius, style: .continuous))
-            }
-        }
-        .padding(16)
-        .background(DesignTokens.signalWarnMuted, in: RoundedRectangle(cornerRadius: DesignTokens.cornerRadius, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: DesignTokens.cornerRadius, style: .continuous)
-                .strokeBorder(DesignTokens.signalWarn.opacity(0.35), lineWidth: 1)
-        )
-    }
-
-    private func bondingWarningBanner(_ message: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("WHOOP 5.0 pairing needed")
-                .font(DesignTokens.bodyMedium)
-                .foregroundStyle(DesignTokens.signalWarn)
-            Text(message)
-                .font(DesignTokens.captionFont)
-                .foregroundStyle(DesignTokens.inkPrimary)
-        }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .background(DesignTokens.signalWarnMuted, in: RoundedRectangle(cornerRadius: DesignTokens.cornerRadius, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: DesignTokens.cornerRadius, style: .continuous)
-                .strokeBorder(DesignTokens.signalWarn.opacity(0.35), lineWidth: 1)
-        )
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
     }
 
-    private func errorBanner(_ message: String) -> some View {
-        Text(message)
-            .font(DesignTokens.captionFont)
-            .foregroundStyle(DesignTokens.signalError)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(14)
-            .background(DesignTokens.signalErrorMuted, in: RoundedRectangle(cornerRadius: DesignTokens.cornerRadius, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: DesignTokens.cornerRadius, style: .continuous)
-                    .strokeBorder(DesignTokens.signalError.opacity(0.35), lineWidth: 1)
-            )
+    private func formatSleep(_ minutes: Double?) -> String {
+        guard let minutes, minutes > 0 else { return "—" }
+        let total = Int(minutes.rounded())
+        let h = total / 60
+        let m = total % 60
+        return h > 0 ? "\(h)h \(m)m" : "\(m)m"
     }
 
-    // MARK: - Smart Alarm Card
+    private func formatSkinTemp(_ tempC: Double?) -> String {
+        guard let tempC, tempC > 25, tempC < 43 else { return "—" }
+        let meas = Measurement(value: tempC, unit: UnitTemperature.celsius)
+        let usesMetric = Locale.current.measurementSystem == .metric
+        if usesMetric {
+            return String(format: "%.1f °C", meas.value)
+        } else {
+            let f = meas.converted(to: .fahrenheit).value
+            return String(format: "%.1f °F", f)
+        }
+    }
+
+    // MARK: - Smart Haptic Alarm Card + 1-Tap Ad-Hoc Presets
 
     private var smartAlarmCard: some View {
-        NavigationLink {
-            SmartAlarmView(alarm: coordinator.alarm)
-                .environmentObject(coordinator)
-        } label: {
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Smart haptic alarm")
-                        .font(DesignTokens.captionFont)
-                        .foregroundStyle(DesignTokens.inkSecondary)
+        let next = coordinator.alarm.nextWake()
+        let activeAdHocCount = coordinator.alarm.oneTimeAlarms.filter { $0.enabled && $0.fireDate > Date() }.count
 
-                    if let next = coordinator.alarm.nextWake() {
-                        let day = next.latestWake.formatted(.dateTime.weekday(.abbreviated))
-                        let end = next.latestWake.formatted(date: .omitted, time: .shortened)
-                        let window = next.smartWindowMinutes > 0
-                            ? "\(next.windowStart.formatted(date: .omitted, time: .shortened))–\(end)"
-                            : end
-                        Text("\(next.kind.rawValue) · \(day) \(window)")
-                            .font(DesignTokens.bodyMedium.monospacedDigit())
-                            .foregroundStyle(DesignTokens.inkPrimary)
-                    } else {
-                        Text("Off · Tap to set weekday & weekend alarms")
-                            .font(DesignTokens.bodyFont)
-                            .foregroundStyle(DesignTokens.inkTertiary)
+        return VStack(alignment: .leading, spacing: 14) {
+            NavigationLink {
+                SmartAlarmView()
+            } label: {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 6) {
+                            Image(systemName: next?.kind == .oneTime ? "timer" : "alarm")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(next != nil ? DesignTokens.signalWarn : DesignTokens.inkTertiary)
+                            Text("Smart haptic alarm")
+                                .font(DesignTokens.sectionTitle)
+                                .foregroundStyle(DesignTokens.inkPrimary)
+                            if activeAdHocCount > 0 {
+                                Text("\(activeAdHocCount) ad-hoc")
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundStyle(DesignTokens.signalWarn)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(Capsule().fill(DesignTokens.signalWarnSoft))
+                            }
+                        }
+
+                        if let next {
+                            Text(alarmSummary(for: next))
+                                .font(DesignTokens.captionFont.monospacedDigit())
+                                .foregroundStyle(DesignTokens.inkSecondary)
+                        } else {
+                            Text("No alarm armed · Tap to configure")
+                                .font(DesignTokens.captionFont)
+                                .foregroundStyle(DesignTokens.inkTertiary)
+                        }
                     }
+
+                    Spacer()
+
+                    if coordinator.alarm.isRinging {
+                        Text("Buzzing")
+                            .font(DesignTokens.microFont)
+                            .foregroundStyle(DesignTokens.signalWarn)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(Capsule().fill(DesignTokens.signalWarnSoft))
+                    } else if next != nil {
+                        Text(coordinator.alarm.strapArmedFor != nil ? "RTC Armed" : "Armed")
+                            .font(DesignTokens.microFont)
+                            .foregroundStyle(DesignTokens.signalLive)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(Capsule().fill(DesignTokens.signalLiveSoft))
+                    }
+
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(DesignTokens.inkTertiary)
                 }
-
-                Spacer()
-
-                if coordinator.alarm.isRinging {
-                    Text("Buzzing")
-                        .font(DesignTokens.captionFont)
-                        .foregroundStyle(DesignTokens.signalLive)
-                } else if coordinator.alarm.strapArmedFor != nil {
-                    Text("Armed")
-                        .font(DesignTokens.captionFont)
-                        .foregroundStyle(DesignTokens.signalLive)
-                }
-
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(DesignTokens.inkTertiary)
             }
-            .padding(16)
-            .instrumentPanel()
+            .buttonStyle(.plain)
+
+            Rectangle().fill(DesignTokens.hairline).frame(height: 1)
+
+            // Quick Ad-Hoc 1-tap preset rail (matches Orion Deck's 4-column pill strip)
+            HStack(spacing: 8) {
+                quickAdHocButton(title: "20m Nap", icon: "moon.zzz", tint: DesignTokens.signalMoon) {
+                    coordinator.alarm.addQuickAdHocAlarm(minutes: 20, label: "20m Nap")
+                }
+                quickAdHocButton(title: "45m", icon: "timer", tint: DesignTokens.signalCool) {
+                    coordinator.alarm.addQuickAdHocAlarm(minutes: 45, label: "45m Timer")
+                }
+                quickAdHocButton(title: "60m", icon: "clock", tint: DesignTokens.signalTeal) {
+                    coordinator.alarm.addQuickAdHocAlarm(minutes: 60, label: "60m Timer")
+                }
+                quickAdHocButton(title: "Custom", icon: "plus", tint: DesignTokens.signalWarn) {
+                    openCustomAlarmSheet = true
+                }
+            }
+        }
+        .padding(DesignTokens.panelPadding)
+        .instrumentPanel()
+    }
+
+    private func quickAdHocButton(title: String, icon: String, tint: Color, action: @escaping () -> Void) -> some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            action()
+        } label: {
+            VStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(tint)
+                Text(title)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(DesignTokens.inkSecondary)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 10)
+            .background(
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .fill(Color.white.opacity(0.035))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .strokeBorder(DesignTokens.hairline, lineWidth: 1)
+            )
         }
         .buttonStyle(.plain)
     }
 
-    // MARK: - Formatting
-
-    private var syncStatusHeadline: String {
-        if let last = coordinator.health.lastLiveWriteAt {
-            return "Last Apple Health push \(last.formatted(date: .omitted, time: .standard))"
+    private func alarmSummary(for wake: SmartAlarmController.NextWake) -> String {
+        let dayLabel: String
+        if Calendar.current.isDateInToday(wake.latestWake) {
+            dayLabel = "Today"
+        } else if Calendar.current.isDateInTomorrow(wake.latestWake) {
+            dayLabel = "Tomorrow"
+        } else {
+            dayLabel = wake.latestWake.formatted(.dateTime.weekday(.abbreviated))
         }
-        return "Waiting for live strap samples"
+        let endStr = wake.latestWake.formatted(date: .omitted, time: .shortened)
+        if wake.smartWindowMinutes > 0 {
+            let startStr = wake.windowStart.formatted(date: .omitted, time: .shortened)
+            return "\(wake.displayTitle) · \(dayLabel) \(startStr)–\(endStr)"
+        }
+        return "\(wake.displayTitle) · \(dayLabel) \(endStr)"
     }
 
-    private func formatMinutes(_ minutes: Double) -> String {
-        let total = Int(minutes.rounded())
-        return "\(total / 60)h \(total % 60)m"
+    // MARK: - Contextual Action Banners
+
+    private var healthAuthorizationBanner: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Apple Health access needed")
+                    .font(DesignTokens.bodyMedium)
+                    .foregroundStyle(DesignTokens.inkPrimary)
+                Text("Allow RelaySync to write HR, HRV, sleep, and vitals for Bevel.")
+                    .font(DesignTokens.captionFont)
+                    .foregroundStyle(DesignTokens.inkSecondary)
+            }
+            Spacer()
+            Button("Allow") {
+                Task { await coordinator.requestHealthAccess() }
+            }
+            .buttonStyle(IvoryActionButtonStyle())
+        }
+        .padding(DesignTokens.panelPadding)
+        .instrumentPanel(glowTint: DesignTokens.signalWarn)
+    }
+
+    private var pairingHintBanner: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "wave.3.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(DesignTokens.signalWarn)
+                Text("Searching for WHOOP 5.0 / MG")
+                    .font(DesignTokens.bodyMedium)
+                    .foregroundStyle(DesignTokens.inkPrimary)
+            }
+            Text("If the strap is not found within 10 seconds, enter Pairing Mode (double-tap firmly while off-wrist until blue LED flashes) or disable the official WHOOP app's Bluetooth permission briefly.")
+                .font(DesignTokens.captionFont)
+                .foregroundStyle(DesignTokens.inkSecondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(DesignTokens.panelPadding)
+        .instrumentPanel()
+    }
+
+    private func errorBanner(_ message: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 14))
+                .foregroundStyle(DesignTokens.signalError)
+                .padding(.top, 1)
+            Text(message)
+                .font(DesignTokens.captionFont)
+                .foregroundStyle(DesignTokens.signalError)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(DesignTokens.signalErrorSoft)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(DesignTokens.signalError.opacity(0.32), lineWidth: 1)
+        )
     }
 }

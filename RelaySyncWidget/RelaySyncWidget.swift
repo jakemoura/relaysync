@@ -35,8 +35,9 @@ struct RelayWidgetEntryView: View {
     @Environment(\.widgetFamily) var family
     var entry: RelayEntry
 
-    private var emerald: Color { Color(red: 52 / 255, green: 211 / 255, blue: 153 / 255) }
-    private var warnAmber: Color { Color(red: 251 / 255, green: 191 / 255, blue: 36 / 255) }
+    private var emerald: Color { Color(red: 74 / 255, green: 222 / 255, blue: 128 / 255) }
+    private var warnAmber: Color { Color(red: 242 / 255, green: 155 / 255, blue: 84 / 255) }
+    private var inkPrimary: Color { Color(red: 243 / 255, green: 242 / 255, blue: 238 / 255) }
 
     private var batteryColor: Color {
         guard let pct = entry.snapshot.batteryPct else { return .secondary }
@@ -116,10 +117,10 @@ struct RelayWidgetEntryView: View {
 
             HStack(alignment: .firstTextBaseline, spacing: 2) {
                 Text(entry.snapshot.batteryPct.map { "\($0)" } ?? "—")
-                    .font(.system(size: 36, weight: .bold, design: .rounded).monospacedDigit())
-                    .foregroundStyle(.white)
+                    .font(.system(size: 36, weight: .light, design: .default).monospacedDigit())
+                    .foregroundStyle(inkPrimary)
                 Text("%")
-                    .font(.system(size: 16, weight: .semibold, design: .rounded))
+                    .font(.system(size: 16, weight: .medium, design: .default))
                     .foregroundStyle(batteryColor)
             }
 
@@ -147,11 +148,11 @@ struct RelayWidgetEntryView: View {
         .containerBackground(for: .widget) {
             LinearGradient(
                 colors: [
-                    Color(red: 9 / 255, green: 13 / 255, blue: 20 / 255),
-                    Color(red: 5 / 255, green: 7 / 255, blue: 10 / 255)
+                    Color(red: 21 / 255, green: 21 / 255, blue: 27 / 255),
+                    Color(red: 7 / 255, green: 7 / 255, blue: 9 / 255)
                 ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
+                startPoint: .top,
+                endPoint: .bottom
             )
         }
     }

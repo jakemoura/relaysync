@@ -79,6 +79,7 @@ final class SyncCoordinator: ObservableObject {
     // Latest live + scored metrics for the dashboard
     @Published private(set) var rollingRmssdMs: Double?
     @Published private(set) var rollingSdnnMs: Double?
+    @Published private(set) var liveHRHistory: [Int] = []
     @Published private(set) var latestDaily: DailyMetric?
     @Published private(set) var isSyncing = false
     @Published private(set) var diagHR24h: Int = 0
@@ -179,6 +180,10 @@ final class SyncCoordinator: ObservableObject {
             self.monitor.recordFreshSync()
             if bpm >= 30, bpm <= 230, contact != .supportedNotDetected {
                 self.liveHRBuffer.append(HRSample(ts: ts, bpm: bpm))
+                self.liveHRHistory.append(bpm)
+                if self.liveHRHistory.count > 48 {
+                    self.liveHRHistory.removeFirst(self.liveHRHistory.count - 48)
+                }
                 self.alarm.ingestLiveTelemetry(now: Date(timeIntervalSince1970: TimeInterval(ts)), bpm: bpm, rmssdMs: self.rollingRmssdMs)
             }
             for ms in rrMs {
@@ -463,6 +468,13 @@ final class SyncCoordinator: ObservableObject {
         let from = BevelHealthKitWriter.dayString(fromDate)
         let rows = (try? await store.dailyMetrics(deviceId: Self.computedDeviceId, from: from, to: to)) ?? []
         latestDaily = rows.last
+        // Seed the live rhythm ribbon with recent 1-minute HR buckets so the chart isn't empty on launch
+        let nowTs = Int(Date().timeIntervalSince1970)
+        if liveHRHistory.isEmpty,
+           let recentBuckets = try? await store.hrBuckets(deviceId: Self.deviceId, from: nowTs - 3600, to: nowTs, bucketSeconds: 60),
+           !recentBuckets.isEmpty {
+            liveHRHistory = recentBuckets.suffix(48).map { Int($0.bpm.rounded()) }
+        }
     }
 
     private func appendLog(_ message: String) {

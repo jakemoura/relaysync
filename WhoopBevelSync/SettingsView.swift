@@ -2,307 +2,342 @@ import SwiftUI
 
 struct SettingsView: View {
     @EnvironmentObject var coordinator: SyncCoordinator
+    @State private var showDisconnectConfirm = false
+
+    private var appVersionLabel: String {
+        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
+        return "v\(short) (Build \(build))"
+    }
+
+    private var bundleIdLabel: String {
+        Bundle.main.bundleIdentifier ?? "com.relaysync.app"
+    }
 
     var body: some View {
         ScrollView {
             VStack(spacing: DesignTokens.sectionGap) {
-                syncPreferencesPanel
-                strapControlsPanel
-                bevelChecklistPanel
-                diagnosticLogPanel
-                appVersionFooter
+                strapSection
+                syncPreferencesSection
+                notificationsSection
+                bevelSetupSection
+                syncLogSection
+                aboutSection
             }
-            .padding(DesignTokens.pagePadding)
+            .padding(.horizontal, DesignTokens.pagePadding)
+            .padding(.top, 10)
+            .padding(.bottom, 28)
         }
         .background(AmbientGlassCanvas())
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.automatic, for: .navigationBar)
-        .toolbarColorScheme(.dark, for: .navigationBar)
-    }
-
-    // MARK: - Sync Preferences
-
-    private var syncPreferencesPanel: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text("Live sync cadence")
-                .font(DesignTokens.bodyMedium)
-                .foregroundStyle(DesignTokens.inkPrimary)
-                .padding(.horizontal, 16)
-                .padding(.top, 14)
-                .padding(.bottom, 10)
-
-            Picker("Cadence", selection: $coordinator.liveCadence) {
-                ForEach(SyncCoordinator.LiveCadence.allCases) { cadence in
-                    Text(cadence.label).tag(cadence)
-                }
+        .confirmationDialog(
+            "Forget and disconnect this strap?",
+            isPresented: $showDisconnectConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("Forget Strap", role: .destructive) {
+                coordinator.ble.forgetStrap()
             }
-            .pickerStyle(.segmented)
-            .padding(.horizontal, 16)
-            .padding(.bottom, 14)
-
-            panelDivider
-
-            Toggle(isOn: $coordinator.coexistWithWhoopApp) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Coexist with official WHOOP app")
-                        .font(DesignTokens.bodyFont)
-                        .foregroundStyle(DesignTokens.inkPrimary)
-                    Text("Captures strap history passively without trimming flash so both WHOOP and Bevel get 100% of your sleep & vitals. Turn off only if you uninstall/stop using the WHOOP app.")
-                        .font(DesignTokens.captionFont)
-                        .foregroundStyle(DesignTokens.inkSecondary)
-                }
-            }
-            .tint(DesignTokens.signalLive)
-            .padding(16)
-
-            panelDivider
-
-            Toggle(isOn: $coordinator.includeSleep) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Export sleep stages")
-                        .font(DesignTokens.bodyFont)
-                        .foregroundStyle(DesignTokens.inkPrimary)
-                    Text("Turn off if the official WHOOP app is already writing Sleep to Apple Health so Bevel never sees duplicates.")
-                        .font(DesignTokens.captionFont)
-                        .foregroundStyle(DesignTokens.inkSecondary)
-                }
-            }
-            .tint(DesignTokens.signalLive)
-            .padding(16)
-
-            panelDivider
-
-            Toggle(isOn: $coordinator.deepSleepHrvOnly) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("WHOOP-style Deep Sleep HRV")
-                        .font(DesignTokens.bodyFont)
-                        .foregroundStyle(DesignTokens.inkPrimary)
-                    Text("Anchors overnight HRV to Deep sleep (matching WHOOP & Apple Watch baselines) while keeping daytime Stress live.")
-                        .font(DesignTokens.captionFont)
-                        .foregroundStyle(DesignTokens.inkSecondary)
-                }
-            }
-            .tint(DesignTokens.signalLive)
-            .padding(16)
-
-            panelDivider
-
-            Toggle(isOn: $coordinator.includeBodyTemp) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Export skin temp as Body Temperature")
-                        .font(DesignTokens.bodyFont)
-                        .foregroundStyle(DesignTokens.inkPrimary)
-                    Text("Apple restricts Wrist Temperature to Apple Watch. Enable this and select Body Temperature in Bevel.")
-                        .font(DesignTokens.captionFont)
-                        .foregroundStyle(DesignTokens.inkSecondary)
-                }
-            }
-            .tint(DesignTokens.signalLive)
-            .padding(16)
-
-            panelDivider
-
-            Toggle(isOn: $coordinator.includeWorkouts) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Export auto-detected workouts")
-                        .font(DesignTokens.bodyFont)
-                        .foregroundStyle(DesignTokens.inkPrimary)
-                    Text("Keep off if you use Apple Watch for workouts so activities don't duplicate in Apple Health.")
-                        .font(DesignTokens.captionFont)
-                        .foregroundStyle(DesignTokens.inkSecondary)
-                }
-            }
-            .tint(DesignTokens.signalLive)
-            .padding(16)
-
-            panelDivider
-
-            Toggle(isOn: Binding(
-                get: { coordinator.monitor.lowBatteryAlertsEnabled },
-                set: { coordinator.monitor.lowBatteryAlertsEnabled = $0 }
-            )) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Low-battery alerts (20% / 10%)")
-                        .font(DesignTokens.bodyFont)
-                        .foregroundStyle(DesignTokens.inkPrimary)
-                    Text("Notifies once per charge cycle so your strap never dies mid-sleep.")
-                        .font(DesignTokens.captionFont)
-                        .foregroundStyle(DesignTokens.inkSecondary)
-                }
-            }
-            .tint(DesignTokens.signalLive)
-            .padding(16)
-
-            panelDivider
-
-            Toggle(isOn: Binding(
-                get: { coordinator.monitor.staleSyncAlertEnabled },
-                set: { coordinator.monitor.staleSyncAlertEnabled = $0 }
-            )) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Stale-sync alert (8h)")
-                        .font(DesignTokens.bodyFont)
-                        .foregroundStyle(DesignTokens.inkPrimary)
-                    Text("Nudges you if no strap data arrives for 8 hours (for example after an iPhone reboot).")
-                        .font(DesignTokens.captionFont)
-                        .foregroundStyle(DesignTokens.inkSecondary)
-                }
-            }
-            .tint(DesignTokens.signalLive)
-            .padding(16)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Local Apple Health data already written will stay intact.")
         }
-        .instrumentPanel()
     }
 
-    // MARK: - Strap Controls
+    // MARK: - Strap & BLE
 
-    private var strapControlsPanel: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text("Strap connection")
-                    .font(DesignTokens.bodyMedium)
-                    .foregroundStyle(DesignTokens.inkPrimary)
-                Spacer()
-                HStack(spacing: 8) {
-                    if let fw = coordinator.ble.firmwareVersion {
-                        Text("fw \(fw)")
-                            .font(DesignTokens.monoLogFont)
-                            .foregroundStyle(DesignTokens.inkSecondary)
-                    }
-                    if let serial = coordinator.ble.serialNumber {
-                        Text(serial)
-                            .font(DesignTokens.monoLogFont)
-                            .foregroundStyle(DesignTokens.inkTertiary)
-                    }
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 14)
+    private var strapSection: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Strap")
+                .font(DesignTokens.sectionTitle)
+                .foregroundStyle(DesignTokens.inkPrimary)
 
-            panelDivider
+            infoRow("Device", coordinator.ble.connectedDeviceName ?? "Not paired")
+            infoRow("State", coordinator.ble.state.label)
+            infoRow("Firmware", coordinator.ble.firmwareVersion ?? "—", mono: true)
+            infoRow("Hardware", coordinator.ble.hardwareVersion ?? "—", mono: true)
+            infoRow("Strap clock", coordinator.ble.strapClockOffsetSec.map { "\($0)s offset" } ?? "—", mono: true)
+            infoRow("History pull", "\(coordinator.ble.historyRecordsPulled.formatted()) records", mono: true)
+            infoRow("Stored (24h)", "\(coordinator.diagHR24h.formatted()) HR · \(coordinator.diagRR24h.formatted()) RR", mono: true)
+            infoRow("Battery", coordinator.ble.batteryPct.map { "\($0)%" } ?? "—", mono: true)
+
+            Rectangle().fill(DesignTokens.hairline).frame(height: 1)
 
             HStack(spacing: 10) {
                 Button {
-                    coordinator.ble.scanForNewStrap()
+                    coordinator.ble.start()
                 } label: {
-                    Text("Re-pair strap")
-                        .font(DesignTokens.bodyMedium)
+                    Text(coordinator.ble.state.isActive ? "Reconnect" : "Scan & Connect")
+                        .font(DesignTokens.captionFont.weight(.medium))
                         .foregroundStyle(DesignTokens.inkPrimary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                        .background(DesignTokens.surfaceElevated, in: RoundedRectangle(cornerRadius: DesignTokens.controlRadius, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: DesignTokens.controlRadius, style: .continuous)
-                                .strokeBorder(DesignTokens.hairlineStrong, lineWidth: 1)
-                        )
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                        .liquidGlassControl()
                 }
 
-                Button(role: .destructive) {
-                    coordinator.ble.disconnect(userInitiated: true)
-                } label: {
-                    Text("Disconnect")
-                        .font(DesignTokens.bodyMedium)
-                        .foregroundStyle(DesignTokens.signalError)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                        .background(DesignTokens.signalErrorMuted, in: RoundedRectangle(cornerRadius: DesignTokens.controlRadius, style: .continuous))
+                Spacer()
+
+                if coordinator.ble.connectedDeviceName != nil {
+                    Button("Forget Strap", role: .destructive) {
+                        showDisconnectConfirm = true
+                    }
+                    .font(DesignTokens.captionFont.weight(.medium))
+                    .foregroundStyle(DesignTokens.signalError)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .liquidGlassControl(
+                        tint: DesignTokens.signalErrorSoft,
+                        borderTint: DesignTokens.signalError.opacity(0.32)
+                    )
                 }
             }
-            .padding(16)
         }
+        .padding(DesignTokens.panelPadding)
         .instrumentPanel()
     }
 
-    // MARK: - WHOOP 5.0 + Bevel Setup Checklist
+    // MARK: - Sync & Coexistence Preferences
 
-    private var bevelChecklistPanel: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text("WHOOP 5.0 and Bevel setup")
-                .font(DesignTokens.bodyMedium)
+    private var syncPreferencesSection: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Apple Health & Bevel sync")
+                .font(DesignTokens.sectionTitle)
                 .foregroundStyle(DesignTokens.inkPrimary)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 14)
 
-            panelDivider
-            checklistRow("1. Free strap", "Force-quit the official WHOOP app, forget WHOOP in iOS Bluetooth settings, and tap the strap until its LEDs pulse blue.")
-            panelDivider
-            checklistRow("2. Bevel HRV", "Bevel → Data Sources → Heart Rate Variability → Apple Health → set HRV Method to RMSSD (reads our live Heartbeat Series) and Use Data From to Entire Sleep.")
-            panelDivider
-            checklistRow("3. Bevel Sleep", "Bevel → Data Sources → Sleep → Apple Health → Edit Priority → drag Whoop → Health to the top.")
-            panelDivider
-            checklistRow("4. Background sync", "Keep Background App Refresh enabled and leave this app in the app switcher so CoreBluetooth state restoration keeps live sync running overnight.")
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Live sync cadence")
+                        .font(DesignTokens.bodyFont)
+                        .foregroundStyle(DesignTokens.inkPrimary)
+                    Spacer()
+                    Text(coordinator.liveCadenceLabel)
+                        .font(DesignTokens.microFont.monospacedDigit())
+                        .foregroundStyle(DesignTokens.signalTeal)
+                }
+                Picker("Live sync cadence", selection: $coordinator.liveSyncIntervalSec) {
+                    Text("1 min").tag(60)
+                    Text("5 min").tag(300)
+                    Text("15 min").tag(900)
+                }
+                .pickerStyle(.segmented)
+                Text("Controls how often live heart rate and R-R heartbeat series flush to Apple Health while connected.")
+                    .font(DesignTokens.microFont)
+                    .foregroundStyle(DesignTokens.inkTertiary)
+            }
+
+            Rectangle().fill(DesignTokens.hairline).frame(height: 1)
+
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle(isOn: $coordinator.coexistWithOfficialWhoopApp) {
+                    Text("Coexist with official WHOOP app")
+                        .font(DesignTokens.bodyFont)
+                        .foregroundStyle(DesignTokens.inkPrimary)
+                }
+                .tint(DesignTokens.signalLive)
+                Text("When ON (recommended if you keep the official WHOOP app), RelaySync never advances the strap's flash trim cursor so the official WHOOP app still receives every overnight record. Turn OFF only if you stop using the official WHOOP app.")
+                    .font(DesignTokens.microFont)
+                    .foregroundStyle(DesignTokens.inkTertiary)
+            }
+
+            Rectangle().fill(DesignTokens.hairline).frame(height: 1)
+
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle(isOn: $coordinator.exportSleepToHealth) {
+                    Text("Export sleep stages to Apple Health")
+                        .font(DesignTokens.bodyFont)
+                        .foregroundStyle(DesignTokens.inkPrimary)
+                }
+                .tint(DesignTokens.signalLive)
+                Text("Keep ON to feed Bevel live from RelaySync as your primary sleep source, or turn OFF if you want the official WHOOP app to be the sole sleep writer.")
+                    .font(DesignTokens.microFont)
+                    .foregroundStyle(DesignTokens.inkTertiary)
+            }
+
+            Rectangle().fill(DesignTokens.hairline).frame(height: 1)
+
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle(isOn: $coordinator.deepSleepHrvOnly) {
+                    Text("WHOOP-style Deep Sleep HRV")
+                        .font(DesignTokens.bodyFont)
+                        .foregroundStyle(DesignTokens.inkPrimary)
+                }
+                .tint(DesignTokens.signalLive)
+                Text("Exports overnight HRV during slow-wave Deep Sleep (or the calmest 30% of HR-only sleep) so Bevel's overnight HRV tracks WHOOP's baseline without REM spikes. Daytime Stress HRV stays continuous.")
+                    .font(DesignTokens.microFont)
+                    .foregroundStyle(DesignTokens.inkTertiary)
+            }
+
+            Rectangle().fill(DesignTokens.hairline).frame(height: 1)
+
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle(isOn: $coordinator.exportWorkoutsToHealth) {
+                    Text("Export auto-detected workouts")
+                        .font(DesignTokens.bodyFont)
+                        .foregroundStyle(DesignTokens.inkPrimary)
+                }
+                .tint(DesignTokens.signalLive)
+                Text("Keep OFF when recording workouts on Apple Watch to avoid duplicate sessions in Bevel and Apple Fitness.")
+                    .font(DesignTokens.microFont)
+                    .foregroundStyle(DesignTokens.inkTertiary)
+            }
+
+            Rectangle().fill(DesignTokens.hairline).frame(height: 1)
+
+            HStack(spacing: 10) {
+                Button {
+                    coordinator.resyncLast14Days()
+                } label: {
+                    Text("Rescore & Backfill 14 Days")
+                        .font(DesignTokens.captionFont.weight(.medium))
+                        .foregroundStyle(coordinator.isSyncing ? DesignTokens.inkTertiary : DesignTokens.inkPrimary)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                        .liquidGlassControl()
+                }
+                .disabled(coordinator.isSyncing)
+
+                Spacer()
+            }
         }
+        .padding(DesignTokens.panelPadding)
         .instrumentPanel()
     }
 
-    private func checklistRow(_ title: String, _ detail: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title)
-                .font(DesignTokens.bodyMedium)
+    // MARK: - Strap Battery & Stale Alerts
+
+    private var notificationsSection: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Strap notifications")
+                .font(DesignTokens.sectionTitle)
                 .foregroundStyle(DesignTokens.inkPrimary)
-            Text(detail)
+
+            Toggle(isOn: $coordinator.monitor.lowBatteryAlertsEnabled) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Low battery alert (≤20%)")
+                        .font(DesignTokens.bodyFont)
+                        .foregroundStyle(DesignTokens.inkPrimary)
+                    Text("Notifies you before bed if your strap drops to 20% or below.")
+                        .font(DesignTokens.microFont)
+                        .foregroundStyle(DesignTokens.inkTertiary)
+                }
+            }
+            .tint(DesignTokens.signalLive)
+
+            Rectangle().fill(DesignTokens.hairline).frame(height: 1)
+
+            Toggle(isOn: $coordinator.monitor.staleSyncAlertsEnabled) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Stale sync warning (4h+)")
+                        .font(DesignTokens.bodyFont)
+                        .foregroundStyle(DesignTokens.inkPrimary)
+                    Text("Alerts you if no data has synced from your strap for over 4 hours.")
+                        .font(DesignTokens.microFont)
+                        .foregroundStyle(DesignTokens.inkTertiary)
+                }
+            }
+            .tint(DesignTokens.signalLive)
+        }
+        .padding(DesignTokens.panelPadding)
+        .instrumentPanel()
+    }
+
+    // MARK: - Bevel Setup Checklist
+
+    private var bevelSetupSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Bevel configuration checklist")
+                .font(DesignTokens.sectionTitle)
+                .foregroundStyle(DesignTokens.inkPrimary)
+
+            checklistStep("1", "Bevel → Settings → Calculation → HRV Method → RMSSD (reads RelaySync's beat-to-beat Heartbeat Series).")
+            checklistStep("2", "Bevel → Settings → Calculation → Temperature Method → Body (reads RelaySync's overnight skin temperature).")
+            checklistStep("3", "Bevel → Settings → Data Sources → Sleep & HRV → drag RelaySync to the top.")
+            checklistStep("4", "Keep Apple Watch as your workout recorder with \"Export auto-detected workouts\" OFF above.")
+        }
+        .padding(DesignTokens.panelPadding)
+        .instrumentPanel()
+    }
+
+    private func checklistStep(_ num: String, _ text: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Text(num)
+                .font(DesignTokens.microFont.monospacedDigit())
+                .foregroundStyle(DesignTokens.signalTeal)
+                .frame(width: 20, height: 20)
+                .background(Circle().fill(DesignTokens.signalTealSoft))
+            Text(text)
                 .font(DesignTokens.captionFont)
                 .foregroundStyle(DesignTokens.inkSecondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
     }
 
     // MARK: - Diagnostic Sync Log
 
-    private var diagnosticLogPanel: some View {
-        VStack(alignment: .leading, spacing: 0) {
+    private var syncLogSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Live sync log")
-                    .font(DesignTokens.bodyMedium)
+                Text("Sync log")
+                    .font(DesignTokens.sectionTitle)
                     .foregroundStyle(DesignTokens.inkPrimary)
                 Spacer()
-                Text("\(coordinator.logs.count) events")
-                    .font(DesignTokens.captionFont.monospacedDigit())
+                Text("\(coordinator.syncLog.count) entries")
+                    .font(DesignTokens.microFont.monospacedDigit())
                     .foregroundStyle(DesignTokens.inkTertiary)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 14)
 
-            panelDivider
-
-            if coordinator.logs.isEmpty {
-                Text("No BLE or HealthKit events recorded yet.")
-                    .font(DesignTokens.captionFont)
+            if coordinator.syncLog.isEmpty {
+                Text("No events yet.")
+                    .font(DesignTokens.monoLogFont)
                     .foregroundStyle(DesignTokens.inkTertiary)
-                    .padding(16)
             } else {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(coordinator.logs.prefix(40), id: \.self) { line in
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(Array(coordinator.syncLog.prefix(25).enumerated()), id: \.offset) { _, line in
                         Text(line)
                             .font(DesignTokens.monoLogFont)
                             .foregroundStyle(DesignTokens.inkSecondary)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
-                .padding(16)
             }
         }
+        .padding(DesignTokens.panelPadding)
         .instrumentPanel()
     }
 
-    private var appVersionFooter: some View {
-        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
-        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
-        return Text("RelaySync v\(ver) (Build \(build))")
-            .font(DesignTokens.monoLogFont)
-            .foregroundStyle(DesignTokens.inkTertiary)
-            .frame(maxWidth: .infinity, alignment: .center)
-            .padding(.top, 4)
-            .padding(.bottom, 12)
+    // MARK: - About & Version (Version lives cleanly here, never on main screen)
+
+    private var aboutSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("About")
+                .font(DesignTokens.sectionTitle)
+                .foregroundStyle(DesignTokens.inkPrimary)
+
+            infoRow("App", "RelaySync")
+            infoRow("Version", appVersionLabel, mono: true)
+            infoRow("Bundle ID", bundleIdLabel, mono: true)
+
+            Rectangle().fill(DesignTokens.hairline).frame(height: 1)
+
+            Text("Built on open-source WHOOP BLE & analytics packages from ryanbr/noop (PolyForm Noncommercial 1.0.0 · Copyright 2026 NoopApp).")
+                .font(DesignTokens.microFont)
+                .foregroundStyle(DesignTokens.inkTertiary)
+        }
+        .padding(DesignTokens.panelPadding)
+        .instrumentPanel()
     }
 
-    private var panelDivider: some View {
-        Rectangle()
-            .fill(DesignTokens.hairline)
-            .frame(height: 1)
-            .padding(.leading, 16)
+    private func infoRow(_ label: String, _ value: String, mono: Bool = false) -> some View {
+        HStack {
+            Text(label)
+                .font(DesignTokens.captionFont)
+                .foregroundStyle(DesignTokens.inkSecondary)
+            Spacer()
+            Text(value)
+                .font(mono ? DesignTokens.monoLogFont : DesignTokens.captionFont)
+                .foregroundStyle(DesignTokens.inkPrimary)
+        }
     }
 }
