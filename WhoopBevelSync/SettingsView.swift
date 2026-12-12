@@ -1,8 +1,27 @@
 import SwiftUI
+import UIKit
+
+private struct ExportedBundleItem: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
+private struct ActivityShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
 
 struct SettingsView: View {
     @EnvironmentObject var coordinator: SyncCoordinator
     @State private var showDisconnectConfirm = false
+    @State private var isExporting = false
+    @State private var exportError: String?
+    @State private var exportedBundle: ExportedBundleItem?
 
     private var appVersionLabel: String {
         let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
@@ -21,6 +40,7 @@ struct SettingsView: View {
                 syncPreferencesSection
                 notificationsSection
                 bevelSetupSection
+                dataExportSection
                 syncLogSection
                 aboutSection
             }
@@ -46,6 +66,9 @@ struct SettingsView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Apple Health data already written will stay intact.")
+        }
+        .sheet(item: $exportedBundle) { item in
+            ActivityShareSheet(items: [item.url])
         }
     }
 
@@ -159,16 +182,29 @@ struct SettingsView: View {
 
             Rectangle().fill(DesignTokens.hairline).frame(height: 1)
 
-            VStack(alignment: .leading, spacing: 6) {
-                Toggle(isOn: $coordinator.deepSleepHrvOnly) {
-                    Text("WHOOP-style Deep Sleep HRV")
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Apple Health HRV format")
                         .font(DesignTokens.bodyFont)
                         .foregroundStyle(DesignTokens.inkPrimary)
+                    Spacer()
+                    Text(coordinator.hrvExportMode.shortLabel)
+                        .font(DesignTokens.microFont.monospacedDigit())
+                        .foregroundStyle(DesignTokens.signalTeal)
                 }
-                .tint(DesignTokens.signalLive)
-                Text("Exports overnight HRV during slow-wave Deep Sleep (or the calmest 30% of HR-only sleep) so Bevel's overnight HRV tracks WHOOP's baseline without REM spikes. Daytime Stress HRV stays continuous.")
-                    .font(DesignTokens.microFont)
-                    .foregroundStyle(DesignTokens.inkTertiary)
+                Picker("Apple Health HRV format", selection: $coordinator.hrvExportMode) {
+                    ForEach(SyncCoordinator.HRVExportMode.allCases) { mode in
+                        Text(mode.label).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                Text(
+                    coordinator.hrvExportMode == .rmssd
+                        ? "Recommended for Bevel & WHOOP parity. Writes clean, Malik-filtered whole-night & daytime RMSSD (matching WHOOP, Oura & Garmin) alongside beat-to-beat Heartbeat Series."
+                        : "Writes 60-second-window SDNN anchored to slow-wave Deep Sleep overnight (preventing REM heart-rate drift from inflating SDNN). Daytime Stress HRV stays continuous."
+                )
+                .font(DesignTokens.microFont)
+                .foregroundStyle(DesignTokens.inkTertiary)
             }
 
             Rectangle().fill(DesignTokens.hairline).frame(height: 1)
@@ -273,9 +309,9 @@ struct SettingsView: View {
                 .font(DesignTokens.sectionTitle)
                 .foregroundStyle(DesignTokens.inkPrimary)
 
-            checklistStep("1", "Bevel → Settings → Calculation → HRV Method → RMSSD (reads RelaySync's beat-to-beat Heartbeat Series).")
+            checklistStep("1", "Bevel → Data Sources → Heart Rate Variability → Apple Health → HRV Method → RMSSD, and ensure RelaySync is visible (eye icon ON).")
             checklistStep("2", "Bevel → Settings → Calculation → Temperature Method → Body (reads RelaySync's overnight skin temperature).")
-            checklistStep("3", "Bevel → Settings → Data Sources → Sleep & HRV → drag RelaySync to the top.")
+            checklistStep("3", "Bevel → Data Sources → Sleep → drag RelaySync to the top so Sleep stages come from RelaySync.")
             checklistStep("4", "Keep Apple Watch as your workout recorder with \"Export auto-detected workouts\" OFF above.")
         }
         .padding(DesignTokens.panelPadding)
@@ -294,6 +330,69 @@ struct SettingsView: View {
                 .foregroundStyle(DesignTokens.inkSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
+    }
+
+    // MARK: - Diagnostic Data Export
+
+    private var dataExportSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Data export")
+                .font(DesignTokens.sectionTitle)
+                .foregroundStyle(DesignTokens.inkPrimary)
+
+            Text("Exports a single .zip containing your full local SQLite backup (raw 1 Hz heart rate, beat-to-beat R-R, sleep stages, motion, steps, SpO₂, respiratory rate, skin temp, and workouts) plus a 14-day summary & 5-min HRV diagnostic report. Zero credentials included.")
+                .font(DesignTokens.microFont)
+                .foregroundStyle(DesignTokens.inkTertiary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if let exportError {
+                Text(exportError)
+                    .font(DesignTokens.microFont)
+                    .foregroundStyle(DesignTokens.signalError)
+            }
+
+            HStack(spacing: 10) {
+                Button {
+                    guard !isExporting else { return }
+                    isExporting = true
+                    exportError = nil
+                    Task {
+                        do {
+                            let url = try await coordinator.exportDiagnosticBundle()
+                            exportedBundle = ExportedBundleItem(url: url)
+                        } catch {
+                            exportError = "Export failed: \(error.localizedDescription)"
+                        }
+                        isExporting = false
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        if isExporting {
+                            ProgressView()
+                                .controlSize(.small)
+                                .tint(DesignTokens.inkPrimary)
+                        } else {
+                            Image(systemName: "square.and.arrow.up")
+                                .font(.system(size: 13, weight: .semibold))
+                        }
+                        Text(isExporting ? "Packaging…" : "Export All Data (.zip)")
+                            .font(DesignTokens.captionFont.weight(.medium))
+                    }
+                    .foregroundStyle(isExporting ? DesignTokens.inkTertiary : DesignTokens.inkPrimary)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .liquidGlassControl(
+                        tint: DesignTokens.signalTealSoft,
+                        borderTint: DesignTokens.signalTeal.opacity(0.32)
+                    )
+                }
+                .disabled(isExporting)
+
+                Spacer()
+            }
+        }
+        .padding(DesignTokens.panelPadding)
+        .instrumentPanel()
     }
 
     // MARK: - Diagnostic Sync Log

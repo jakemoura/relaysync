@@ -86,7 +86,7 @@ final class HRVExportPlannerTests: XCTestCase {
         XCTAssertLessThan(sub60SDNN, 32.0, "60s median SDNN should reject slow REM HR drift (got \(sub60SDNN)ms)")
     }
 
-    func testCoexistHROnlyNightPrunesToCalmest30PercentAndPreservesDaytime() {
+    func testCoexistHROnlyNightPrunesToFlatHR30PercentAndPreservesDaytime() {
         let nightStart = 1_700_000_000 // e.g. 11:00 PM
         let nightEnd = nightStart + 8 * 3600 // 7:00 AM (96 five-minute buckets)
         let span = HRVExportPlanner.SleepSpan(start: nightStart, end: nightEnd)
@@ -108,7 +108,7 @@ final class HRVExportPlannerTests: XCTestCase {
             buckets[bStart] = makeBucket(startTs: bStart, baseRRMs: 720, jitterMs: 25)
         }
 
-        // Coexist Mode: deepSpans is EMPTY (HR-only sleep staging)
+        // Sparse-deep fallback: deepSpans is EMPTY
         let result = HRVExportPlanner.filterSleepBuckets(
             buckets: buckets,
             sleepSpans: [span],
@@ -203,11 +203,11 @@ final class HRVExportPlannerTests: XCTestCase {
         XCTAssertTrue(result.droppedKeys.isEmpty)
     }
 
-    func testSparseDeepSleepUnder20MinFallsBackToCalmest30Percent() {
+    func testSparseDeepSleepUnder20MinFallsBackToFlatHR30Percent() {
         let nightStart = 1_700_000_000
         let nightEnd = nightStart + 8 * 3600 // 96 buckets
         let span = HRVExportPlanner.SleepSpan(start: nightStart, end: nightEnd)
-        // Reproduces Dec 9–10 Coexist night: SleepStager only tagged 9 min of Deep sleep (1 bucket)
+        // Reproduces sparse deep staging (<20 min): SleepStager only tagged 9 min of Deep sleep (1 bucket)
         let tinyDeepSpan = HRVExportPlanner.SleepSpan(start: nightStart + 9000, end: nightStart + 9540)
 
         var buckets: [Int: [RRInterval]] = [:]
@@ -228,9 +228,86 @@ final class HRVExportPlannerTests: XCTestCase {
             deepSleepHrvOnly: true
         )
 
-        // Must NOT pin the entire night to 1 tiny Deep bucket; must fall back to calmest 30% (29 buckets)
+        // Must NOT pin the entire night to 1 tiny Deep bucket; must fall back to flattest-HR 30% (29 buckets)
         XCTAssertEqual(result.keptSleepCount, 29)
         XCTAssertEqual(result.droppedSleepCount, 67)
+    }
+
+    func testFullInteriorDeepStagesExcludeBoundaryTransitionBuckets() {
+        let nightStart = 1_700_000_000
+        let nightEnd = nightStart + 4 * 3600
+        let span = HRVExportPlanner.SleepSpan(start: nightStart, end: nightEnd)
+        // Deep block starts 120s into bucket 12 and ends 180s into bucket 17:
+        // buckets 13, 14, 15, 16 are fully interior (4 buckets = 20 min);
+        // buckets 12 and 17 straddle transitions (their midpoint is inside, but half the bucket is outside).
+        let deepSpan = HRVExportPlanner.SleepSpan(
+            start: nightStart + 12 * 300 + 120,
+            end: nightStart + 17 * 300 + 180
+        )
+
+        var buckets: [Int: [RRInterval]] = [:]
+        for i in 0..<48 {
+            let bStart = nightStart + i * 300
+            let isBoundary = (i == 12 || i == 17)
+            buckets[bStart] = makeBucket(startTs: bStart, baseRRMs: 880, jitterMs: isBoundary ? 46 : 16)
+        }
+
+        let result = HRVExportPlanner.filterSleepBuckets(
+            buckets: buckets,
+            sleepSpans: [span],
+            deepSpans: [deepSpan],
+            windowSec: 300,
+            deepSleepHrvOnly: true
+        )
+
+        XCTAssertEqual(result.keptSleepCount, 4)
+        XCTAssertNil(result.kept[nightStart + 12 * 300], "Leading transition bucket should be excluded")
+        XCTAssertNil(result.kept[nightStart + 17 * 300], "Trailing transition bucket should be excluded")
+        for i in 13...16 {
+            XCTAssertNotNil(result.kept[nightStart + i * 300], "Interior deep bucket \(i) should be kept")
+        }
+    }
+
+    func testUpperTailArousalSpikeTrimmedWhilePreservingHighHRVNights() {
+        let nightStart = 1_700_000_000
+        let nightEnd = nightStart + 4 * 3600
+        let span = HRVExportPlanner.SleepSpan(start: nightStart, end: nightEnd)
+        let deepSpan = HRVExportPlanner.SleepSpan(start: nightStart + 3600, end: nightStart + 2 * 3600) // 12 deep buckets
+
+        var buckets: [Int: [RRInterval]] = [:]
+        for i in 0..<48 {
+            let bStart = nightStart + i * 300
+            // 10 steady ~35ms deep buckets (jitter 35 -> ~35ms SDNN), plus 2 cycle-end arousal spikes (~50ms)
+            let isSpike = (i == 22 || i == 23)
+            buckets[bStart] = makeBucket(startTs: bStart, baseRRMs: 870, jitterMs: isSpike ? 52 : 35)
+        }
+
+        let result = HRVExportPlanner.filterSleepBuckets(
+            buckets: buckets,
+            sleepSpans: [span],
+            deepSpans: [deepSpan],
+            windowSec: 300,
+            deepSleepHrvOnly: true
+        )
+
+        XCTAssertEqual(result.keptSleepCount, 10, "2 upper-tail arousal spikes should be trimmed")
+        XCTAssertNil(result.kept[nightStart + 22 * 300])
+        XCTAssertNil(result.kept[nightStart + 23 * 300])
+
+        // Scale invariance: a genuinely high-HRV night (~85ms across all 12 deep buckets) keeps all 12!
+        var highBuckets: [Int: [RRInterval]] = [:]
+        for i in 0..<48 {
+            let bStart = nightStart + i * 300
+            highBuckets[bStart] = makeBucket(startTs: bStart, baseRRMs: 1020, jitterMs: 85)
+        }
+        let highResult = HRVExportPlanner.filterSleepBuckets(
+            buckets: highBuckets,
+            sleepSpans: [span],
+            deepSpans: [deepSpan],
+            windowSec: 300,
+            deepSleepHrvOnly: true
+        )
+        XCTAssertEqual(highResult.keptSleepCount, 12, "Scale-invariant spike trimmer must keep genuinely high-HRV nights intact")
     }
 
     func testConsecutive500msRestFillBurstRejectedInBothBeatSeriesAndSDNN() {
@@ -247,5 +324,9 @@ final class HRVExportPlannerTests: XCTestCase {
 
         let sdnn = HRVExportPlanner.compute60sMedianSDNN(rows: rows, bucketStart: start, fallback: nil) ?? 0
         XCTAssertLessThan(sdnn, 25.0, "Consecutive 500ms fill burst inflated 60s SDNN to \(sdnn)ms")
+
+        let cleanRMSSD = HRVExportPlanner.computeCleanRMSSD(rows: rows) ?? 0
+        XCTAssertLessThan(cleanRMSSD, 34.0, "Consecutive 500ms fill burst inflated clean RMSSD to \(cleanRMSSD)ms")
+        XCTAssertGreaterThan(cleanRMSSD, 20.0, "Expected ~26ms clean RMSSD, got \(cleanRMSSD)ms")
     }
 }

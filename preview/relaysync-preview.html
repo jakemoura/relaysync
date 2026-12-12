@@ -1,0 +1,1208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>RelaySync — Live UI Preview</title>
+<style>
+  :root {
+    --canvas: #070709;
+    --surface-top: #15151b;
+    --surface-bottom: #0d0d12;
+    --surface-elev: #1a1a22;
+    --surface-well: #0a0a0e;
+    --hairline: rgba(255, 255, 255, 0.08);
+    --hairline-strong: rgba(255, 255, 255, 0.15);
+    --spec-top: rgba(255, 255, 255, 0.14);
+    --ink: #f3f2ee;
+    --ink-2: #a6a4ae;
+    --ink-3: #83818d;
+    --live: #4ade80;
+    --live-soft: rgba(74, 222, 128, 0.14);
+    --teal: #7bd5c4;
+    --teal-soft: rgba(123, 213, 196, 0.14);
+    --cool: #68beff;
+    --cool-soft: rgba(104, 190, 255, 0.14);
+    --warm: #f29b54;
+    --warm-soft: rgba(242, 155, 84, 0.15);
+    --moon: #b197fc;
+    --moon-soft: rgba(177, 151, 252, 0.15);
+    --err: #fb7185;
+    --err-soft: rgba(251, 113, 133, 0.14);
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    background: #0c0c10;
+    color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    min-height: 100vh;
+  }
+
+  .stage {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 20px 16px 32px;
+    gap: 14px;
+  }
+
+  .screen-switcher {
+    display: inline-flex;
+    gap: 4px;
+    padding: 4px;
+    border-radius: 999px;
+    background: #14141a;
+    border: 1px solid var(--hairline-strong);
+  }
+  .screen-switcher button {
+    border: none;
+    background: transparent;
+    color: var(--ink-2);
+    font-size: 12.5px;
+    font-weight: 500;
+    padding: 6px 14px;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: all 140ms ease;
+  }
+  .screen-switcher button.active {
+    background: var(--ink);
+    color: #070709;
+  }
+
+  .phone {
+    width: 393px;
+    max-width: 100%;
+    height: 830px;
+    border-radius: 48px;
+    background: var(--canvas);
+    border: 7px solid #1e1e26;
+    box-shadow: 0 30px 80px rgba(0,0,0,0.75), 0 0 0 1px rgba(255,255,255,0.08);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    position: relative;
+  }
+
+  .phone::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background:
+      radial-gradient(360px 240px at 50% -4%, rgba(255,255,255,0.032), transparent 70%),
+      radial-gradient(280px 260px at 88% 12%, rgba(123,213,196,0.06), transparent 70%),
+      radial-gradient(300px 260px at 12% 85%, rgba(104,190,255,0.045), transparent 70%);
+    z-index: 0;
+  }
+
+  /* iOS Status bar + Dynamic Island */
+  .status-bar {
+    position: relative;
+    z-index: 3;
+    height: 52px;
+    padding: 14px 26px 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 14px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    flex-shrink: 0;
+  }
+  .island {
+    position: absolute;
+    top: 11px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 118px;
+    height: 32px;
+    border-radius: 999px;
+    background: #000;
+  }
+  .status-icons {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--ink);
+  }
+  .batt-chip {
+    background: #34d399;
+    color: #05130b;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 1px 5px;
+    border-radius: 5px;
+  }
+
+  /* Nav bar */
+  .nav-bar {
+    position: relative;
+    z-index: 3;
+    height: 44px;
+    padding: 0 18px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-shrink: 0;
+    border-bottom: 1px solid rgba(255,255,255,0.04);
+    background: rgba(7, 7, 9, 0.72);
+    backdrop-filter: blur(18px);
+  }
+  .nav-title {
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
+    font-size: 16.5px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    color: var(--ink);
+  }
+  .nav-btn {
+    border: none;
+    background: rgba(255,255,255,0.06);
+    border: 1px solid var(--hairline);
+    color: var(--ink);
+    height: 34px;
+    min-width: 34px;
+    padding: 0 11px;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .nav-btn:hover { background: rgba(255,255,255,0.11); }
+  .nav-spacer { width: 34px; }
+
+  /* Scroll viewport */
+  .scroll-body {
+    position: relative;
+    z-index: 2;
+    flex: 1;
+    overflow-y: auto;
+    padding: 12px 16px 28px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    scrollbar-width: none;
+  }
+  .scroll-body::-webkit-scrollbar { display: none; }
+
+  .screen { display: none; flex-direction: column; gap: 14px; }
+  .screen.active { display: flex; }
+
+  /* Obsidian Hardware Panel */
+  .panel {
+    background: linear-gradient(180deg, var(--surface-top) 0%, var(--surface-bottom) 100%);
+    border-radius: 24px;
+    border: 1px solid var(--hairline);
+    box-shadow: inset 0 1px 0 var(--spec-top), 0 14px 28px rgba(0, 0, 0, 0.45);
+    padding: 18px;
+    position: relative;
+    overflow: hidden;
+  }
+  .panel.hero-glow::before {
+    content: "";
+    position: absolute;
+    top: -40px;
+    left: -10px;
+    width: 240px;
+    height: 190px;
+    background: radial-gradient(circle, rgba(123, 213, 196, 0.13) 0%, transparent 70%);
+    pointer-events: none;
+  }
+  .panel.alarm-glow::before {
+    content: "";
+    position: absolute;
+    top: -40px;
+    right: -20px;
+    width: 220px;
+    height: 160px;
+    background: radial-gradient(circle, rgba(242, 155, 84, 0.12) 0%, transparent 70%);
+    pointer-events: none;
+  }
+
+  .divider {
+    height: 1px;
+    background: var(--hairline);
+    width: 100%;
+  }
+
+  .pill-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    position: relative;
+    z-index: 1;
+  }
+  .status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 10px;
+    border-radius: 999px;
+    background: var(--live-soft);
+    border: 1px solid rgba(74, 222, 128, 0.28);
+    color: var(--live);
+    font-size: 11.5px;
+    font-weight: 500;
+  }
+  .status-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--live);
+  }
+  .battery-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 5px 10px;
+    border-radius: 999px;
+    background: rgba(255,255,255,0.045);
+    border: 1px solid var(--hairline);
+    color: var(--ink);
+    font-size: 11.5px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* HERO CARDIAC TELEMETRY (Heartbeat, NOT a dial!) */
+  .cardiac-hero {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 18px 0 14px;
+    position: relative;
+    z-index: 1;
+  }
+  .hr-primary {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .hr-label-row {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12px;
+    color: var(--ink-2);
+    font-weight: 500;
+  }
+  .heart-pulse-wrap {
+    position: relative;
+    width: 16px;
+    height: 16px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .heart-ring {
+    position: absolute;
+    inset: -3px;
+    border-radius: 50%;
+    border: 1.5px solid var(--teal);
+    opacity: 0;
+    animation: beatRing 0.94s ease-out infinite;
+  }
+  .heart-icon {
+    color: var(--teal);
+    animation: beatHeart 0.94s ease-out infinite;
+  }
+  @keyframes beatHeart {
+    0%, 100% { transform: scale(1); }
+    14% { transform: scale(1.22); }
+    28% { transform: scale(0.98); }
+    42% { transform: scale(1.12); }
+  }
+  @keyframes beatRing {
+    0% { transform: scale(0.7); opacity: 0.65; }
+    65% { transform: scale(1.7); opacity: 0; }
+    100% { opacity: 0; }
+  }
+
+  .hr-number-row {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    line-height: 1;
+  }
+  .hr-value {
+    font-size: 66px;
+    font-weight: 300;
+    letter-spacing: -0.04em;
+    font-variant-numeric: tabular-nums;
+    color: var(--ink);
+  }
+  .hr-unit {
+    font-size: 15px;
+    color: var(--ink-3);
+    font-weight: 400;
+  }
+
+  .hrv-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    text-align: right;
+  }
+  .hrv-item {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 2px;
+  }
+  .hrv-lbl {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11.5px;
+    color: var(--ink-3);
+    font-weight: 500;
+  }
+  .mini-dot {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    display: inline-block;
+  }
+  .hrv-val {
+    font-size: 22px;
+    font-weight: 400;
+    font-variant-numeric: tabular-nums;
+    color: var(--ink);
+    line-height: 1.1;
+  }
+  .hrv-val span {
+    font-size: 11.5px;
+    color: var(--ink-3);
+    margin-left: 2px;
+  }
+
+  /* Live Heartbeat Rhythm Graph */
+  .rhythm-box {
+    position: relative;
+    z-index: 1;
+    padding: 8px 0 16px;
+  }
+  .rhythm-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 6px;
+    font-size: 11.5px;
+  }
+  .rhythm-head .lbl { color: var(--ink-3); font-weight: 500; }
+  .rhythm-head .val { color: var(--ink-2); font-variant-numeric: tabular-nums; }
+  .rhythm-svg {
+    width: 100%;
+    height: 86px;
+    display: block;
+    overflow: visible;
+  }
+
+  /* Sync Footer */
+  .sync-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding-top: 14px;
+    position: relative;
+    z-index: 1;
+  }
+  .sync-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .sync-title {
+    font-size: 12.5px;
+    color: var(--ink);
+    font-variant-numeric: tabular-nums;
+  }
+  .sync-sub {
+    font-size: 11.5px;
+    color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
+  }
+  .btn-ivory {
+    border: 1px solid rgba(255,255,255,0.3);
+    background: var(--ink);
+    color: var(--canvas);
+    font-size: 14px;
+    font-weight: 600;
+    padding: 9px 18px;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: transform 120ms ease, opacity 120ms ease;
+    white-space: nowrap;
+  }
+  .btn-ivory:active { transform: scale(0.96); opacity: 0.9; }
+  .btn-ghost {
+    border: 1px solid var(--hairline-strong);
+    background: var(--surface-elev);
+    color: var(--ink);
+    font-size: 12.5px;
+    font-weight: 500;
+    padding: 8px 14px;
+    border-radius: 999px;
+    cursor: pointer;
+  }
+
+  /* Bevel Overnight 2x3 Hairline Matrix */
+  .panel-header {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    margin-bottom: 12px;
+  }
+  .panel-title {
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .panel-sub {
+    font-size: 11.5px;
+    color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
+  }
+  .overnight-panel { padding: 18px 18px 8px; }
+  .metric-matrix {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    border-top: 1px solid var(--hairline);
+  }
+  .metric-cell {
+    padding: 12px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    border-bottom: 1px solid var(--hairline);
+  }
+  .metric-cell:nth-child(odd) {
+    border-right: 1px solid var(--hairline);
+    padding-left: 2px;
+  }
+  .metric-cell:nth-child(even) {
+    padding-left: 14px;
+  }
+  .metric-cell:nth-last-child(-n+2) {
+    border-bottom: none;
+  }
+  .m-lbl {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11.5px;
+    color: var(--ink-2);
+    font-weight: 500;
+  }
+  .m-val {
+    font-size: 21px;
+    font-weight: 500;
+    color: var(--ink);
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.02em;
+  }
+  .m-val span {
+    font-size: 11.5px;
+    color: var(--ink-3);
+    font-weight: 400;
+    margin-left: 3px;
+  }
+
+  /* Smart Alarm Card + Quick One-Time Presets */
+  .alarm-head-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    cursor: pointer;
+    padding-bottom: 14px;
+  }
+  .alarm-title-line {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .badge-warm {
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--warm);
+    background: var(--warm-soft);
+    padding: 2px 7px;
+    border-radius: 999px;
+  }
+  .badge-live {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--live);
+    background: var(--live-soft);
+    padding: 4px 9px;
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+  .alarm-sub {
+    font-size: 12.5px;
+    color: var(--ink-2);
+    margin-top: 3px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .preset-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 8px;
+    padding-top: 14px;
+  }
+  .preset-btn {
+    border: 1px solid var(--hairline);
+    background: rgba(255,255,255,0.035);
+    border-radius: 13px;
+    padding: 10px 4px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+    color: var(--ink-2);
+    font-size: 11.5px;
+    font-weight: 500;
+    transition: all 140ms ease;
+  }
+  .preset-btn:hover {
+    background: rgba(255,255,255,0.075);
+    border-color: var(--hairline-strong);
+    color: var(--ink);
+  }
+  .preset-btn:active { transform: scale(0.95); }
+  .preset-btn.open {
+    background: var(--warm-soft);
+    border-color: rgba(242, 155, 84, 0.45);
+    color: var(--ink);
+  }
+
+  /* One-time alarms list & composer */
+  .composer {
+    margin-top: 14px;
+    padding-top: 14px;
+    border-top: 1px solid var(--hairline);
+    display: none;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .composer.open { display: flex; }
+  .input-field {
+    width: 100%;
+    background: var(--surface-well);
+    border: 1px solid var(--hairline-strong);
+    border-radius: 12px;
+    padding: 10px 12px;
+    color: var(--ink);
+    font-size: 14px;
+    outline: none;
+  }
+  .input-field::placeholder { color: var(--ink-3); }
+  .seg {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 4px;
+    background: var(--surface-well);
+    padding: 3px;
+    border-radius: 10px;
+    border: 1px solid var(--hairline);
+  }
+  .seg button {
+    border: none;
+    background: transparent;
+    color: var(--ink-2);
+    font-size: 12px;
+    font-weight: 500;
+    padding: 6px 0;
+    border-radius: 7px;
+    cursor: pointer;
+  }
+  .seg button.active {
+    background: var(--surface-elev);
+    color: var(--ink);
+  }
+
+  .alarm-list {
+    margin-top: 14px;
+    border-top: 1px solid var(--hairline);
+  }
+  .alarm-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 11px 0;
+    border-bottom: 1px solid var(--hairline);
+  }
+  .alarm-item:last-child { border-bottom: none; padding-bottom: 0; }
+  .alarm-item-name { font-size: 14.5px; font-weight: 500; color: var(--ink); }
+  .alarm-item-time { font-size: 12px; color: var(--ink-2); margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .alarm-item-cd { color: var(--warm); font-weight: 500; }
+
+  .toggle {
+    width: 44px;
+    height: 26px;
+    border-radius: 999px;
+    background: rgba(255,255,255,0.14);
+    position: relative;
+    cursor: pointer;
+    border: none;
+    transition: background 150ms ease;
+    flex-shrink: 0;
+  }
+  .toggle.on { background: var(--live); }
+  .toggle.on.warm { background: var(--warm); }
+  .toggle::after {
+    content: "";
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: #fff;
+    transition: transform 150ms ease;
+  }
+  .toggle.on::after { transform: translateX(18px); }
+
+  /* Settings rows */
+  .info-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 6px 0;
+    font-size: 13px;
+  }
+  .info-row .k { color: var(--ink-2); }
+  .info-row .v { color: var(--ink); font-variant-numeric: tabular-nums; }
+  .info-row .v.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+
+  .setting-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 0;
+  }
+  .setting-row .t { font-size: 14.5px; color: var(--ink); }
+  .setting-row .d { font-size: 11.5px; color: var(--ink-3); margin-top: 3px; line-height: 1.35; }
+
+  .toast {
+    position: absolute;
+    bottom: 18px;
+    left: 50%;
+    transform: translateX(-50%) translateY(16px);
+    background: rgba(26, 26, 34, 0.96);
+    border: 1px solid var(--hairline-strong);
+    color: var(--ink);
+    font-size: 12.5px;
+    padding: 8px 14px;
+    border-radius: 999px;
+    opacity: 0;
+    pointer-events: none;
+    transition: all 200ms ease;
+    z-index: 10;
+    white-space: nowrap;
+  }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+  .hint-bar {
+    font-size: 12px;
+    color: var(--ink-3);
+    text-align: center;
+  }
+</style>
+</head>
+<body>
+<div class="stage">
+  <div class="screen-switcher">
+    <button class="active" data-nav="home">Home</button>
+    <button data-nav="alarm">Smart Alarm</button>
+    <button data-nav="settings">Settings</button>
+  </div>
+
+  <div class="phone">
+    <div class="island"></div>
+    <div class="status-bar">
+      <span>8:22</span>
+      <div class="status-icons">
+        <span>•••</span>
+        <span>Wi-Fi</span>
+        <span class="batt-chip">59</span>
+      </div>
+    </div>
+
+    <div class="nav-bar">
+      <button class="nav-btn" id="btn-back" style="visibility:hidden">‹ Back</button>
+      <div class="nav-title" id="nav-title">RelaySync</div>
+      <button class="nav-btn" id="btn-settings" title="Settings">⚙</button>
+    </div>
+
+    <div class="scroll-body">
+      <!-- SCREEN 1: HOME -->
+      <div class="screen active" id="screen-home">
+        <div class="panel hero-glow">
+          <div class="pill-row">
+            <div class="status-pill"><span class="status-dot"></span>Connected (Live)</div>
+            <div class="battery-pill">
+              <svg width="16" height="10" viewBox="0 0 18 10" fill="none"><rect x="0.7" y="0.7" width="14" height="8.6" rx="2.2" stroke="#a6a4ae" stroke-width="1.2"/><rect x="2.5" y="2.5" width="8.5" height="5" rx="1" fill="#4ade80"/><rect x="15.8" y="3" width="1.6" height="4" rx="0.8" fill="#a6a4ae"/></svg>
+              59%
+            </div>
+          </div>
+
+          <!-- Heartbeat Hero (NO Dial!) -->
+          <div class="cardiac-hero">
+            <div class="hr-primary">
+              <div class="hr-label-row">
+                <span class="heart-pulse-wrap">
+                  <span class="heart-ring"></span>
+                  <svg class="heart-icon" width="13" height="13" viewBox="0 0 24 24" fill="currentColor">
+                    <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/>
+                  </svg>
+                </span>
+                Heart rate
+              </div>
+              <div class="hr-number-row">
+                <span class="hr-value" id="live-bpm">64</span>
+                <span class="hr-unit">bpm</span>
+              </div>
+            </div>
+
+            <div class="hrv-stack">
+              <div class="hrv-item">
+                <span class="hrv-lbl"><span class="mini-dot" style="background:var(--teal)"></span>Beat HRV · RMSSD</span>
+                <div class="hrv-val" id="live-rmssd">40<span>ms</span></div>
+              </div>
+              <div class="hrv-item">
+                <span class="hrv-lbl"><span class="mini-dot" style="background:var(--cool)"></span>Window · SDNN</span>
+                <div class="hrv-val" id="live-sdnn">44<span>ms</span></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Rich Live Cardiac Rhythm Waveform -->
+          <div class="rhythm-box">
+            <div class="rhythm-head">
+              <span class="lbl">Live rhythm · 1 Hz</span>
+              <span class="val" id="rhythm-range">58–71 bpm</span>
+            </div>
+            <svg class="rhythm-svg" id="rhythm-svg" viewBox="0 0 325 86"></svg>
+          </div>
+
+          <div class="divider"></div>
+
+          <div class="sync-footer">
+            <div class="sync-meta">
+              <div class="sync-title" id="sync-time">Apple Health · 8:21 PM</div>
+              <div class="sync-sub">1 min live · 35,377 synced</div>
+            </div>
+            <button class="btn-ivory" id="btn-sync">Sync Now</button>
+          </div>
+        </div>
+
+        <!-- Bevel Overnight 2x3 Matrix -->
+        <div class="panel overnight-panel">
+          <div class="panel-header">
+            <div class="panel-title">Bevel overnight</div>
+            <div class="panel-sub">Scored 8:08 PM</div>
+          </div>
+          <div class="metric-matrix">
+            <div class="metric-cell">
+              <span class="m-lbl"><span class="mini-dot" style="background:var(--live)"></span>Resting HR</span>
+              <div class="m-val">66<span>bpm</span></div>
+            </div>
+            <div class="metric-cell">
+              <span class="m-lbl"><span class="mini-dot" style="background:var(--cool)"></span>Sleep</span>
+              <div class="m-val">7h 29m</div>
+            </div>
+            <div class="metric-cell">
+              <span class="m-lbl"><span class="mini-dot" style="background:var(--teal)"></span>Resp rate</span>
+              <div class="m-val">13.8<span>br/m</span></div>
+            </div>
+            <div class="metric-cell">
+              <span class="m-lbl"><span class="mini-dot" style="background:var(--moon)"></span>Blood oxygen</span>
+              <div class="m-val">96.9%</div>
+            </div>
+            <div class="metric-cell">
+              <span class="m-lbl"><span class="mini-dot" style="background:var(--warm)"></span>Skin temp</span>
+              <div class="m-val">93.7 °F</div>
+            </div>
+            <div class="metric-cell">
+              <span class="m-lbl"><span class="mini-dot" style="background:var(--ink-2)"></span>Steps today</span>
+              <div class="m-val">2,627</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Smart Haptic Alarm Card -->
+        <div class="panel">
+          <div class="alarm-head-row" id="open-alarm-card">
+            <div>
+              <div class="alarm-title-line">
+                <span style="color:var(--warm)">⏰</span>
+                Smart haptic alarm
+                <span class="badge-warm" id="home-timer-badge" style="display:none"></span>
+              </div>
+              <div class="alarm-sub" id="home-next-wake">Weekend · Sat 6:30–7:00 AM</div>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <span class="badge-live">On Strap</span>
+              <span style="color:var(--ink-3);font-size:15px;">›</span>
+            </div>
+          </div>
+
+          <div class="divider"></div>
+
+          <div class="preset-grid">
+            <button class="preset-btn" data-quick="20" data-label="20m Nap">
+              <span style="color:var(--moon)">☾</span>
+              20m Nap
+            </button>
+            <button class="preset-btn" data-quick="45" data-label="45m Timer">
+              <span style="color:var(--cool)">◷</span>
+              45m
+            </button>
+            <button class="preset-btn" data-quick="60" data-label="60m Timer">
+              <span style="color:var(--teal)">◷</span>
+              60m
+            </button>
+            <button class="preset-btn" id="home-custom-alarm">
+              <span style="color:var(--warm)">＋</span>
+              Custom
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- SCREEN 2: SMART ALARM -->
+      <div class="screen" id="screen-alarm">
+        <div class="panel alarm-glow">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;">
+            <div>
+              <div style="font-size:12px;color:var(--ink-2);">Next haptic wake</div>
+              <div style="font-size:20px;font-weight:500;margin-top:3px;" id="alarm-next-title">Weekend · Tomorrow</div>
+              <div style="font-size:12.5px;color:var(--ink-2);margin-top:2px;font-variant-numeric:tabular-nums;" id="alarm-next-sub">Smart window 6:30 AM – 7:00 AM</div>
+            </div>
+            <span class="badge-live">● On Strap</span>
+          </div>
+          <div class="divider" style="margin:14px 0;"></div>
+          <div style="display:flex;gap:10px;">
+            <button class="btn-ivory" id="btn-test-buzz">Test Buzz</button>
+            <button class="btn-ghost" id="btn-sync-strap">Sync to Strap</button>
+          </div>
+        </div>
+
+        <!-- One-time alarms (Clean naming, NO "ad-hoc"!) -->
+        <div class="panel">
+          <div class="panel-header" style="margin-bottom:4px;">
+            <div class="panel-title">One-time alarms</div>
+          </div>
+          <div style="font-size:11.5px;color:var(--ink-3);margin-bottom:12px;">Quick timers &amp; single wakes · Auto-disarm after firing</div>
+
+          <div class="preset-grid" style="padding-top:0;">
+            <button class="preset-btn" data-quick="20" data-label="20m Nap"><span style="color:var(--moon)">☾</span>20m Nap</button>
+            <button class="preset-btn" data-quick="45" data-label="45m Timer"><span style="color:var(--cool)">◷</span>45m</button>
+            <button class="preset-btn" data-quick="60" data-label="60m Timer"><span style="color:var(--teal)">◷</span>60m</button>
+            <button class="preset-btn" id="btn-toggle-composer"><span style="color:var(--warm)">＋</span>Custom</button>
+          </div>
+
+          <div class="composer" id="custom-composer">
+            <input class="input-field" id="custom-label-in" placeholder="Label (e.g. Early shift, Flight, Nap)" />
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <span style="font-size:13.5px;color:var(--ink);">Wake time</span>
+              <input type="time" id="custom-time-in" value="05:30" style="background:var(--surface-well);color:var(--ink);border:1px solid var(--hairline-strong);border-radius:10px;padding:6px 10px;font-size:14px;" />
+            </div>
+            <div>
+              <div style="font-size:11.5px;color:var(--ink-2);margin-bottom:6px;">Smart wake window</div>
+              <div class="seg" id="custom-win-seg">
+                <button class="active" data-win="0">Exact</button>
+                <button data-win="15">15m</button>
+                <button data-win="20">20m</button>
+                <button data-win="30">30m</button>
+              </div>
+            </div>
+            <div style="display:flex;gap:10px;margin-top:2px;">
+              <button class="btn-ivory" id="btn-add-custom">Add Alarm</button>
+              <button class="btn-ghost" id="btn-cancel-custom">Cancel</button>
+            </div>
+          </div>
+
+          <div class="alarm-list" id="onetime-list" style="display:none;"></div>
+        </div>
+
+        <!-- Recurring Schedules -->
+        <div class="panel">
+          <div class="setting-row" style="padding-top:0;">
+            <div>
+              <div class="panel-title">Weekday alarm</div>
+              <div class="panel-sub">Monday – Friday · 6:00–6:30 AM</div>
+            </div>
+            <button class="toggle on" onclick="this.classList.toggle('on')"></button>
+          </div>
+          <div class="divider"></div>
+          <div class="setting-row" style="padding-bottom:0;">
+            <div>
+              <div class="panel-title">Weekend alarm</div>
+              <div class="panel-sub">Saturday – Sunday · 6:30–7:00 AM</div>
+            </div>
+            <button class="toggle on" onclick="this.classList.toggle('on')"></button>
+          </div>
+        </div>
+      </div>
+
+      <!-- SCREEN 3: SETTINGS -->
+      <div class="screen" id="screen-settings">
+        <div class="panel">
+          <div class="panel-title" style="margin-bottom:10px;">Strap</div>
+          <div class="info-row"><span class="k">Device</span><span class="v">WHOOP 5.0</span></div>
+          <div class="info-row"><span class="k">State</span><span class="v" style="color:var(--live)">Connected (Live)</span></div>
+          <div class="info-row"><span class="k">Firmware</span><span class="v mono">50.35.4.0</span></div>
+          <div class="info-row"><span class="k">Battery</span><span class="v mono">59%</span></div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-title" style="margin-bottom:6px;">Apple Health &amp; Bevel sync</div>
+          <div class="setting-row">
+            <div><div class="t">Coexist with official WHOOP app</div><div class="d">Keeps both RelaySync &amp; official WHOOP populated.</div></div>
+            <button class="toggle on" onclick="this.classList.toggle('on')"></button>
+          </div>
+          <div class="divider"></div>
+          <div class="setting-row">
+            <div><div class="t">WHOOP-style Deep Sleep HRV</div><div class="d">Tracks WHOOP overnight baseline without REM spikes.</div></div>
+            <button class="toggle on" onclick="this.classList.toggle('on')"></button>
+          </div>
+          <div class="divider"></div>
+          <div class="setting-row">
+            <div><div class="t">Export overnight skin temperature</div><div class="d">Feeds Bevel Body Temperature.</div></div>
+            <button class="toggle on" onclick="this.classList.toggle('on')"></button>
+          </div>
+          <div class="divider"></div>
+          <div class="setting-row" style="padding-bottom:0;">
+            <div><div class="t">Export auto-detected workouts</div><div class="d">Keep OFF when Apple Watch records workouts.</div></div>
+            <button class="toggle" onclick="this.classList.toggle('on')"></button>
+          </div>
+        </div>
+
+        <!-- Clean About section — Version lives ONLY here -->
+        <div class="panel">
+          <div class="panel-title" style="margin-bottom:10px;">About</div>
+          <div class="info-row"><span class="k">App</span><span class="v">RelaySync</span></div>
+          <div class="info-row"><span class="k">Version</span><span class="v mono">v1.0.15 (Build 15)</span></div>
+          <div class="info-row"><span class="k">Bundle ID</span><span class="v mono">com.relaysync.app</span></div>
+          <div class="divider" style="margin:10px 0;"></div>
+          <div style="font-size:11.5px;color:var(--ink-3);line-height:1.4;">Built on open-source WHOOP BLE &amp; analytics packages from ryanbr/noop (PolyForm Noncommercial 1.0.0 · Copyright 2026 NoopApp).</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="toast" id="toast"></div>
+  </div>
+
+  <div class="hint-bar">Interactive preview — tap Sync Now, 20m Nap / Custom, Smart Alarm, or Settings</div>
+</div>
+
+<script>
+  // Navigation
+  const screens = { home: 'RelaySync', alarm: 'Smart Alarm', settings: 'Settings' };
+  let activeScreen = 'home';
+
+  function navigate(target) {
+    activeScreen = target;
+    document.querySelectorAll('.screen').forEach(el => el.classList.remove('active'));
+    document.getElementById('screen-' + target).classList.add('active');
+    document.querySelectorAll('.screen-switcher button').forEach(b => b.classList.toggle('active', b.dataset.nav === target));
+    document.getElementById('nav-title').textContent = screens[target];
+    document.getElementById('btn-back').style.visibility = target === 'home' ? 'hidden' : 'visible';
+    document.getElementById('btn-settings').style.visibility = target === 'settings' ? 'hidden' : 'visible';
+  }
+
+  document.querySelectorAll('.screen-switcher button').forEach(b => b.addEventListener('click', () => navigate(b.dataset.nav)));
+  document.getElementById('btn-back').addEventListener('click', () => navigate('home'));
+  document.getElementById('btn-settings').addEventListener('click', () => navigate('settings'));
+  document.getElementById('open-alarm-card').addEventListener('click', () => navigate('alarm'));
+  document.getElementById('home-custom-alarm').addEventListener('click', () => {
+    navigate('alarm');
+    toggleComposer(true);
+  });
+
+  function showToast(msg) {
+    const t = document.getElementById('toast');
+    t.textContent = msg;
+    t.classList.add('show');
+    clearTimeout(window._t);
+    window._t = setTimeout(() => t.classList.remove('show'), 2200);
+  }
+
+  document.getElementById('btn-sync').addEventListener('click', () => {
+    const now = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    document.getElementById('sync-time').textContent = `Apple Health · ${now}`;
+    showToast('Synced live samples to Apple Health');
+  });
+  document.getElementById('btn-test-buzz').addEventListener('click', () => showToast('Test buzz sent to WHOOP 5.0'));
+  document.getElementById('btn-sync-strap').addEventListener('click', () => showToast('Alarm saved on WHOOP 5.0 strap'));
+
+  // Live simulated 1 Hz Heartbeat Waveform
+  let hrSamples = [62, 63, 61, 60, 62, 65, 67, 66, 64, 63, 61, 60, 59, 60, 62, 64, 68, 71, 69, 66, 65, 63, 62, 64, 65, 63, 62, 64, 66, 65, 64];
+
+  function drawRhythm() {
+    const svg = document.getElementById('rhythm-svg');
+    const W = 325, H = 86, padY = 10;
+    const minV = Math.min(...hrSamples);
+    const maxV = Math.max(...hrSamples);
+    document.getElementById('rhythm-range').textContent = `${minV}–${maxV} bpm`;
+    const span = Math.max(10, maxV - minV);
+    const lo = minV - span * 0.22;
+    const hi = maxV + span * 0.22;
+    const pts = hrSamples.map((v, i) => [
+      2 + (i / (hrSamples.length - 1)) * (W - 10),
+      padY + (1 - (v - lo) / (hi - lo)) * (H - padY * 2)
+    ]);
+
+    let d = `M ${pts[0][0].toFixed(1)} ${pts[0][1].toFixed(1)}`;
+    for (let i = 1; i < pts.length; i++) {
+      const [px, py] = pts[i - 1];
+      const [cx, cy] = pts[i];
+      const mx = ((px + cx) / 2).toFixed(1);
+      const my = ((py + cy) / 2).toFixed(1);
+      d += i === 1 ? ` L ${mx} ${my}` : ` Q ${px.toFixed(1)} ${py.toFixed(1)} ${mx} ${my}`;
+      if (i === pts.length - 1) d += ` Q ${px.toFixed(1)} ${py.toFixed(1)} ${cx.toFixed(1)} ${cy.toFixed(1)}`;
+    }
+    const last = pts[pts.length - 1];
+    const area = `${d} L ${last[0].toFixed(1)} ${H} L ${pts[0][0].toFixed(1)} ${H} Z`;
+
+    svg.innerHTML = `
+      <defs>
+        <linearGradient id="hrStroke" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0%" stop-color="#68beff"/>
+          <stop offset="55%" stop-color="#7bd5c4"/>
+          <stop offset="100%" stop-color="#4ade80"/>
+        </linearGradient>
+        <linearGradient id="hrFill" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#7bd5c4" stop-opacity="0.26"/>
+          <stop offset="70%" stop-color="#68beff" stop-opacity="0.05"/>
+          <stop offset="100%" stop-color="#68beff" stop-opacity="0"/>
+        </linearGradient>
+      </defs>
+      <line x1="0" y1="18" x2="${W}" y2="18" stroke="rgba(255,255,255,0.05)" stroke-dasharray="3 4"/>
+      <line x1="0" y1="45" x2="${W}" y2="45" stroke="rgba(255,255,255,0.05)" stroke-dasharray="3 4"/>
+      <line x1="0" y1="72" x2="${W}" y2="72" stroke="rgba(255,255,255,0.05)" stroke-dasharray="3 4"/>
+      <path d="${area}" fill="url(#hrFill)"/>
+      <path d="${d}" fill="none" stroke="url(#hrStroke)" stroke-width="2.2" stroke-linecap="round"/>
+      <circle cx="${last[0].toFixed(1)}" cy="${last[1].toFixed(1)}" r="7" fill="#4ade80" fill-opacity="0.22"/>
+      <circle cx="${last[0].toFixed(1)}" cy="${last[1].toFixed(1)}" r="3.4" fill="#f3f2ee"/>
+    `;
+  }
+
+  drawRhythm();
+  setInterval(() => {
+    const prev = hrSamples[hrSamples.length - 1];
+    const next = Math.max(56, Math.min(76, prev + Math.round((Math.random() - 0.48) * 3)));
+    hrSamples.push(next);
+    if (hrSamples.length > 34) hrSamples.shift();
+    document.getElementById('live-bpm').textContent = next;
+    drawRhythm();
+  }, 1400);
+
+  // Interactive One-time Alarms
+  let oneTimeAlarms = [];
+  let selectedWin = 0;
+
+  function toggleComposer(force) {
+    const comp = document.getElementById('custom-composer');
+    const btn = document.getElementById('btn-toggle-composer');
+    const open = force !== undefined ? force : !comp.classList.contains('open');
+    comp.classList.toggle('open', open);
+    btn.classList.toggle('open', open);
+    btn.innerHTML = open ? '<span style="color:var(--warm)">✕</span>Close' : '<span style="color:var(--warm)">＋</span>Custom';
+  }
+
+  document.getElementById('btn-toggle-composer').addEventListener('click', () => toggleComposer());
+  document.getElementById('btn-cancel-custom').addEventListener('click', () => toggleComposer(false));
+  document.querySelectorAll('#custom-win-seg button').forEach(b => {
+    b.addEventListener('click', () => {
+      selectedWin = Number(b.dataset.win);
+      document.querySelectorAll('#custom-win-seg button').forEach(x => x.classList.toggle('active', x === b));
+    });
+  });
+
+  function renderAlarms() {
+    const list = document.getElementById('onetime-list');
+    const enabled = oneTimeAlarms.filter(a => a.enabled);
+    const badge = document.getElementById('home-timer-badge');
+    if (enabled.length > 0) {
+      badge.style.display = 'inline-block';
+      badge.textContent = `${enabled.length} one-time`;
+      const first = enabled[0];
+      document.getElementById('home-next-wake').textContent = `${first.label} · ${first.when}`;
+      document.getElementById('alarm-next-title').textContent = `${first.label} · Today`;
+      document.getElementById('alarm-next-sub').textContent = first.win > 0 ? `Smart window (${first.win}m) ending ${first.time}` : `Exact wake at ${first.time}`;
+    } else {
+      badge.style.display = 'none';
+      document.getElementById('home-next-wake').textContent = 'Weekend · Sat 6:30–7:00 AM';
+      document.getElementById('alarm-next-title').textContent = 'Weekend · Tomorrow';
+      document.getElementById('alarm-next-sub').textContent = 'Smart window 6:30 AM – 7:00 AM';
+    }
+
+    if (oneTimeAlarms.length === 0) {
+      list.style.display = 'none';
+      return;
+    }
+    list.style.display = 'block';
+    list.innerHTML = oneTimeAlarms.map((a, idx) => `
+      <div class="alarm-item">
+        <div>
+          <div class="alarm-item-name" style="opacity:${a.enabled ? 1 : 0.45}">${a.label}</div>
+          <div class="alarm-item-time">${a.when} · <span class="alarm-item-cd">${a.cd}</span></div>
+        </div>
+        <div style="display:flex;align-items:center;gap:10px;">
+          <button class="toggle warm ${a.enabled ? 'on' : ''}" onclick="toggleOneTime(${idx})"></button>
+          <button style="background:none;border:none;color:var(--ink-3);cursor:pointer;font-size:15px;" onclick="deleteOneTime(${idx})">✕</button>
+        </div>
+      </div>
+    `).join('');
+  }
+
+  window.toggleOneTime = (idx) => { oneTimeAlarms[idx].enabled = !oneTimeAlarms[idx].enabled; renderAlarms(); };
+  window.deleteOneTime = (idx) => { oneTimeAlarms.splice(idx, 1); renderAlarms(); };
+
+  document.querySelectorAll('[data-quick]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const mins = Number(btn.dataset.quick);
+      const d = new Date(Date.now() + mins * 60000);
+      const t = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+      oneTimeAlarms.unshift({ label: btn.dataset.label, time: t, when: `Today · ${t}`, cd: `in ${mins}m`, win: 0, enabled: true });
+      renderAlarms();
+      showToast(`Saved ${btn.dataset.label} (${t}) on strap`);
+    });
+  });
+
+  document.getElementById('btn-add-custom').addEventListener('click', () => {
+    const lbl = document.getElementById('custom-label-in').value.trim() || 'One-time';
+    const raw = document.getElementById('custom-time-in').value || '05:30';
+    const [h, m] = raw.split(':').map(Number);
+    const d = new Date(); d.setHours(h, m, 0, 0);
+    const t = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    oneTimeAlarms.unshift({ label: lbl, time: t, when: `Tomorrow · ${t}`, cd: selectedWin ? `${selectedWin}m smart` : 'exact', win: selectedWin, enabled: true });
+    document.getElementById('custom-label-in').value = '';
+    toggleComposer(false);
+    renderAlarms();
+    showToast(`Added "${lbl}" (${t})`);
+  });
+</script>
+</body>
+</html>

@@ -41,9 +41,9 @@ final class BevelHealthKitWriter: ObservableObject {
     // Cursor keys in UserDefaults so live writes stay fast & idempotent.
     private var hrCursorKey: String { "wbs.hrCursor.v1.\(deviceId)" }
     private var rrSeriesCursorKey: String { "wbs.rrSeriesCursor.v1.\(deviceId)" }
-    private var writtenRRBucketsKey: String { "wbs.writtenRRBuckets.v7.\(deviceId)" }
-    private var hrvCleanMigratedKey: String { "wbs.hrvCleanMigrated.v7.\(deviceId)" }
-    private var prunedSleepNightsKey: String { "wbs.prunedSleepNights.v7.\(deviceId)" }
+    private var writtenRRBucketsKey: String { "wbs.writtenRRBuckets.v11.\(deviceId)" }
+    private var hrvCleanMigratedKey: String { "wbs.hrvCleanMigrated.v11.\(deviceId)" }
+    private var prunedSleepNightsKey: String { "wbs.prunedSleepNights.v11.\(deviceId)" }
     private var stepCounterKey: String { "wbs.lastStepCounter.v1.\(deviceId)" }
     private var isWritingHRV = false
     @Published private(set) var lastHRVFilterSummary: String = ""
@@ -125,9 +125,9 @@ final class BevelHealthKitWriter: ObservableObject {
 
     // MARK: - Live Incremental Sync (runs every 1–5 min while connected)
 
-    /// Flush recent 1-min Heart Rate buckets, beat-to-beat `HKHeartbeatSeriesSample` (for Bevel RMSSD),
-    /// 5-min SDNN, and incremental steps to Apple Health.
-    func writeLiveIncrement(store: WhoopStore) async -> Int {
+    /// Flush recent 1-min Heart Rate buckets, beat-to-beat `HKHeartbeatSeriesSample`,
+    /// 5-min HRV (RMSSD for WHOOP/Bevel parity, or 60s-median SDNN), and incremental steps to Apple Health.
+    func writeLiveIncrement(store: WhoopStore, exportHrvAsRmssd: Bool = true) async -> Int {
         refreshAuthStatus()
         guard authState == .authorized else { return 0 }
 
@@ -136,7 +136,11 @@ final class BevelHealthKitWriter: ObservableObject {
 
         do {
             writtenCount += try await writeRecentHeartRate(store: store, nowTs: nowTs, backfillDays: 2)
-            writtenCount += try await writeHeartbeatSeriesAndSDNN(store: store, nowTs: nowTs)
+            writtenCount += try await writeHeartbeatSeriesAndSDNN(
+                store: store,
+                nowTs: nowTs,
+                exportHrvAsRmssd: exportHrvAsRmssd
+            )
             writtenCount += try await writeIncrementalSteps(store: store, nowTs: nowTs)
             if writtenCount > 0 {
                 liveSamplesWrittenToday += writtenCount
@@ -158,7 +162,8 @@ final class BevelHealthKitWriter: ObservableObject {
         includeBodyTemp: Bool = false,
         includeWorkouts: Bool = false,
         includeSleep: Bool = true,
-        deepSleepHrvOnly: Bool = true
+        deepSleepHrvOnly: Bool = true,
+        exportHrvAsRmssd: Bool = true
     ) async {
         refreshAuthStatus()
         guard authState == .authorized else { return }
@@ -192,7 +197,8 @@ final class BevelHealthKitWriter: ObservableObject {
                 nowTs: nowTs,
                 lookbackHours: max(48, days * 24),
                 sessions: allSessions,
-                deepSleepHrvOnly: deepSleepHrvOnly
+                deepSleepHrvOnly: deepSleepHrvOnly,
+                exportHrvAsRmssd: exportHrvAsRmssd
             )
             if includeWorkouts {
                 try await writeDetectedWorkouts(store: store, computedDeviceId: computedDeviceId, fromTs: fromTs, toTs: nowTs)
@@ -267,7 +273,8 @@ final class BevelHealthKitWriter: ObservableObject {
         nowTs: Int,
         lookbackHours: Int = 2,
         sessions: [CachedSleepSession] = [],
-        deepSleepHrvOnly: Bool = true
+        deepSleepHrvOnly: Bool = true,
+        exportHrvAsRmssd: Bool = true
     ) async throws -> Int {
         guard !isWritingHRV else { return 0 }
         isWritingHRV = true
@@ -382,7 +389,10 @@ final class BevelHealthKitWriter: ObservableObject {
                 if canWriteSDNN, let sdnnType {
                     deletedSDNN += (try? await healthStore.deleteObjects(of: sdnnType, predicate: spanPred)) ?? 0
                 }
-                writtenBuckets = writtenBuckets.filter { $0 < span.start || $0 >= span.end }
+                writtenBuckets = writtenBuckets.filter { bStart in
+                    let bMid = bStart + windowSec / 2
+                    return bMid < span.start || bMid >= span.end
+                }
                 prunedNights.insert(item.key)
             }
             if !pending.isEmpty {
@@ -415,9 +425,9 @@ final class BevelHealthKitWriter: ObservableObject {
             guard let rawRows = buckets[bStart], rawRows.count >= HRVAnalyzer.minBeats else { continue }
             let rows = rawRows.sorted { $0.ts < $1.ts }
             let analysis = HRVAnalyzer.analyze(rows)
-            // Skip noisy motion windows where >35% of beats were rejected or too few clean beats survive.
+            // Skip noisy motion / missed-beat-doubling windows where >20% of beats were rejected.
             let rejectedFraction = Double(rows.count - analysis.nClean) / Double(max(1, rows.count))
-            guard analysis.nClean >= HRVAnalyzer.minBeats, rejectedFraction <= 0.35 else {
+            guard analysis.nClean >= HRVAnalyzer.minBeats, rejectedFraction <= 0.20 else {
                 writtenBuckets.insert(bStart)
                 continue
             }
@@ -431,13 +441,17 @@ final class BevelHealthKitWriter: ObservableObject {
             if canWriteSeries {
                 do {
                     let events = HRVExportPlanner.buildCleanBeatSeries(rows: rows, windowSec: windowSec)
-                    if events.count >= HRVAnalyzer.minBeats, let lastElapsed = events.last?.elapsedSec, lastElapsed > 10 {
+                    let seriesRejected = Double(rows.count - events.count) / Double(max(1, rows.count))
+                    if events.count >= HRVAnalyzer.minBeats,
+                       seriesRejected <= 0.20,
+                       let lastElapsed = events.last?.elapsedSec,
+                       lastElapsed > 10 {
                         let builder = HKHeartbeatSeriesBuilder(healthStore: healthStore, device: .local(), start: startDate)
                         for ev in events {
                             try await builder.addHeartbeat(at: ev.elapsedSec, precededByGap: ev.precededByGap)
                         }
                         try await builder.addMetadata([
-                            HKMetadataKeyExternalUUID: "wbs:hbseries:v7:\(bStart)",
+                            HKMetadataKeyExternalUUID: "wbs:hbseries:v11:\(bStart)",
                         ])
                         _ = try await builder.finishSeries()
                         written += 1
@@ -448,15 +462,20 @@ final class BevelHealthKitWriter: ObservableObject {
                 }
             }
 
-            // 2. Write 5-minute SDNN sample using the median of 60-second sub-windows (Apple Watch parity).
+            // 2. Write 5-minute HRV quantity sample:
+            //    - Default (exportHrvAsRmssd = true): clean gap-aware RMSSD (WHOOP/Oura/Garmin convention
+            //      so Bevel, which only parses HKHeartbeatSeriesSample from Apple Watch, reads true RMSSD).
+            //    - Strict SDNN mode (exportHrvAsRmssd = false): 60s-subwindow median SDNN.
             if canWriteSDNN, let sdnnType {
-                let finalSDNN = HRVExportPlanner.compute60sMedianSDNN(rows: rows, bucketStart: bStart, fallback: analysis.sdnn)
-                if let sdnn = finalSDNN, sdnn > 1, sdnn < 400 {
+                let finalHRV: Double? = exportHrvAsRmssd
+                    ? HRVExportPlanner.computeCleanRMSSD(rows: rows)
+                    : HRVExportPlanner.compute60sMedianSDNN(rows: rows, bucketStart: bStart, fallback: analysis.sdnn)
+                if let hrvVal = finalHRV, hrvVal > 1, hrvVal < 400 {
                     do {
-                        let key = "wbs:sdnn5m:v7:\(bStart)"
+                        let key = "wbs:sdnn5m:v11:\(bStart)"
                         let sample = HKQuantitySample(
                             type: sdnnType,
-                            quantity: HKQuantity(unit: .secondUnit(with: .milli), doubleValue: sdnn),
+                            quantity: HKQuantity(unit: .secondUnit(with: .milli), doubleValue: hrvVal),
                             start: startDate,
                             end: endDate,
                             metadata: [HKMetadataKeyExternalUUID: key]
@@ -476,7 +495,7 @@ final class BevelHealthKitWriter: ObservableObject {
         }
 
         writtenHRVBucketCount = writtenBuckets.count
-        if written > 0 {
+        if written > 0 || !filtered.droppedKeys.isEmpty {
             UserDefaults.standard.set(Array(writtenBuckets), forKey: writtenRRBucketsKey)
         }
         return written

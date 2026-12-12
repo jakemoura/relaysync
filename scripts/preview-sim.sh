@@ -49,10 +49,20 @@ APP_PATH="build/dd-sim/Build/Products/Debug-iphonesimulator/RelaySync.app"
 test -d "$APP_PATH" || { echo "Error: Built app not found at $APP_PATH"; exit 1; }
 
 echo "==> Booting Simulator & launching RelaySync (Preview Mock Mode)..."
+DEV_DIR=$(xcode-select -p)
+XCODE_ROOT="$(cd "$DEV_DIR/../.." && pwd)"
+SIM_APP=$(find "$XCODE_ROOT" /Library/Developer -maxdepth 5 -name "Simulator.app" 2>/dev/null | head -1 || true)
 xcrun simctl boot "$SIM_ID" 2>/dev/null || true
-open -a Simulator
+if [[ -n "$SIM_APP" ]]; then
+  open "$SIM_APP"
+fi
 xcrun simctl install "$SIM_ID" "$APP_PATH"
 xcrun simctl terminate "$SIM_ID" com.relaysync.app 2>/dev/null || true
 xcrun simctl launch "$SIM_ID" com.relaysync.app -PREVIEW_MOCK
+
+if [[ -z "$SIM_APP" ]]; then
+  sleep 2
+  xcrun simctl io "$SIM_ID" screenshot /tmp/relaysync-sim.png 2>/dev/null && open /tmp/relaysync-sim.png || true
+fi
 
 echo "==> RelaySync is live in the iOS Simulator!"

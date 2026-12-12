@@ -32,6 +32,25 @@ final class SyncCoordinator: ObservableObject {
         }
     }
 
+    enum HRVExportMode: String, CaseIterable, Identifiable {
+        case rmssd
+        case sdnn
+
+        var id: String { rawValue }
+        var label: String {
+            switch self {
+            case .rmssd: return "RMSSD (WHOOP)"
+            case .sdnn: return "SDNN (Watch)"
+            }
+        }
+        var shortLabel: String {
+            switch self {
+            case .rmssd: return "RMSSD"
+            case .sdnn: return "SDNN"
+            }
+        }
+    }
+
     static let deviceId = "whoop-5"
     static let computedDeviceId = "whoop-5-noop"
     static let liveSyncTaskId = (Bundle.main.bundleIdentifier ?? "com.whoopbevelsync.app") + ".livesync"
@@ -63,12 +82,14 @@ final class SyncCoordinator: ObservableObject {
             UserDefaults.standard.set(includeSleep, forKey: "wbs.includeSleep")
         }
     }
-    @Published var deepSleepHrvOnly: Bool = true {
+    @Published var hrvExportMode: HRVExportMode = .rmssd {
         didSet {
-            UserDefaults.standard.set(deepSleepHrvOnly, forKey: "wbs.deepSleepHrvOnly")
+            UserDefaults.standard.set(hrvExportMode.rawValue, forKey: "wbs.hrvExportMode")
             health.invalidateHRVMigration()
         }
     }
+    var exportHrvAsRmssd: Bool { hrvExportMode == .rmssd }
+    var deepSleepHrvOnly: Bool { hrvExportMode == .sdnn }
     @Published var coexistWithWhoopApp: Bool = true {
         didSet {
             UserDefaults.standard.set(coexistWithWhoopApp, forKey: "wbs.coexistWithWhoopApp")
@@ -88,6 +109,7 @@ final class SyncCoordinator: ObservableObject {
     @Published private(set) var logs: [String] = []
 
     private var store: WhoopStore?
+    private var dbURL: URL?
     private var liveHRBuffer: [HRSample] = []
     private var liveRRBuffer: [RRInterval] = []
     private var rollingRRWindow: [Double] = []
@@ -109,10 +131,12 @@ final class SyncCoordinator: ObservableObject {
             UserDefaults.standard.set(true, forKey: "wbs.includeSleep")
         }
         includeSleep = UserDefaults.standard.bool(forKey: "wbs.includeSleep")
-        if UserDefaults.standard.object(forKey: "wbs.deepSleepHrvOnly") == nil {
-            UserDefaults.standard.set(true, forKey: "wbs.deepSleepHrvOnly")
+        if let savedMode = UserDefaults.standard.string(forKey: "wbs.hrvExportMode"),
+           let mode = HRVExportMode(rawValue: savedMode) {
+            hrvExportMode = mode
+        } else {
+            hrvExportMode = .rmssd
         }
-        deepSleepHrvOnly = UserDefaults.standard.bool(forKey: "wbs.deepSleepHrvOnly")
         if UserDefaults.standard.object(forKey: "wbs.coexistWithWhoopApp") == nil {
             UserDefaults.standard.set(true, forKey: "wbs.coexistWithWhoopApp")
         }
@@ -206,6 +230,7 @@ final class SyncCoordinator: ObservableObject {
         do {
             let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
             let dbURL = docs.appendingPathComponent("whoop_bevel_sync.sqlite")
+            self.dbURL = dbURL
             let s = try await WhoopStore(path: dbURL.path)
             try await s.upsertDevice(id: Self.deviceId, mac: nil, name: "WHOOP 5.0")
             self.store = s
@@ -310,7 +335,7 @@ final class SyncCoordinator: ObservableObject {
             _ = await persistStreams(streams)
         }
 
-        let written = await health.writeLiveIncrement(store: store)
+        let written = await health.writeLiveIncrement(store: store, exportHrvAsRmssd: exportHrvAsRmssd)
         if written > 0 {
             monitor.recordFreshSync()
             pushWidgetSnapshot()
@@ -360,7 +385,8 @@ final class SyncCoordinator: ObservableObject {
             let resp = (try? await store.respSamples(deviceId: Self.deviceId, from: nightStart, to: nightEnd, limit: 100_000)) ?? []
             let gravity = (try? await store.gravitySamples(deviceId: Self.deviceId, from: nightStart, to: nightEnd, limit: 200_000)) ?? []
             let dayGravity = (try? await store.gravitySamples(deviceId: Self.deviceId, from: dayStart, to: dayEnd, limit: 200_000)) ?? []
-            let steps = (try? await store.stepSamples(deviceId: Self.deviceId, from: dayStart, to: dayEnd, limit: 50_000)) ?? []
+            let nightSteps = (try? await store.stepSamples(deviceId: Self.deviceId, from: nightStart, to: nightEnd, limit: 150_000)) ?? []
+            let steps = (try? await store.stepSamples(deviceId: Self.deviceId, from: dayStart, to: dayEnd, limit: 100_000)) ?? []
             let skinTemp = (try? await store.skinTempSamples(deviceId: Self.deviceId, from: nightStart, to: nightEnd, limit: 100_000)) ?? []
             let spo2 = (try? await store.spo2Samples(deviceId: Self.deviceId, from: nightStart, to: nightEnd, limit: 100_000)) ?? []
             let events = (try? await store.events(deviceId: Self.deviceId, from: nightStart, to: nightEnd, limit: 10_000)) ?? []
@@ -374,7 +400,7 @@ final class SyncCoordinator: ObservableObject {
                 rr: rr,
                 resp: resp,
                 gravity: gravity,
-                steps: steps,
+                steps: nightSteps,
                 dayHr: dayHr,
                 daySteps: steps,
                 dayGravity: dayGravity,
@@ -385,6 +411,8 @@ final class SyncCoordinator: ObservableObject {
                 tzOffsetSeconds: tzOffset,
                 wristOff: offWrist,
                 bandSleepState: bandSleepTuples,
+                useSleepStagerV2: true,
+                useMotionAwareWake: true,
                 deepHrvWindow: deepSleepHrvOnly
             )
 
@@ -433,7 +461,8 @@ final class SyncCoordinator: ObservableObject {
             includeBodyTemp: includeBodyTemp,
             includeWorkouts: includeWorkouts,
             includeSleep: includeSleep,
-            deepSleepHrvOnly: deepSleepHrvOnly
+            deepSleepHrvOnly: deepSleepHrvOnly,
+            exportHrvAsRmssd: exportHrvAsRmssd
         )
         await refreshPipelineDiagnostics()
         monitor.recordFreshSync()
@@ -447,6 +476,70 @@ final class SyncCoordinator: ObservableObject {
         diagHR24h = (try? await store.hrSamples(deviceId: Self.deviceId, from: nowTs - 86_400, to: nowTs, limit: 200_000).count) ?? 0
         diagRR24h = (try? await store.rrIntervals(deviceId: Self.deviceId, from: nowTs - 86_400, to: nowTs, limit: 300_000).count) ?? 0
         diagSleeps48h = (try? await store.sleepSessions(deviceId: Self.computedDeviceId, from: nowTs - 48 * 3600, to: nowTs, limit: 50).count) ?? 0
+    }
+
+    /// Exports the full local SQLite store (raw HR, R-R, sleep stages, gravity, steps, SpO₂,
+    /// respiratory rate, skin temp, band sleep state, workouts) plus a pre-analyzed `summary.json`
+    /// and sync logs into a single `.zip` archive ready for the iOS Share Sheet.
+    func exportDiagnosticBundle() async throws -> URL {
+        guard let store, let dbURL else {
+            throw NSError(
+                domain: "RelaySync.DiagnosticExporter",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "Local database is not ready yet."]
+            )
+        }
+        // Flush any buffered live HR/R-R beats into SQLite before snapshotting.
+        if !liveHRBuffer.isEmpty || !liveRRBuffer.isEmpty {
+            let streams = Streams(hr: liveHRBuffer, rr: liveRRBuffer)
+            liveHRBuffer.removeAll(keepingCapacity: true)
+            liveRRBuffer.removeAll(keepingCapacity: true)
+            _ = await persistStreams(streams)
+        }
+
+        let isoFmt = ISO8601DateFormatter()
+        isoFmt.timeZone = .current
+        isoFmt.formatOptions = [.withInternetDateTime]
+
+        let strap = DiagnosticExporter.StrapSnapshot(
+            name: ble.strapName,
+            state: ble.state.label,
+            firmware: ble.firmwareVersion,
+            serial: ble.serialNumber,
+            batteryPct: ble.batteryPct,
+            lastOffloadAt: ble.lastOffloadAt.map { isoFmt.string(from: $0) }
+        )
+        let settings = DiagnosticExporter.SettingsSnapshot(
+            coexistWithWhoopApp: coexistWithWhoopApp,
+            deepSleepHrvOnly: deepSleepHrvOnly,
+            exportHrvAsRmssd: exportHrvAsRmssd,
+            includeSleep: includeSleep,
+            includeBodyTemp: includeBodyTemp,
+            includeWorkouts: includeWorkouts,
+            liveCadenceSeconds: liveCadence.rawValue
+        )
+        let healthSync = DiagnosticExporter.HealthSyncSnapshot(
+            authState: String(describing: health.authState),
+            lastHRVFilterSummary: health.lastHRVFilterSummary,
+            writtenHRVBucketCount: health.writtenHRVBucketCount,
+            lastLiveWriteAt: health.lastLiveWriteAt.map { isoFmt.string(from: $0) },
+            lastFullWriteAt: health.lastFullWriteAt.map { isoFmt.string(from: $0) },
+            lastError: health.lastError
+        )
+        let snapshotLogs = logs
+
+        let zipURL = try await DiagnosticExporter.exportBundle(
+            store: store,
+            dbURL: dbURL,
+            deviceId: Self.deviceId,
+            computedDeviceId: Self.computedDeviceId,
+            strap: strap,
+            settings: settings,
+            healthSync: healthSync,
+            logs: snapshotLogs
+        )
+        appendLog("Exported diagnostic bundle: \(zipURL.lastPathComponent)")
+        return zipURL
     }
 
     private func pushWidgetSnapshot() {

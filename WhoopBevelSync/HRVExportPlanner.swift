@@ -46,8 +46,9 @@ enum HRVExportPlanner {
     }
 
     /// Builds gap-packed, Malik 20% ectopic-filtered beat timestamps for `HKHeartbeatSeriesBuilder`.
-    /// Rejects local-median >20% outliers, WHOOP 5.0 500ms rest-fill beats (including consecutive
-    /// bursts via bucket-wide median), and >20% adjacent jumps.
+    /// Rejects local-median >20% outliers (excluding the beat under test and 500ms rest-fill beats
+    /// from the neighborhood median), WHOOP 5.0 500ms rest-fill beats (including consecutive bursts
+    /// via bucket-wide median), and >35% bucket outliers.
     /// Crucially advances `elapsedSec` ONLY for accepted beats so readers that ignore `precededByGap`
     /// never see a fake 1.3–2.5s interval spanning a rejected beat.
     static func buildCleanBeatSeries(
@@ -57,6 +58,7 @@ enum HRVExportPlanner {
         guard !rows.isEmpty else { return [] }
         let bucketMedian = bucketMedianRR(rows)
         let rrValues = rows.map { Double($0.rrMs) }
+        let isFillFlags = rows.map { $0.rrMs == 500 && bucketMedian > 600 }
         let radius = HRVAnalyzer.ectopicWindowRadius
         let threshold = HRVAnalyzer.ectopicThreshold
 
@@ -64,23 +66,44 @@ enum HRVExportPlanner {
         events.reserveCapacity(rows.count)
         var elapsedSec: TimeInterval = 0
         var previousBeatTs: Int?
-        var previousAcceptedRR: Double?
         var gapPending = false
+        var neighbors: [Double] = []
+        neighbors.reserveCapacity(2 * radius)
 
         for i in 0..<rows.count {
             let rr = rrValues[i]
+            let isRestFill = isFillFlags[i]
+            let tsGap = previousBeatTs.map { (rows[i].ts - $0) > 3 } ?? false
+
+            if isRestFill {
+                gapPending = true
+                continue
+            }
+
             let lo = max(0, i - radius)
             let hi = min(rows.count - 1, i + radius)
-            let windowSorted = rrValues[lo...hi].sorted()
-            let localMedian = windowSorted[windowSorted.count / 2]
+            neighbors.removeAll(keepingCapacity: true)
+            for j in lo...hi where j != i && !isFillFlags[j] {
+                neighbors.append(rrValues[j])
+            }
+            if neighbors.count < 2 {
+                neighbors.removeAll(keepingCapacity: true)
+                for j in lo...hi where j != i {
+                    neighbors.append(rrValues[j])
+                }
+            }
+            let localMedian: Double
+            if neighbors.isEmpty {
+                localMedian = bucketMedian
+            } else {
+                neighbors.sort()
+                localMedian = neighbors[neighbors.count / 2]
+            }
 
-            let tsGap = previousBeatTs.map { (rows[i].ts - $0) > 3 } ?? false
-            let isRestFill = (rows[i].rrMs == 500 && bucketMedian > 600)
             let isOutlier = abs(rr - localMedian) / max(1.0, localMedian) > threshold
             let isBucketOutlier = abs(rr - bucketMedian) / max(1.0, bucketMedian) > 0.35
-            let isJump = (!gapPending && !tsGap) && (previousAcceptedRR.map { abs(rr - $0) / max(1.0, $0) > threshold } ?? false)
 
-            if isRestFill || isOutlier || isBucketOutlier || isJump {
+            if isOutlier || isBucketOutlier {
                 gapPending = true
                 continue
             }
@@ -92,16 +115,32 @@ enum HRVExportPlanner {
             let precededByGap = !events.isEmpty && (gapPending || tsGap)
             events.append(BeatEvent(elapsedSec: elapsedSec, precededByGap: precededByGap))
             previousBeatTs = rows[i].ts
-            previousAcceptedRR = rr
             gapPending = false
         }
 
         return events
     }
 
+    /// Computes gap-aware, Malik-filtered RMSSD after rejecting WHOOP 5.0 500ms rest-fill bursts
+    /// and >35% bucket outliers. Used when writing RMSSD into Apple Health's HRV quantity type
+    /// (matching WHOOP/Oura/Garmin convention so Bevel reads true RMSSD for non-Watch sources).
+    static func computeCleanRMSSD(rows: [RRInterval]) -> Double? {
+        let bucketMedian = bucketMedianRR(rows)
+        let cleaned = rows.filter { row in
+            guard (300...2000).contains(row.rrMs) else { return false }
+            if row.rrMs == 500 && bucketMedian > 600 { return false }
+            if abs(Double(row.rrMs) - bucketMedian) / max(1.0, bucketMedian) > 0.35 { return false }
+            return true
+        }
+        guard cleaned.count >= HRVAnalyzer.minBeats else { return nil }
+        guard let rmssd = HRVAnalyzer.analyze(cleaned).rmssd, rmssd > 1, rmssd < 400 else { return nil }
+        return rmssd
+    }
+
     /// Computes Apple Watch-comparable SDNN using the median of five 60-second sub-windows inside
-    /// a 5-minute bucket after rejecting WHOOP 5.0 500ms rest-fill bursts and Malik outliers, so
-    /// slow REM HR drift and 500ms fill bursts don't inflate SDNN to 80–110 ms.
+    /// a 5-minute bucket after rejecting WHOOP 5.0 500ms rest-fill bursts, noisy sub-windows
+    /// (>25% rejected beats), and Malik outliers, so slow REM HR drift and 500ms fill bursts don't
+    /// inflate SDNN.
     static func compute60sMedianSDNN(
         rows: [RRInterval],
         bucketStart: Int,
@@ -120,7 +159,10 @@ enum HRVExportPlanner {
             let subEnd = subStart + 60
             let subRows = cleaned.filter { $0.ts >= subStart && $0.ts < subEnd }
             if subRows.count >= HRVAnalyzer.minBeats,
-               let subSDNN = HRVAnalyzer.analyze(subRows).sdnn,
+               let subSDNN = HRVAnalyzer.analyze(
+                   rawRR: subRows.map { Double($0.rrMs) },
+                   maxRejectedFraction: 0.25
+               ).sdnn,
                subSDNN > 1, subSDNN < 400 {
                 subSDNNs.append(subSDNN)
             }
@@ -133,17 +175,29 @@ enum HRVExportPlanner {
     }
 
     /// Minimum number of 5-minute `.deep` sleep buckets (4 × 5 min = 20 min) required before
-    /// trusting explicit `.deep` stages alone. In Coexist (HR-only) mode, `SleepStager` sometimes
-    /// tags only 1–2 tiny `.deep` fragments (~5–10 min); falling back to the calmest 30% of sleep
-    /// prevents pinning an entire night's HRV to a single noisy 5-minute bucket.
+    /// trusting explicit `.deep` stages alone. With `SleepStagerV2` active, normal nights produce
+    /// 45–90+ min of explicit `.deep` sleep; if a night has <20 min staged `.deep`, falling back
+    /// to the flattest-HR 30% avoids circularly biasing HRV downward.
     static let minDeepBucketsForStageFilter = 4
 
+    /// Share of in-sleep buckets retained by the sparse-Deep HR-flatness fallback.
+    static let calmFallbackFraction = 0.30
+
+    /// Relative upper-tail ceiling vs the night's own kept-bucket median SDNN. Drops transient
+    /// cycle-end arousal/transition spikes (>35% above that night's median) while preserving
+    /// genuine late-night slow-wave cycles and high-HRV nights.
+    static let arousalSpikeMultiplier = 1.35
+
     /// Filters 5-minute HRV buckets inside scored sleep spans when `deepSleepHrvOnly` is enabled:
-    /// 1. If at least `minDeepBucketsForStageFilter` (≥20 min) explicit `.deep` buckets exist for
-    ///    a night, keeps ONLY `.deep` buckets.
-    /// 2. Otherwise (Coexist / HR-only sleep with 0–15 min `.deep`), keeps the calmest 30% of
-    ///    in-sleep buckets ranked by lowest 60s-median SDNN + lowest HR (isolating slow-wave sleep).
-    /// 3. Daytime awake buckets outside all `sleepSpans` are never pruned.
+    /// 1. Prefers buckets **fully contained** inside `.deep` segments (excluding transition edges)
+    ///    when at least `minDeepBucketsForStageFilter` (≥20 min) exist, falling back to midpoint
+    ///    `.deep` containment if fewer full-interior buckets exist.
+    /// 2. Otherwise (sparse `.deep` <20 min), ranks in-sleep buckets by **HR flatness**
+    ///    (`|fullBucketSDNN - sdnn60|` + `meanHR * 0.3`) — never raw SDNN/RMSSD — and keeps the
+    ///    flattest 30%, isolating slow-wave stability without artificially suppressing RMSSD.
+    /// 3. Trims extreme upper-tail arousal/transition spikes (>1.35× that night's own kept median
+    ///    SDNN) when ≥8 sleep buckets are kept, always preserving at least 6 buckets.
+    /// 4. Daytime awake buckets outside all `sleepSpans` are never pruned.
     static func filterSleepBuckets(
         buckets: [Int: [RRInterval]],
         sleepSpans: [SleepSpan],
@@ -167,29 +221,69 @@ enum HRVExportPlanner {
             }
             guard !inSpanKeys.isEmpty else { continue }
 
-            let spanDeepKeys = inSpanKeys.filter { bStart in
+            let fullDeepKeys = inSpanKeys.filter { bStart in
+                deepSpans.contains { bStart >= $0.start && (bStart + windowSec) <= $0.end }
+            }
+            let midDeepKeys = inSpanKeys.filter { bStart in
                 let bMid = bStart + windowSec / 2
                 return deepSpans.contains { bMid >= $0.start && bMid < $0.end }
             }
 
-            let allowedKeys: Set<Int>
-            if spanDeepKeys.count >= minDeepBucketsForStageFilter {
-                allowedKeys = Set(spanDeepKeys)
-            } else {
-                var scored: [(key: Int, calmScore: Double)] = []
-                for key in inSpanKeys {
-                    guard let rows = kept[key], rows.count >= HRVAnalyzer.minBeats else { continue }
-                    let a = HRVAnalyzer.analyze(rows)
-                    guard a.nClean >= HRVAnalyzer.minBeats,
-                          let sdnn = compute60sMedianSDNN(rows: rows, bucketStart: key, fallback: a.sdnn),
-                          let meanNN = a.meanNN, meanNN > 0 else { continue }
-                    let meanHR = 60_000.0 / meanNN
-                    let calmScore = sdnn + meanHR * 0.5
-                    scored.append((key: key, calmScore: calmScore))
+            var sdnnByKey: [Int: Double] = [:]
+            var fullSDNNByKey: [Int: Double] = [:]
+            var meanHRByKey: [Int: Double] = [:]
+            for key in inSpanKeys {
+                guard let rows = kept[key], rows.count >= HRVAnalyzer.minBeats else { continue }
+                let a = HRVAnalyzer.analyze(rows)
+                if a.nClean >= HRVAnalyzer.minBeats,
+                   let sdnn = compute60sMedianSDNN(rows: rows, bucketStart: key, fallback: a.sdnn),
+                   let meanNN = a.meanNN, meanNN > 0 {
+                    sdnnByKey[key] = sdnn
+                    fullSDNNByKey[key] = a.sdnn ?? sdnn
+                    meanHRByKey[key] = 60_000.0 / meanNN
                 }
-                scored.sort { $0.calmScore < $1.calmScore }
-                let keepCount = max(4, Int((Double(scored.count) * 0.30).rounded(.up)))
+            }
+
+            var allowedKeys: Set<Int>
+            if fullDeepKeys.count >= minDeepBucketsForStageFilter {
+                allowedKeys = Set(fullDeepKeys)
+            } else if midDeepKeys.count >= minDeepBucketsForStageFilter {
+                allowedKeys = Set(midDeepKeys)
+            } else {
+                var scored: [(key: Int, flatnessScore: Double)] = []
+                for key in inSpanKeys {
+                    guard let sdnn60 = sdnnByKey[key],
+                          let fullSDNN = fullSDNNByKey[key],
+                          let meanHR = meanHRByKey[key] else { continue }
+                    // HR drift (5-min SDNN minus 60s SDNN) + resting HR isolates steady slow-wave
+                    // sleep WITHOUT circularly selecting lowest-HRV buckets.
+                    let hrDrift = abs(fullSDNN - sdnn60)
+                    let flatnessScore = hrDrift + meanHR * 0.3
+                    scored.append((key: key, flatnessScore: flatnessScore))
+                }
+                scored.sort { $0.flatnessScore < $1.flatnessScore }
+                let keepCount = max(4, Int((Double(scored.count) * calmFallbackFraction).rounded(.up)))
                 allowedKeys = Set(scored.prefix(keepCount).map(\.key))
+            }
+
+            // Trim extreme cycle-boundary arousal spikes (>1.35x this night's own median SDNN)
+            // while keeping at least 6 buckets so scale-invariant slow-wave stability is preserved.
+            if allowedKeys.count >= 8 {
+                let allowedWithSDNN = allowedKeys.compactMap { k -> (key: Int, sdnn: Double)? in
+                    guard let s = sdnnByKey[k] else { return nil }
+                    return (k, s)
+                }
+                if allowedWithSDNN.count >= 8 {
+                    let sortedBySDNN = allowedWithSDNN.sorted { $0.sdnn < $1.sdnn }
+                    let nightMedian = sortedBySDNN[sortedBySDNN.count / 2].sdnn
+                    let ceiling = nightMedian * arousalSpikeMultiplier
+                    let nonSpike = sortedBySDNN.filter { $0.sdnn <= ceiling }
+                    if nonSpike.count >= 6 {
+                        allowedKeys = Set(nonSpike.map(\.key))
+                    } else {
+                        allowedKeys = Set(sortedBySDNN.prefix(6).map(\.key))
+                    }
+                }
             }
 
             for key in inSpanKeys {

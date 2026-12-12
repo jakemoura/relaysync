@@ -18,10 +18,10 @@ WHOOP straps record continuous 1 Hz heart rate, beat-to-beat R-R intervals, slee
 
 ### Live Biometric Sync to Apple Health
 - **1 Hz Cardiac Stream & Live Waveform:** Real-time heart rate, rolling beat-to-beat RMSSD, windowed SDNN, and live rhythm graph.
-- **Native Bevel RMSSD:** Writes gap-packed, Malik 20% ectopic-filtered `HKHeartbeatSeriesSample` buckets with WHOOP 5.0 `500 ms` rest-fill burst rejection so Bevel calculates native RMSSD without artificial spikes.
-- **Apple Watch-Comparable SDNN:** Computes 5-minute `.heartRateVariabilitySDNN` as the median of five 60-second sub-windows after artifact filtering, preventing REM heart-rate swings from inflating SDNN.
-- **WHOOP-Style Deep Sleep HRV (default ON):** Anchors overnight HRV exports to slow-wave Deep sleep (or the calmest 30% of in-sleep buckets when fewer than 20 minutes of Deep sleep are staged in HR-only Coexist nights), while keeping daytime Stress HRV continuous.
+- **WHOOP / Bevel RMSSD Parity (default):** Writes clean, gap-aware, Malik-filtered whole-night & daytime **RMSSD** into Apple Health's HRV field (matching WHOOP, Oura & Garmin because Bevel only parses `HKHeartbeatSeriesSample` from Apple Watch), alongside full `HKHeartbeatSeriesSample` beat streams. Includes a one-tap **SDNN (Watch)** mode anchored to slow-wave Deep Sleep if you prefer Apple Watch-style 60s SDNN.
+- **`SleepStagerV2` + Motion-Aware Wake:** Uses `noop`'s V2 cardiorespiratory HMM sleep stager and motion-aware wake refinement for accurate **Deep / REM / Core / Awake** staging.
 - **Full Overnight Vitals & Sleep:** Exports staged Sleep Analysis (`In Bed`, `Awake`, `REM`, `Core`, `Deep`), Resting Heart Rate, Respiratory Rate, Blood Oxygen (SpO₂), incremental Steps, and optional Skin Temperature (`Body Temperature`).
+- **1-Tap Diagnostic Data Export (`.zip`):** Exports your WAL-checkpointed local SQLite backup plus a 14-day metrics & 5-min HRV diagnostic summary directly via the iOS Share Sheet (zero credentials).
 
 ### Coexistence-First Design
 - **Coexist with Official WHOOP App (default ON):** Passively shares iOS CoreBluetooth notifications without advancing the strap's historical flash trim cursor — both RelaySync and the official WHOOP app receive every overnight record.
@@ -42,8 +42,8 @@ WHOOP straps record continuous 1 Hz heart rate, beat-to-beat R-R intervals, slee
 | Metric | Apple Health Type | Sync Cadence | Bevel Usage |
 |---|---|---|---|
 | **Heart Rate** | `.heartRate` (1-min mean) | Live (`1m` / `5m` / `15m`) | Strain, Stress, Sleep HR |
-| **Beat-to-Beat R-R** | `HKHeartbeatSeriesSample` | Live (5-min buckets; Deep/Calm during sleep) | **Bevel Native RMSSD** |
-| **HRV (SDNN)** | `.heartRateVariabilitySDNN` | Live (median of 60s sub-windows) | Apple Health HRV & SDNN |
+| **Beat-to-Beat R-R** | `HKHeartbeatSeriesSample` | Live (5-min clean buckets) | Apple Health Beat-to-Beat |
+| **HRV** | `.heartRateVariabilitySDNN` | Live (RMSSD default, or Deep-sleep 60s SDNN) | **Bevel Recovery & Stress HRV** |
 | **Steps** | `.stepCount` (delta-only) | Live | Daily Steps |
 | **Sleep Stages** *(toggle)* | `.sleepAnalysis` | On offload / wake | Sleep Score & Recovery window |
 | **Resting Heart Rate** | `.restingHeartRate` | On offload / wake | Recovery & Health Monitor |
@@ -58,12 +58,14 @@ WHOOP straps record continuous 1 Hz heart rate, beat-to-beat R-R intervals, slee
 
 ## Recommended Bevel Configuration
 
-1. **Bevel → Settings → Customization → Calculation**
-   - **HRV Method:** `RMSSD` *(reads RelaySync's beat-to-beat Heartbeat Series)*
+1. **Bevel → Data Sources → Heart Rate Variability → Apple Health**
+   - **HRV Method:** `RMSSD`
+   - Make sure **RelaySync** is visible *(eye icon ON)*
+2. **Bevel → Settings → Customization → Calculation**
    - **Temperature Method:** `Body` *(reads RelaySync's overnight skin temperature)*
-2. **Bevel → Settings → Data Sources**
-   - **HRV, Heart Rate, Sleep, RHR, Resp Rate, SpO₂, Steps:** Put **RelaySync** at `#1` *(keep official **WHOOP** at `#2` as backup if using Coexist Mode)*
-   - **Workouts & Active Energy:** Keep **Apple Watch** at `#1` *(and leave RelaySync's **Export auto-detected workouts** OFF)*
+3. **Bevel → Data Sources → Sleep**
+   - Drag **RelaySync** to `#1` *(keep official **WHOOP** below as backup if using Coexist Mode)*
+4. **Workouts & Active Energy:** Keep **Apple Watch** at `#1` *(and leave RelaySync's **Export auto-detected workouts** OFF)*
 
 ---
 
@@ -95,7 +97,7 @@ Launch RelaySync directly in the macOS iOS Simulator with realistic live 1 Hz te
 ```
 
 ### Automated Unit Tests & Release Pipeline
-Every release is gated by `RelaySyncTests` (`HRVExportPlannerTests` + `SmartAlarmPlannerTests` — 13 deterministic unit tests covering Malik ectopic filtering, consecutive 500ms rest-fill burst rejection, 60s-median SDNN, sparse Deep-sleep calm-30% fallback, one-time alarm precedence, and auto-disarm rules):
+Every release is gated by `RelaySyncTests` (`HRVExportPlannerTests` + `SmartAlarmPlannerTests` — 15 deterministic unit tests covering Malik ectopic filtering, consecutive 500ms rest-fill burst rejection, 60s-median SDNN, full-interior Deep sleep containment, sparse Deep-sleep calm-20% fallback, scale-invariant arousal-spike trimming, one-time alarm precedence, and auto-disarm rules):
 ```bash
 ./scripts/qa-and-release.sh            # Run all unit tests + build unsigned IPA
 ./scripts/qa-and-release.sh --publish  # Run tests + build + publish GitHub Release
