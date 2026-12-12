@@ -82,9 +82,9 @@ brew install xcodegen
 cp Config/BundleIdSecrets.example.xcconfig Config/BundleIdSecrets.xcconfig
 # Edit Config/BundleIdSecrets.xcconfig with your BUNDLE_ID_PREFIX & DEVELOPMENT_TEAM
 xcodegen generate
-open WhoopBevelSync.xcodeproj
+open RelaySync.xcodeproj
 ```
-Select your Team under **Signing & Capabilities** for both `WhoopBevelSync` and `RelaySyncWidget`, then run (**⌘R**). See [`TESTFLIGHT.md`](TESTFLIGHT.md) for TestFlight upload instructions.
+Select your Team under **Signing & Capabilities** for both `RelaySync` and `RelaySyncWidget`, then run (**⌘R**). See [`TESTFLIGHT.md`](TESTFLIGHT.md) for TestFlight upload instructions.
 
 ---
 

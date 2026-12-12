@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Builds a SignTools-ready unsigned iOS .ipa locally on macOS.
-# Output: build/WhoopBevelSync-unsigned.ipa
+# Output: build/RelaySync-unsigned.ipa
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"
@@ -15,8 +15,8 @@ fi
 xcodegen generate
 
 xcodebuild \
-  -project WhoopBevelSync.xcodeproj \
-  -scheme WhoopBevelSync \
+  -project RelaySync.xcodeproj \
+  -scheme RelaySync \
   -destination 'generic/platform=iOS' \
   -configuration Release \
   -derivedDataPath build/dd \
@@ -40,10 +40,10 @@ codesign --force --sign - \
   --entitlements WhoopBevelSync/Resources/WhoopBevelSync.entitlements \
   "$APP"
 
-rm -rf build/Payload build/WhoopBevelSync-unsigned.ipa
+rm -rf build/Payload build/RelaySync-unsigned.ipa build/WhoopBevelSync-unsigned.ipa
 mkdir -p build/Payload
 cp -R "$APP" build/Payload/
-(cd build && zip -qr WhoopBevelSync-unsigned.ipa Payload)
+(cd build && zip -qr RelaySync-unsigned.ipa Payload)
 
 echo ""
-echo "Ready for SignTools: $ROOT_DIR/build/WhoopBevelSync-unsigned.ipa"
+echo "Ready for SignTools: $ROOT_DIR/build/RelaySync-unsigned.ipa"

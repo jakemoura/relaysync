@@ -29,14 +29,14 @@ echo "==> Generating Xcode project..."
 xcodegen generate >/dev/null
 
 echo "==> Finding iPhone Simulator..."
-SIM_ID=$(xcodebuild -showdestinations -project WhoopBevelSync.xcodeproj -scheme WhoopBevelSync 2>/dev/null \
+SIM_ID=$(xcodebuild -showdestinations -project RelaySync.xcodeproj -scheme RelaySync 2>/dev/null \
   | grep 'platform:iOS Simulator' | grep 'iPhone' | head -1 | sed -E 's/.*id:([^,}]+).*/\1/')
 test -n "$SIM_ID" || { echo "Error: No iPhone Simulator destination found."; exit 1; }
 
 echo "==> Building RelaySync for iOS Simulator ($SIM_ID)..."
 xcodebuild build \
-  -project WhoopBevelSync.xcodeproj \
-  -scheme WhoopBevelSync \
+  -project RelaySync.xcodeproj \
+  -scheme RelaySync \
   -destination "platform=iOS Simulator,id=$SIM_ID" \
   -configuration Debug \
   -derivedDataPath build/dd-sim \

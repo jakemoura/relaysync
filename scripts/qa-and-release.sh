@@ -39,15 +39,15 @@ echo "==> Generating Xcode project (RelaySync ${TAG} build ${BUILD})..."
 xcodegen generate
 
 echo "==> Finding available iPhone Simulator..."
-SIM_ID=$(xcodebuild -showdestinations -project WhoopBevelSync.xcodeproj -scheme WhoopBevelSync 2>/dev/null \
+SIM_ID=$(xcodebuild -showdestinations -project RelaySync.xcodeproj -scheme RelaySync 2>/dev/null \
   | grep 'platform:iOS Simulator' | grep 'iPhone' | head -1 | sed -E 's/.*id:([^,}]+).*/\1/')
 test -n "$SIM_ID" || { echo "Error: No iPhone Simulator destination found."; exit 1; }
 
 echo "==> Running RelaySyncTests on simulator $SIM_ID..."
 xcrun simctl boot "$SIM_ID" 2>/dev/null || true
 xcodebuild test \
-  -project WhoopBevelSync.xcodeproj \
-  -scheme WhoopBevelSync \
+  -project RelaySync.xcodeproj \
+  -scheme RelaySync \
   -destination "platform=iOS Simulator,id=$SIM_ID" \
   -configuration Debug \
   -derivedDataPath build/dd-test \
@@ -57,7 +57,7 @@ xcodebuild test \
 
 echo "==> QA tests PASSED! Building Release unsigned IPA..."
 ./scripts/build-unsigned-ipa.sh
-cp build/WhoopBevelSync-unsigned.ipa "$IPA_OUT"
+cp build/RelaySync-unsigned.ipa "$IPA_OUT"
 echo "==> Built: $ROOT_DIR/$IPA_OUT"
 
 if $PUBLISH; then

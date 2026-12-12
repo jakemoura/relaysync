@@ -1,4 +1,4 @@
-name: WhoopBevelSync
+name: RelaySync
 options:
   deploymentTarget:
     iOS: "17.0"
@@ -10,8 +10,8 @@ configFiles:
   Release: Config/BundleId.xcconfig
 settings:
   base:
-    MARKETING_VERSION: "1.2.0"
-    CURRENT_PROJECT_VERSION: "19"
+    MARKETING_VERSION: "1.2.1"
+    CURRENT_PROJECT_VERSION: "21"
     SWIFT_VERSION: "5.9"
     SWIFT_STRICT_CONCURRENCY: minimal
     CODE_SIGN_STYLE: Automatic
@@ -27,7 +27,7 @@ packages:
   StrandImport:
     path: Packages/StrandImport
 targets:
-  WhoopBevelSync:
+  RelaySync:
     type: application
     platform: iOS
     deploymentTarget: "17.0"
@@ -135,7 +135,7 @@ targets:
     sources:
       - path: RelaySyncTests
     dependencies:
-      - target: WhoopBevelSync
+      - target: RelaySync
       - package: WhoopProtocol
       - package: StrandAnalytics
     settings:
@@ -146,10 +146,10 @@ targets:
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/RelaySync.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/RelaySync"
         BUNDLE_LOADER: "$(TEST_HOST)"
 schemes:
-  WhoopBevelSync:
+  RelaySync:
     build:
       targets:
-        WhoopBevelSync: all
+        RelaySync: all
         RelaySyncTests: [test]
     run:
       config: Debug

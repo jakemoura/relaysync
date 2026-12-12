@@ -53,8 +53,8 @@ final class SyncCoordinator: ObservableObject {
 
     static let deviceId = "whoop-5"
     static let computedDeviceId = "whoop-5-noop"
-    static let liveSyncTaskId = (Bundle.main.bundleIdentifier ?? "com.whoopbevelsync.app") + ".livesync"
-    static let rescoreTaskId = (Bundle.main.bundleIdentifier ?? "com.whoopbevelsync.app") + ".rescore"
+    static let liveSyncTaskId = (Bundle.main.bundleIdentifier ?? "com.relaysync.app") + ".livesync"
+    static let rescoreTaskId = (Bundle.main.bundleIdentifier ?? "com.relaysync.app") + ".rescore"
 
     let ble = Whoop5BLEClient()
     let health = BevelHealthKitWriter(deviceId: SyncCoordinator.deviceId)
@@ -95,6 +95,12 @@ final class SyncCoordinator: ObservableObject {
             UserDefaults.standard.set(coexistWithWhoopApp, forKey: "wbs.coexistWithWhoopApp")
             ble.passiveCoexistMode = coexistWithWhoopApp
         }
+    }
+    @Published var hasCompletedOnboarding: Bool = false
+
+    func completeOnboarding() {
+        hasCompletedOnboarding = true
+        UserDefaults.standard.set(true, forKey: "wbs.hasCompletedOnboarding.v1")
     }
 
     // Latest live + scored metrics for the dashboard
@@ -142,6 +148,11 @@ final class SyncCoordinator: ObservableObject {
         }
         coexistWithWhoopApp = UserDefaults.standard.bool(forKey: "wbs.coexistWithWhoopApp")
         ble.passiveCoexistMode = coexistWithWhoopApp
+        if isPreviewMockMode {
+            hasCompletedOnboarding = !ProcessInfo.processInfo.arguments.contains("-PREVIEW_ONBOARDING")
+        } else {
+            hasCompletedOnboarding = UserDefaults.standard.bool(forKey: "wbs.hasCompletedOnboarding.v1")
+        }
 
         // Forward nested ObservableObject changes so SwiftUI updates on 1 Hz HR, alarms, monitor & HealthKit writes.
         ble.objectWillChange

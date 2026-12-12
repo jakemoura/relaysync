@@ -22,6 +22,7 @@ struct SettingsView: View {
     @State private var isExporting = false
     @State private var exportError: String?
     @State private var exportedBundle: ExportedBundleItem?
+    @State private var showOnboardingGuide = false
 
     private var appVersionLabel: String {
         let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
@@ -69,6 +70,10 @@ struct SettingsView: View {
         }
         .sheet(item: $exportedBundle) { item in
             ActivityShareSheet(items: [item.url])
+        }
+        .fullScreenCover(isPresented: $showOnboardingGuide) {
+            OnboardingView()
+                .environmentObject(coordinator)
         }
     }
 
@@ -313,6 +318,26 @@ struct SettingsView: View {
             checklistStep("2", "Bevel → Settings → Calculation → Temperature Method → Body (reads RelaySync's overnight skin temperature).")
             checklistStep("3", "Bevel → Data Sources → Sleep → drag RelaySync to the top so Sleep stages come from RelaySync.")
             checklistStep("4", "Keep Apple Watch as your workout recorder with \"Export auto-detected workouts\" OFF above.")
+
+            Rectangle().fill(DesignTokens.hairline).frame(height: 1)
+
+            HStack {
+                Button {
+                    showOnboardingGuide = true
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 12, weight: .semibold))
+                        Text("Replay Setup Guide")
+                            .font(DesignTokens.captionFont.weight(.medium))
+                    }
+                    .foregroundStyle(DesignTokens.inkPrimary)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .liquidGlassControl()
+                }
+                Spacer()
+            }
         }
         .padding(DesignTokens.panelPadding)
         .instrumentPanel()

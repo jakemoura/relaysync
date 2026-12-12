@@ -2,6 +2,7 @@
 Config/BundleIdSecrets.xcconfig
 
 # Generated Xcode project & build artifacts
+RelaySync.xcodeproj/
 WhoopBevelSync.xcodeproj/
 .build/
 DerivedData/

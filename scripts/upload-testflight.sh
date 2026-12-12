@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Archives RelaySync (WhoopBevelSync) and uploads it directly to TestFlight / App Store Connect.
+# Archives RelaySync and uploads it directly to TestFlight / App Store Connect.
 # Prerequisites:
 #   1. Paid Apple Developer account signed into Xcode (Xcode -> Settings -> Accounts).
 #   2. Config/BundleIdSecrets.xcconfig filled out with your BUNDLE_ID_PREFIX and DEVELOPMENT_TEAM.
@@ -49,8 +49,8 @@ rm -rf "$ARCHIVE_PATH" "$EXPORT_PATH"
 
 echo "==> Archiving Release build for iOS (TestFlight)..."
 xcodebuild \
-  -project WhoopBevelSync.xcodeproj \
-  -scheme WhoopBevelSync \
+  -project RelaySync.xcodeproj \
+  -scheme RelaySync \
   -configuration Release \
   -destination "generic/platform=iOS" \
   -archivePath "$ARCHIVE_PATH" \

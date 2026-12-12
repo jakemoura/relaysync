@@ -5,6 +5,7 @@ import WhoopStore
 struct ContentView: View {
     @EnvironmentObject var coordinator: SyncCoordinator
     @State private var openCustomAlarmSheet = false
+    @State private var showOnboarding = false
 
     var body: some View {
         NavigationStack {
@@ -52,6 +53,15 @@ struct ContentView: View {
             }
         }
         .tint(DesignTokens.signalTeal)
+        .onAppear {
+            if !coordinator.hasCompletedOnboarding {
+                showOnboarding = true
+            }
+        }
+        .fullScreenCover(isPresented: $showOnboarding) {
+            OnboardingView()
+                .environmentObject(coordinator)
+        }
     }
 
     // MARK: - Hero Live Telemetry Instrument
