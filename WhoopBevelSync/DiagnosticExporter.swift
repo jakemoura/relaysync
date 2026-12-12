@@ -28,6 +28,7 @@ enum DiagnosticExporter {
 
     struct StrapSnapshot: Codable {
         let name: String?
+        let family: String
         let state: String
         let firmware: String?
         let serial: String?

@@ -531,7 +531,7 @@ struct ContentView: View {
                 Image(systemName: "wave.3.right")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(DesignTokens.signalWarn)
-                Text("Searching for WHOOP 5.0 / MG")
+                Text("Searching for WHOOP 4.0 / 5.0")
                     .font(DesignTokens.bodyMedium)
                     .foregroundStyle(DesignTokens.inkPrimary)
             }

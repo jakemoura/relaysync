@@ -5,15 +5,15 @@ import UIKit
 /// Walks new users through:
 ///   1. Coexist vs. Standalone (no WHOOP subscription) mode
 ///   2. Apple Health permissions & HRV export format (RMSSD vs. SDNN)
-///   3. Live WHOOP 5.0 / MG Bluetooth pairing
+///   3. Live WHOOP 4.0 & 5.0 / MG Bluetooth pairing (auto-detected)
 ///   4. Bevel quick-setup checklist + optional skin temperature export
 struct OnboardingView: View {
     @EnvironmentObject var coordinator: SyncCoordinator
     @Environment(\.dismiss) private var dismiss
 
-    @State private var step: Int = 0
+    @State private var flow = OnboardingFlowState()
     @State private var isRequestingHealth = false
-    private let totalSteps = 4
+    private let totalSteps = OnboardingFlowState.totalSteps
 
     var body: some View {
         ZStack {
@@ -27,7 +27,7 @@ struct OnboardingView: View {
 
                 ScrollView(showsIndicators: false) {
                     VStack(spacing: 18) {
-                        switch step {
+                        switch flow.step {
                         case 0:
                             modeStep
                         case 1:
@@ -41,7 +41,7 @@ struct OnboardingView: View {
                     .padding(.horizontal, DesignTokens.pagePadding)
                     .padding(.top, 8)
                     .padding(.bottom, 24)
-                    .animation(.easeOut(duration: 0.22), value: step)
+                    .animation(.easeOut(duration: 0.22), value: flow.step)
                 }
 
                 bottomBar
@@ -62,17 +62,18 @@ struct OnboardingView: View {
                 ForEach(0..<totalSteps, id: \.self) { idx in
                     Capsule()
                         .fill(
-                            idx <= step
-                                ? (idx == step ? DesignTokens.signalTeal : DesignTokens.inkPrimary.opacity(0.65))
+                            idx <= flow.step
+                                ? (idx == flow.step ? DesignTokens.signalTeal : DesignTokens.inkPrimary.opacity(0.65))
                                 : Color.white.opacity(0.12)
                         )
                         .frame(height: 3.5)
-                        .animation(.easeOut(duration: 0.2), value: step)
+                        .animation(.easeOut(duration: 0.2), value: flow.step)
                 }
             }
 
             Button("Skip") {
-                finishOnboarding(triggerSync: false)
+                flow.skip()
+                finishOnboarding(triggerSync: flow.shouldTriggerInitialSync)
             }
             .font(DesignTokens.captionFont.weight(.medium))
             .foregroundStyle(DesignTokens.inkTertiary)
@@ -111,7 +112,7 @@ struct OnboardingView: View {
                     .tracking(-0.5)
                     .foregroundStyle(DesignTokens.inkPrimary)
 
-                Text("Choose how you wear your WHOOP 5.0 strap. Everything stays 100% on-device with zero cloud accounts.")
+                Text("Choose how you wear your WHOOP 4.0 or 5.0 / MG strap. Everything stays 100% on-device with zero cloud accounts.")
                     .font(DesignTokens.bodyFont)
                     .foregroundStyle(DesignTokens.inkSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -306,12 +307,18 @@ struct OnboardingView: View {
 
     private var strapStep: some View {
         let isLive = coordinator.ble.state.isActive
+        let summary = OnboardingFlowState.pairingStatusSummary(
+            isConnected: isLive,
+            hasConfirmedFamily: coordinator.ble.hasConfirmedFamily,
+            family: coordinator.ble.detectedFamily,
+            strapName: coordinator.ble.strapName
+        )
 
         return VStack(alignment: .leading, spacing: 18) {
             stepHeader(
                 eyebrow: "STEP 3 OF \(totalSteps) · BLUETOOTH",
-                title: "Pair your WHOOP 5.0",
-                subtitle: "Keep your strap on your wrist nearby. If it's already paired to your iPhone, RelaySync connects automatically."
+                title: "Pair your WHOOP strap",
+                subtitle: "Supports WHOOP 4.0 and 5.0 / MG automatically. Keep your strap on your wrist nearby — already-paired straps connect right away."
             )
 
             VStack(alignment: .leading, spacing: 14) {
@@ -330,19 +337,29 @@ struct OnboardingView: View {
                     }
                 }
 
+                Text(summary.badge)
+                    .font(DesignTokens.microFont)
+                    .foregroundStyle(isLive ? DesignTokens.signalLive : DesignTokens.signalTeal)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(
+                        Capsule().fill(isLive ? DesignTokens.signalLiveSoft : DesignTokens.signalTealSoft)
+                    )
+
                 if isLive {
                     Rectangle().fill(DesignTokens.hairline).frame(height: 1)
 
                     HStack(alignment: .firstTextBaseline) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(coordinator.ble.strapName ?? "WHOOP 5.0")
+                            Text(coordinator.ble.strapName ?? StrapProtocolAdapter.shortModelLabel(for: coordinator.ble.detectedFamily))
                                 .font(DesignTokens.captionFont.weight(.medium))
                                 .foregroundStyle(DesignTokens.inkSecondary)
-                            Text("Streaming live over Bluetooth")
+                            Text(summary.footnote)
                                 .font(DesignTokens.microFont)
                                 .foregroundStyle(DesignTokens.inkTertiary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
-                        Spacer()
+                        Spacer(minLength: 8)
                         HStack(alignment: .firstTextBaseline, spacing: 4) {
                             Text(coordinator.ble.liveHeartRate.map { "\($0)" } ?? "—")
                                 .font(.system(size: 32, weight: .light).monospacedDigit())
@@ -353,7 +370,7 @@ struct OnboardingView: View {
                         }
                     }
                 } else {
-                    Text("Tap Pair if iOS shows a Bluetooth pairing prompt. You can also finish pairing later from the dashboard.")
+                    Text(summary.footnote)
                         .font(DesignTokens.captionFont)
                         .foregroundStyle(DesignTokens.inkSecondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -456,11 +473,11 @@ struct OnboardingView: View {
 
     private var bottomBar: some View {
         HStack(spacing: 12) {
-            if step > 0 {
+            if flow.canGoBack {
                 Button {
                     tapHaptic()
                     withAnimation(.easeOut(duration: 0.2)) {
-                        step = max(0, step - 1)
+                        flow.goBack()
                     }
                 } label: {
                     Text("Back")
@@ -476,17 +493,18 @@ struct OnboardingView: View {
 
             Button {
                 tapHaptic()
-                if step < totalSteps - 1 {
+                if !flow.isLastStep {
                     withAnimation(.easeOut(duration: 0.2)) {
-                        step += 1
+                        flow.advance(healthAuthorized: coordinator.health.authState == .authorized)
                     }
                 } else {
-                    finishOnboarding(triggerSync: true)
+                    flow.advance(healthAuthorized: coordinator.health.authState == .authorized)
+                    finishOnboarding(triggerSync: flow.shouldTriggerInitialSync)
                 }
             } label: {
                 HStack(spacing: 6) {
-                    Text(step == totalSteps - 1 ? "Start Syncing" : "Continue")
-                    if step < totalSteps - 1 {
+                    Text(flow.primaryButtonTitle)
+                    if !flow.isLastStep {
                         Image(systemName: "arrow.right")
                             .font(.system(size: 13, weight: .semibold))
                     }

@@ -31,7 +31,7 @@ final class Whoop5BLEClient: NSObject, ObservableObject {
             case .poweredOff: return "Bluetooth Off"
             case .unauthorized: return "Bluetooth Permission Needed"
             case .disconnected: return "Disconnected"
-            case .scanning: return "Scanning for WHOOP 5.0…"
+            case .scanning: return "Scanning for WHOOP…"
             case .connecting: return "Connecting…"
             case .handshaking: return "Pairing / Handshake…"
             case .connected: return "Connected (Live)"
@@ -47,16 +47,17 @@ final class Whoop5BLEClient: NSObject, ObservableObject {
         }
     }
 
-    // MARK: - GATT UUIDs
+    // MARK: - GATT UUIDs (WHOOP 5.0 / MG + WHOOP 4.0)
 
     static let whoop5ServiceUUID = CBUUID(string: DeviceFamily.whoop5.serviceUUIDString)
+    static let whoop4ServiceUUID = CBUUID(string: DeviceFamily.whoop4.serviceUUIDString)
+    static let allWhoopServiceUUIDs: [CBUUID] = [whoop5ServiceUUID, whoop4ServiceUUID]
+
     static let whoop5CmdWriteUUID = CBUUID(string: DeviceFamily.whoop5.commandCharacteristicUUIDString)
-    static let whoop5NotifyUUIDs: [CBUUID] = [
-        CBUUID(string: "fd4b0003-cce1-4033-93ce-002d5875f58a"),
-        CBUUID(string: "fd4b0004-cce1-4033-93ce-002d5875f58a"),
-        CBUUID(string: "fd4b0005-cce1-4033-93ce-002d5875f58a"),
-        CBUUID(string: "fd4b0007-cce1-4033-93ce-002d5875f58a"),
-    ]
+    static let whoop4CmdWriteUUID = CBUUID(string: DeviceFamily.whoop4.commandCharacteristicUUIDString)
+    static let whoop5NotifyUUIDs: [CBUUID] = StrapProtocolAdapter.notifyCharacteristicUUIDStrings(for: .whoop5).map(CBUUID.init(string:))
+    static let whoop4NotifyUUIDs: [CBUUID] = StrapProtocolAdapter.notifyCharacteristicUUIDStrings(for: .whoop4).map(CBUUID.init(string:))
+
     static let heartRateServiceUUID = CBUUID(string: "180D")
     static let heartRateCharUUID    = CBUUID(string: "2A37")
     static let batteryServiceUUID   = CBUUID(string: "180F")
@@ -68,10 +69,13 @@ final class Whoop5BLEClient: NSObject, ObservableObject {
 
     private static let restoreIdentifier = "whoopbevelsync.central.v1"
     private static let savedPeripheralKey = "whoop5.savedPeripheralUUID"
+    private static let savedFamilyKey = "wbs.lastDetectedFamily"
 
     // MARK: - Published live state
 
     @Published private(set) var state: ConnectionState = .disconnected
+    @Published private(set) var detectedFamily: DeviceFamily = .whoop5
+    @Published private(set) var hasConfirmedFamily: Bool = false
     @Published private(set) var strapName: String?
     @Published private(set) var firmwareVersion: String?
     @Published private(set) var serialNumber: String?
@@ -81,6 +85,9 @@ final class Whoop5BLEClient: NSObject, ObservableObject {
     @Published private(set) var lastFrameAt: Date?
     @Published private(set) var lastOffloadAt: Date?
     @Published private(set) var bondingHint: String?
+
+    /// Called whenever a WHOOP 4.0 or 5.0 / MG strap's generation is confirmed via GATT.
+    var onFamilyDetected: ((DeviceFamily) -> Void)?
 
     // MARK: - Callbacks wired by SyncCoordinator
 
@@ -131,6 +138,10 @@ final class Whoop5BLEClient: NSObject, ObservableObject {
 
     override init() {
         super.init()
+        if let raw = UserDefaults.standard.string(forKey: Self.savedFamilyKey),
+           let saved = DeviceFamily(rawValue: raw) {
+            detectedFamily = saved
+        }
         central = CBCentralManager(
             delegate: self,
             queue: nil,
@@ -150,10 +161,10 @@ final class Whoop5BLEClient: NSObject, ObservableObject {
             updateCentralState(central.state)
             return
         }
-        // 1. Try already-connected peripherals exposing WHOOP 5.0 service or Standard HR.
-        let connected = central.retrieveConnectedPeripherals(withServices: [Self.whoop5ServiceUUID])
+        // 1. Try already-connected peripherals exposing WHOOP 5.0 (fd4b) or WHOOP 4.0 (6108).
+        let connected = central.retrieveConnectedPeripherals(withServices: Self.allWhoopServiceUUIDs)
         if let existing = connected.first {
-            log("Found already-connected WHOOP 5.0: \(existing.name ?? existing.identifier.uuidString)")
+            log("Found already-connected WHOOP: \(existing.name ?? existing.identifier.uuidString)")
             connect(existing)
             return
         }
@@ -161,16 +172,17 @@ final class Whoop5BLEClient: NSObject, ObservableObject {
         if let saved = UserDefaults.standard.string(forKey: Self.savedPeripheralKey),
            let uuid = UUID(uuidString: saved),
            let known = central.retrievePeripherals(withIdentifiers: [uuid]).first {
-            log("Reconnecting to saved WHOOP 5.0 (\(known.name ?? uuid.uuidString))…")
+            log("Reconnecting to saved WHOOP (\(known.name ?? uuid.uuidString))…")
             connect(known)
             return
         }
-        // 3. Scan for WHOOP 5.0 fd4b service.
+        // 3. Scan for both WHOOP 5.0/MG and WHOOP 4.0 services.
         beginScan()
     }
 
     func scanForNewStrap() {
         UserDefaults.standard.removeObject(forKey: Self.savedPeripheralKey)
+        hasConfirmedFamily = false
         disconnect(userInitiated: false)
         userRequestedDisconnect = false
         beginScan()
@@ -195,7 +207,7 @@ final class Whoop5BLEClient: NSObject, ObservableObject {
             return
         }
         guard helloAcked, let p = peripheral, let writeChar = cmdWriteChar else {
-            log("Offload skipped: WHOOP 5.0 link not handshaked yet.")
+            log("Offload skipped: WHOOP link not handshaked yet.")
             return
         }
         guard !isOffloading else {
@@ -206,54 +218,57 @@ final class Whoop5BLEClient: NSObject, ObservableObject {
         offloadChunkFrames.removeAll(keepingCapacity: true)
         offloadChunkCount = 0
         state = .offLoading(chunks: 0)
-        let frame = puffinCommandFrame(cmd: 22, seq: nextSeq(), payload: [0x00]) // SEND_HISTORICAL_DATA
+        let frame = StrapProtocolAdapter.commandFrame(cmd: 22, seq: nextSeq(), payload: [0x00], family: detectedFamily)
         p.writeValue(Data(frame), for: writeChar, type: .withResponse)
-        log("Requested WHOOP 5.0 historical offload (cmd 22).")
+        log("Requested \(StrapProtocolAdapter.displayName(for: detectedFamily)) historical offload (cmd 22).")
     }
 
-    // MARK: - Haptics & Strap Alarm (WHOOP 5.0 / MG)
+    // MARK: - Haptics & Strap Alarm (WHOOP 4.0 & 5.0 / MG)
 
-    /// Fires 1...8 wrist buzz pulses immediately via RUN_HAPTIC_PATTERN_MAVERICK (cmd 19).
+    /// Fires wrist buzz pulses immediately (cmd 19 Maverick on 5.0/MG, cmd 79 on 4.0).
     @discardableResult
     func buzzStrap(loops: Int = 2) -> Bool {
-        guard isReadyForCommands else {
+        guard isReadyForCommands, let p = peripheral, let writeChar = cmdWriteChar else {
             log("Buzz skipped: strap not connected.")
             return false
         }
         let clamped = min(max(loops, 1), 8)
-        sendPuffinCommand(cmd: 19, payload: MaverickHaptics.notificationBuzz(loops: clamped))
-        log("Fired wrist haptic buzz (\(clamped) pulse\(clamped == 1 ? "" : "s"), cmd 19).")
+        let frame = StrapProtocolAdapter.buzzFrame(loops: clamped, seq: nextSeq(), family: detectedFamily)
+        p.writeValue(Data(frame), for: writeChar, type: .withResponse)
+        log("Fired \(StrapProtocolAdapter.shortModelLabel(for: detectedFamily)) wrist haptic buzz (\(clamped) pulse\(clamped == 1 ? "" : "s")).")
         return true
     }
 
-    /// Arms the strap's internal RTC alarm via SET_ALARM_TIME (cmd 66, rev 4).
-    /// The strap fires a 30s wake haptic train on its own even if iOS suspends the app.
+    /// Arms the strap's internal RTC alarm via SET_ALARM_TIME (cmd 66).
     @discardableResult
     func armStrapAlarm(wakeDate: Date, alarmId: UInt8 = 1) -> Bool {
-        guard isReadyForCommands else {
+        guard isReadyForCommands, let p = peripheral, let writeChar = cmdWriteChar else {
             log("Strap alarm arm deferred until strap connects.")
             return false
         }
         let epochMs = Int64((wakeDate.timeIntervalSince1970 * 1000.0).rounded())
-        sendPuffinCommand(cmd: 66, payload: AlarmPayload.setAlarmRev4(wakeEpochMs: epochMs, alarmId: alarmId))
-        log("Armed strap RTC alarm #\(alarmId) for \(wakeDate.formatted(date: .abbreviated, time: .shortened)) (cmd 66).")
+        let frame = StrapProtocolAdapter.armAlarmFrame(wakeEpochMs: epochMs, alarmId: alarmId, seq: nextSeq(), family: detectedFamily)
+        p.writeValue(Data(frame), for: writeChar, type: .withResponse)
+        log("Armed \(StrapProtocolAdapter.shortModelLabel(for: detectedFamily)) RTC alarm #\(alarmId) for \(wakeDate.formatted(date: .abbreviated, time: .shortened)) (cmd 66).")
         return true
     }
 
-    /// Triggers the stored strap alarm immediately via RUN_ALARM (cmd 68, rev 2).
+    /// Triggers the stored strap alarm immediately via RUN_ALARM (cmd 68).
     @discardableResult
     func fireStoredAlarmNow(alarmId: UInt8 = 1) -> Bool {
-        guard isReadyForCommands else { return false }
-        sendPuffinCommand(cmd: 68, payload: AlarmPayload.runAlarmRev2(alarmId: alarmId))
+        guard isReadyForCommands, let p = peripheral, let writeChar = cmdWriteChar else { return false }
+        let frame = StrapProtocolAdapter.runAlarmFrame(alarmId: alarmId, seq: nextSeq(), family: detectedFamily)
+        p.writeValue(Data(frame), for: writeChar, type: .withResponse)
         log("Triggered stored strap alarm #\(alarmId) (cmd 68).")
         return true
     }
 
-    /// Disables any armed strap RTC alarm via DISABLE_ALARM (cmd 69, rev 2).
+    /// Disables any armed strap RTC alarm via DISABLE_ALARM (cmd 69).
     @discardableResult
     func disableStrapAlarm() -> Bool {
-        guard isReadyForCommands else { return false }
-        sendPuffinCommand(cmd: 69, payload: AlarmPayload.disableRev2())
+        guard isReadyForCommands, let p = peripheral, let writeChar = cmdWriteChar else { return false }
+        let frame = StrapProtocolAdapter.disableAlarmFrame(seq: nextSeq(), family: detectedFamily)
+        p.writeValue(Data(frame), for: writeChar, type: .withResponse)
         log("Disabled strap RTC alarm (cmd 69).")
         return true
     }
@@ -261,20 +276,63 @@ final class Whoop5BLEClient: NSObject, ObservableObject {
     /// Stops any active haptic vibration on the strap via STOP_HAPTICS (cmd 122).
     @discardableResult
     func stopHaptics() -> Bool {
-        guard isReadyForCommands else { return false }
-        sendPuffinCommand(cmd: 122, payload: [0x00])
+        guard isReadyForCommands, let p = peripheral, let writeChar = cmdWriteChar else { return false }
+        let frame = StrapProtocolAdapter.stopHapticsFrame(seq: nextSeq(), family: detectedFamily)
+        p.writeValue(Data(frame), for: writeChar, type: .withResponse)
         log("Stopped strap haptics (cmd 122).")
         return true
     }
 
     // MARK: - Helpers
 
+    private var activeCmdWriteUUID: CBUUID {
+        detectedFamily == .whoop4 ? Self.whoop4CmdWriteUUID : Self.whoop5CmdWriteUUID
+    }
+
+    private var activeNotifyUUIDs: [CBUUID] {
+        detectedFamily == .whoop4 ? Self.whoop4NotifyUUIDs : Self.whoop5NotifyUUIDs
+    }
+
+    private func applyDetectedFamily(_ family: DeviceFamily, confirmed: Bool) {
+        let changed = detectedFamily != family || (confirmed && !hasConfirmedFamily)
+        detectedFamily = family
+        if confirmed {
+            hasConfirmedFamily = true
+            UserDefaults.standard.set(family.rawValue, forKey: Self.savedFamilyKey)
+        }
+        if changed {
+            reassemblers.removeAll()
+            log("Detected strap generation: \(StrapProtocolAdapter.displayName(for: family)).")
+            onFamilyDetected?(family)
+        }
+    }
+
+    private func completeHandshake(for peripheral: CBPeripheral) {
+        guard !helloAcked else { return }
+        helloAcked = true
+        bondingHint = nil
+        state = .connected
+        log("\(StrapProtocolAdapter.displayName(for: detectedFamily)) link established!")
+        for nc in notifyChars {
+            peripheral.setNotifyValue(true, for: nc)
+        }
+        // Enable live HR stream + query battery + kick off initial historical offload.
+        sendCommand(cmd: 3, payload: [0x01])  // TOGGLE_REALTIME_HR
+        sendCommand(cmd: 26, payload: [0x00]) // GET_BATTERY_LEVEL
+        startPeriodicOffloadTimer()
+        onHandshaked?()
+        Task { @MainActor [weak self = self] in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            self?.triggerHistoricalOffload()
+        }
+    }
+
     private func beginScan() {
         guard central.state == .poweredOn else { return }
         state = .scanning
-        log("Scanning for WHOOP 5.0 (fd4b0001)…")
+        log("Scanning for WHOOP 4.0 (6108) & WHOOP 5.0 / MG (fd4b)…")
         central.scanForPeripherals(
-            withServices: [Self.whoop5ServiceUUID],
+            withServices: Self.allWhoopServiceUUIDs,
             options: [CBCentralManagerScanOptionAllowDuplicatesKey: false]
         )
     }
@@ -283,7 +341,7 @@ final class Whoop5BLEClient: NSObject, ObservableObject {
         central.stopScan()
         peripheral = target
         target.delegate = self
-        strapName = target.name ?? "WHOOP 5.0"
+        strapName = target.name ?? StrapProtocolAdapter.shortModelLabel(for: detectedFamily)
         state = .connecting
         UserDefaults.standard.set(target.identifier.uuidString, forKey: Self.savedPeripheralKey)
         central.connect(target, options: [
@@ -310,9 +368,9 @@ final class Whoop5BLEClient: NSObject, ObservableObject {
         return s
     }
 
-    private func sendPuffinCommand(cmd: UInt8, payload: [UInt8]) {
+    private func sendCommand(cmd: UInt8, payload: [UInt8]) {
         guard let p = peripheral, let writeChar = cmdWriteChar else { return }
-        let frame = puffinCommandFrame(cmd: cmd, seq: nextSeq(), payload: payload)
+        let frame = StrapProtocolAdapter.commandFrame(cmd: cmd, seq: nextSeq(), payload: payload, family: detectedFamily)
         p.writeValue(Data(frame), for: writeChar, type: .withResponse)
     }
 
@@ -363,9 +421,10 @@ final class Whoop5BLEClient: NSObject, ObservableObject {
 
     // MARK: - Frame handling
 
-    private func handlePuffinNotification(_ bytes: [UInt8], from uuid: CBUUID) {
+    private func handleProtocolNotification(_ bytes: [UInt8], from uuid: CBUUID) {
+        let family = detectedFamily
         let reassembler = reassemblers[uuid] ?? {
-            let r = Reassembler(family: .whoop5)
+            let r = Reassembler(family: family)
             reassemblers[uuid] = r
             return r
         }()
@@ -375,7 +434,7 @@ final class Whoop5BLEClient: NSObject, ObservableObject {
         let wallNow = Int(Date().timeIntervalSince1970)
 
         for frame in frames {
-            let parsed = parseFrame(frame, family: .whoop5)
+            let parsed = parseFrame(frame, family: family)
             guard parsed.ok else { continue }
 
             // 1. Historical offload metadata state machine
@@ -385,16 +444,16 @@ final class Whoop5BLEClient: NSObject, ObservableObject {
                     isOffloading = true
                     offloadChunkFrames.removeAll(keepingCapacity: true)
                     state = .offLoading(chunks: offloadChunkCount)
-                    log("WHOOP 5.0 HISTORY_START received.")
+                    log("\(StrapProtocolAdapter.shortModelLabel(for: family)) HISTORY_START received.")
                 case .end(let unix, let trim):
                     let chunkFrames = offloadChunkFrames
                     offloadChunkFrames.removeAll(keepingCapacity: true)
-                    let endData: [UInt8]? = frame.count >= 29 ? Array(frame[21..<29]) : nil
+                    let endFrameCopy = frame
                     let streams = extractHistoricalStreams(
                         chunkFrames,
                         deviceClockRef: wallNow,
                         wallClockRef: wallNow,
-                        family: .whoop5
+                        family: family
                     )
                     Task { @MainActor [weak self] in
                         guard let self else { return }
@@ -404,8 +463,11 @@ final class Whoop5BLEClient: NSObject, ObservableObject {
                             self.state = .offLoading(chunks: self.offloadChunkCount)
                             if self.passiveCoexistMode {
                                 self.log("Chunk #\(self.offloadChunkCount) passively captured (no trim — hr=\(streams.hr.count), rr=\(streams.rr.count)).")
-                            } else if let endData, let p = self.peripheral, let writeChar = self.cmdWriteChar {
-                                let ack = whoop5HistoricalAckFrame(endData: endData, seq: self.nextSeq())
+                            } else if let ack = StrapProtocolAdapter.historicalAckFrame(
+                                historyEndFrame: endFrameCopy,
+                                seq: self.nextSeq(),
+                                family: family
+                            ), let p = self.peripheral, let writeChar = self.cmdWriteChar {
                                 p.writeValue(Data(ack), for: writeChar, type: .withResponse)
                                 self.log("Chunk #\(self.offloadChunkCount) saved & acked (trim=\(trim), unix=\(unix), hr=\(streams.hr.count), rr=\(streams.rr.count)).")
                             }
@@ -418,7 +480,7 @@ final class Whoop5BLEClient: NSObject, ObservableObject {
                     isOffloading = false
                     lastOffloadAt = Date()
                     state = .connected
-                    log("WHOOP 5.0 HISTORY_COMPLETE (\(totalChunks) chunks).")
+                    log("\(StrapProtocolAdapter.shortModelLabel(for: family)) HISTORY_COMPLETE (\(totalChunks) chunks).")
                     Task { @MainActor [weak self] in
                         await self?.onOffloadComplete?(totalChunks)
                     }
@@ -435,7 +497,7 @@ final class Whoop5BLEClient: NSObject, ObservableObject {
             }
 
             // 3. Live REALTIME_DATA / EVENT / COMMAND_RESPONSE
-            let liveStreams = extractStreams([parsed], deviceClockRef: wallNow, wallClockRef: wallNow, family: .whoop5)
+            let liveStreams = extractStreams([parsed], deviceClockRef: wallNow, wallClockRef: wallNow, family: family)
             if let lastBatt = liveStreams.battery.last?.soc {
                 batteryPct = Int(lastBatt.rounded())
             }
@@ -467,8 +529,7 @@ extension Whoop5BLEClient: CBCentralManagerDelegate {
                 p.delegate = self
                 if p.state == .connected {
                     self.state = .handshaking
-                    p.discoverServices([
-                        Self.whoop5ServiceUUID,
+                    p.discoverServices(Self.allWhoopServiceUUIDs + [
                         Self.heartRateServiceUUID,
                         Self.batteryServiceUUID,
                         Self.disServiceUUID,
@@ -484,18 +545,28 @@ extension Whoop5BLEClient: CBCentralManagerDelegate {
         advertisementData: [String: Any],
         rssi RSSI: NSNumber
     ) {
+        let advServiceStrings = (advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID] ?? [])
+            .map(\.uuidString)
+        let periphName = peripheral.name
         Task { @MainActor in
-            self.log("Discovered WHOOP 5.0: \(peripheral.name ?? peripheral.identifier.uuidString) (RSSI \(RSSI))")
+            if let fam = StrapProtocolAdapter.detectFamily(
+                advertisedServiceUUIDStrings: advServiceStrings,
+                peripheralName: periphName
+            ) {
+                self.applyDetectedFamily(fam, confirmed: !advServiceStrings.isEmpty)
+                self.log("Discovered \(StrapProtocolAdapter.displayName(for: fam)): \(periphName ?? peripheral.identifier.uuidString) (RSSI \(RSSI))")
+            } else {
+                self.log("Discovered WHOOP: \(periphName ?? peripheral.identifier.uuidString) (RSSI \(RSSI))")
+            }
             self.connect(peripheral)
         }
     }
 
     nonisolated func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         Task { @MainActor in
-            self.log("Connected to \(peripheral.name ?? "WHOOP 5.0"). Discovering services…")
+            self.log("Connected to \(peripheral.name ?? StrapProtocolAdapter.shortModelLabel(for: self.detectedFamily)). Discovering services…")
             self.state = .handshaking
-            peripheral.discoverServices([
-                Self.whoop5ServiceUUID,
+            peripheral.discoverServices(Self.allWhoopServiceUUIDs + [
                 Self.heartRateServiceUUID,
                 Self.batteryServiceUUID,
                 Self.disServiceUUID,
@@ -532,10 +603,18 @@ extension Whoop5BLEClient: CBPeripheralDelegate {
                 self.log("Service discovery error: \(error.localizedDescription)")
                 return
             }
-            for service in peripheral.services ?? [] {
+            let discoveredServices = peripheral.services ?? []
+            if let confirmed = StrapProtocolAdapter.detectFamily(
+                discoveredServiceUUIDStrings: discoveredServices.map { $0.uuid.uuidString }
+            ) {
+                self.applyDetectedFamily(confirmed, confirmed: true)
+            }
+            for service in discoveredServices {
                 switch service.uuid {
                 case Self.whoop5ServiceUUID:
                     peripheral.discoverCharacteristics([Self.whoop5CmdWriteUUID] + Self.whoop5NotifyUUIDs, for: service)
+                case Self.whoop4ServiceUUID:
+                    peripheral.discoverCharacteristics([Self.whoop4CmdWriteUUID] + Self.whoop4NotifyUUIDs, for: service)
                 case Self.heartRateServiceUUID:
                     peripheral.discoverCharacteristics([Self.heartRateCharUUID], for: service)
                 case Self.batteryServiceUUID:
@@ -555,16 +634,18 @@ extension Whoop5BLEClient: CBPeripheralDelegate {
                 self.log("Characteristic discovery error: \(error.localizedDescription)")
                 return
             }
+            if service.uuid == Self.whoop4ServiceUUID {
+                self.applyDetectedFamily(.whoop4, confirmed: true)
+            } else if service.uuid == Self.whoop5ServiceUUID {
+                self.applyDetectedFamily(.whoop5, confirmed: true)
+            }
+            var discoveredCmdChar = false
             for c in service.characteristics ?? [] {
                 switch c.uuid {
-                case Self.whoop5CmdWriteUUID:
+                case Self.whoop5CmdWriteUUID, Self.whoop4CmdWriteUUID:
                     self.cmdWriteChar = c
-                    // Write static CLIENT_HELLO with response to trigger Just-Works bonding.
-                    if let hello = DeviceFamily.whoop5.clientHello {
-                        self.log("Writing WHOOP 5.0 CLIENT_HELLO (fd4b0002) with response…")
-                        peripheral.writeValue(Data(hello), for: c, type: .withResponse)
-                    }
-                case let u where Self.whoop5NotifyUUIDs.contains(u):
+                    discoveredCmdChar = true
+                case let u where Self.whoop5NotifyUUIDs.contains(u) || Self.whoop4NotifyUUIDs.contains(u):
                     if !self.notifyChars.contains(where: { $0.uuid == u }) {
                         self.notifyChars.append(c)
                     }
@@ -584,33 +665,29 @@ extension Whoop5BLEClient: CBPeripheralDelegate {
                     break
                 }
             }
+
+            if discoveredCmdChar, let writeChar = self.cmdWriteChar, !self.helloAcked {
+                if let hello = self.detectedFamily.clientHello {
+                    // WHOOP 5.0 / MG: write static CLIENT_HELLO with response to trigger Just-Works bonding.
+                    self.log("Writing WHOOP 5.0 CLIENT_HELLO (fd4b0002) with response…")
+                    peripheral.writeValue(Data(hello), for: writeChar, type: .withResponse)
+                } else {
+                    // WHOOP 4.0 has no static CLIENT_HELLO — subscribe and activate streams immediately.
+                    self.completeHandshake(for: peripheral)
+                }
+            }
         }
     }
 
     nonisolated func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
         Task { @MainActor in
-            if characteristic.uuid == Self.whoop5CmdWriteUUID && !self.helloAcked {
+            if characteristic.uuid == self.activeCmdWriteUUID && !self.helloAcked {
                 if let error {
                     self.log("CLIENT_HELLO failed: \(error.localizedDescription)")
-                    self.bondingHint = "Bond refused. Make sure your WHOOP 5.0 is unpaired from the official WHOOP app and put into pairing mode (tap until LEDs flash blue)."
+                    self.bondingHint = "Bond refused. Make sure your \(StrapProtocolAdapter.shortModelLabel(for: self.detectedFamily)) is in pairing mode (tap until LEDs flash blue)."
                     return
                 }
-                self.helloAcked = true
-                self.bondingHint = nil
-                self.state = .connected
-                self.log("WHOOP 5.0 CLIENT_HELLO acked — link established!")
-                for nc in self.notifyChars {
-                    peripheral.setNotifyValue(true, for: nc)
-                }
-                // Enable live HR puffin stream + query battery + kick off initial historical offload.
-                self.sendPuffinCommand(cmd: 3, payload: [0x01])  // TOGGLE_REALTIME_HR
-                self.sendPuffinCommand(cmd: 26, payload: [0x00]) // GET_BATTERY_LEVEL
-                self.startPeriodicOffloadTimer()
-                self.onHandshaked?()
-                Task { @MainActor [weak self = self] in
-                    try? await Task.sleep(nanoseconds: 1_500_000_000)
-                    self?.triggerHistoricalOffload()
-                }
+                self.completeHandshake(for: peripheral)
             }
         }
     }
@@ -626,8 +703,12 @@ extension Whoop5BLEClient: CBPeripheralDelegate {
                 guard let m = StandardHeartRate.parse(bytes) else { return }
                 let nowTs = Int(Date().timeIntervalSince1970)
                 self.skinContact = m.contact
-                // WHOOP 5.0 sends ms directly in rrRawTicks (non-compliant with BLE 1/1024s spec).
-                let rrMs = m.rrRawTicks.filter { (300...2000).contains($0) }
+                // Family-aware R-R decoding: 4.0 uses standard BLE 1/1024s (m.rr), 5.0 uses raw ms (m.rrRawTicks).
+                let rrMs = StrapProtocolAdapter.decodeStandardRRMilliseconds(
+                    rrConvertedMs: m.rr,
+                    rrRawTicks: m.rrRawTicks,
+                    family: self.detectedFamily
+                )
                 if m.hr >= 30, m.hr <= 230, m.contact != .supportedNotDetected {
                     self.liveHeartRate = m.hr
                     self.lastFrameAt = Date()
@@ -645,8 +726,8 @@ extension Whoop5BLEClient: CBPeripheralDelegate {
             case Self.disFwRevCharUUID:
                 self.firmwareVersion = String(bytes: bytes, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
 
-            case let u where Self.whoop5NotifyUUIDs.contains(u):
-                self.handlePuffinNotification(bytes, from: u)
+            case let u where Self.whoop5NotifyUUIDs.contains(u) || Self.whoop4NotifyUUIDs.contains(u):
+                self.handleProtocolNotification(bytes, from: u)
 
             default:
                 break
@@ -659,6 +740,8 @@ extension Whoop5BLEClient: CBPeripheralDelegate {
     /// Populates realistic live strap telemetry when launched with `-PREVIEW_MOCK` via `./scripts/preview-sim.sh`.
     func applyPreviewMock(bpm: Int) {
         state = .connected
+        detectedFamily = .whoop5
+        hasConfirmedFamily = true
         strapName = "WHOOP 5.0"
         firmwareVersion = "50.35.4.0"
         serialNumber = "W5-PREVIEW-01"

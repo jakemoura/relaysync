@@ -36,7 +36,13 @@ final class BevelHealthKitWriter: ObservableObject {
     @Published private(set) var lastError: String?
 
     private let healthStore = HKHealthStore()
-    private let deviceId: String
+    private(set) var deviceId: String
+
+    /// Updates the active HealthKit cursor namespace when switching between WHOOP 4.0 and 5.0 / MG.
+    func setActiveDeviceId(_ newDeviceId: String) {
+        guard deviceId != newDeviceId else { return }
+        deviceId = newDeviceId
+    }
 
     // Cursor keys in UserDefaults so live writes stay fast & idempotent.
     private var hrCursorKey: String { "wbs.hrCursor.v1.\(deviceId)" }

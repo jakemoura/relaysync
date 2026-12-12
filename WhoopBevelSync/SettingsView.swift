@@ -86,6 +86,7 @@ struct SettingsView: View {
                 .foregroundStyle(DesignTokens.inkPrimary)
 
             infoRow("Device", coordinator.ble.strapName ?? "Not paired")
+            infoRow("Model", coordinator.ble.hasConfirmedFamily ? StrapProtocolAdapter.displayName(for: coordinator.ble.detectedFamily) : "Auto (4.0 / 5.0)", mono: true)
             infoRow("State", coordinator.ble.state.label)
             infoRow("Firmware", coordinator.ble.firmwareVersion ?? "—", mono: true)
             infoRow("Serial", coordinator.ble.serialNumber ?? "—", mono: true)

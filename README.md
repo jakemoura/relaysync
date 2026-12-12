@@ -1,6 +1,6 @@
 # RelaySync
 
-**Live WHOOP 5.0 / MG → Apple Health bridge for Bevel** — a lightweight, dark-mode iOS 17+ companion app with on-wrist smart haptic alarms, deep-sleep-calibrated HRV, local SQLite backup, and zero cloud dependency.
+**Live WHOOP 4.0 & 5.0 / MG → Apple Health bridge for Bevel** — a lightweight, dark-mode iOS 17+ companion app with auto-detected 4.0/5.0 support, guided onboarding, on-wrist smart haptic alarms, WHOOP-matched RMSSD HRV, local SQLite backup, and zero cloud dependency.
 
 > **Attribution & License:** RelaySync is built directly on the open-source Swift packages from **[`ryanbr/noop`](https://github.com/ryanbr/noop)** (`Copyright 2026 NoopApp`) and is released under the **[PolyForm Noncommercial License 1.0.0](LICENSE)** (personal / noncommercial use only). See [`ATTRIBUTION.md`](ATTRIBUTION.md) for complete provenance.
 
@@ -97,7 +97,7 @@ Launch RelaySync directly in the macOS iOS Simulator with realistic live 1 Hz te
 ```
 
 ### Automated Unit Tests & Release Pipeline
-Every release is gated by `RelaySyncTests` (`HRVExportPlannerTests` + `SmartAlarmPlannerTests` — 15 deterministic unit tests covering Malik ectopic filtering, consecutive 500ms rest-fill burst rejection, 60s-median SDNN, full-interior Deep sleep containment, sparse Deep-sleep calm-20% fallback, scale-invariant arousal-spike trimming, one-time alarm precedence, and auto-disarm rules):
+Every release is gated by `RelaySyncTests` (`StrapDetectionAndOnboardingTests` + `HRVExportPlannerTests` + `SmartAlarmPlannerTests` — 29 deterministic unit tests covering WHOOP 4.0 vs. 5.0/MG auto-detection, BLE 1/1024s vs raw-ms R-R decoding, CRC8 & CRC16-Modbus framing/ACKs/haptics, onboarding state transitions, Malik ectopic filtering, consecutive 500ms rest-fill burst rejection, 60s-median SDNN, full-interior Deep sleep containment, scale-invariant arousal-spike trimming, one-time alarm precedence, and auto-disarm rules):
 ```bash
 ./scripts/qa-and-release.sh            # Run all unit tests + build unsigned IPA
 ./scripts/qa-and-release.sh --publish  # Run tests + build + publish GitHub Release

@@ -51,13 +51,15 @@ final class SyncCoordinator: ObservableObject {
         }
     }
 
-    static let deviceId = "whoop-5"
-    static let computedDeviceId = "whoop-5-noop"
+    var activeFamily: DeviceFamily { ble.detectedFamily }
+    var activeDeviceId: String { StrapProtocolAdapter.storeDeviceId(for: activeFamily) }
+    var activeComputedDeviceId: String { StrapProtocolAdapter.computedDeviceId(for: activeFamily) }
+
     static let liveSyncTaskId = (Bundle.main.bundleIdentifier ?? "com.relaysync.app") + ".livesync"
     static let rescoreTaskId = (Bundle.main.bundleIdentifier ?? "com.relaysync.app") + ".rescore"
 
     let ble = Whoop5BLEClient()
-    let health = BevelHealthKitWriter(deviceId: SyncCoordinator.deviceId)
+    let health = BevelHealthKitWriter(deviceId: StrapProtocolAdapter.storeDeviceId(for: .whoop5))
     let alarm: SmartAlarmController
     let monitor = StrapMonitor()
 
@@ -243,9 +245,14 @@ final class SyncCoordinator: ObservableObject {
             let dbURL = docs.appendingPathComponent("whoop_bevel_sync.sqlite")
             self.dbURL = dbURL
             let s = try await WhoopStore(path: dbURL.path)
-            try await s.upsertDevice(id: Self.deviceId, mac: nil, name: "WHOOP 5.0")
+            health.setActiveDeviceId(activeDeviceId)
+            try await s.upsertDevice(
+                id: activeDeviceId,
+                mac: nil,
+                name: StrapProtocolAdapter.shortModelLabel(for: activeFamily)
+            )
             self.store = s
-            appendLog("Opened local SQLite store at \(dbURL.lastPathComponent).")
+            appendLog("Opened local SQLite store at \(dbURL.lastPathComponent) (\(StrapProtocolAdapter.displayName(for: activeFamily))).")
             await loadLatestDaily()
             restartLiveFlushTimer()
             ble.startConnecting()
@@ -263,6 +270,22 @@ final class SyncCoordinator: ObservableObject {
             self?.alarm.syncAlarmToStrap()
         }
 
+        ble.onFamilyDetected = { [weak self] family in
+            guard let self else { return }
+            let devId = StrapProtocolAdapter.storeDeviceId(for: family)
+            self.health.setActiveDeviceId(devId)
+            Task { @MainActor in
+                if let store = self.store {
+                    try? await store.upsertDevice(
+                        id: devId,
+                        mac: nil,
+                        name: StrapProtocolAdapter.shortModelLabel(for: family)
+                    )
+                    await self.loadLatestDaily()
+                }
+            }
+        }
+
         ble.onStandardHR = { [weak self] ts, bpm, rrMs, contact in
             guard let self else { return }
             self.monitor.recordFreshSync()
@@ -274,8 +297,9 @@ final class SyncCoordinator: ObservableObject {
                 }
                 self.alarm.ingestLiveTelemetry(now: Date(timeIntervalSince1970: TimeInterval(ts)), bpm: bpm, rmssdMs: self.rollingRmssdMs)
             }
+            let rrChannel = StrapProtocolAdapter.standardHRSourceChannel(for: self.activeFamily)
             for ms in rrMs {
-                self.liveRRBuffer.append(RRInterval(ts: ts, rrMs: ms, srcChannel: .whoop5Standard))
+                self.liveRRBuffer.append(RRInterval(ts: ts, rrMs: ms, srcChannel: rrChannel))
                 self.rollingRRWindow.append(Double(ms))
             }
             if self.rollingRRWindow.count > 120 {
@@ -388,21 +412,22 @@ final class SyncCoordinator: ObservableObject {
             let nightStart = dayStart - 18 * 3600
             let nightEnd = dayStart + 12 * 3600
 
-            let hr = (try? await store.hrSamples(deviceId: Self.deviceId, from: nightStart, to: nightEnd, limit: 200_000)) ?? []
-            let dayHr = (try? await store.hrSamples(deviceId: Self.deviceId, from: dayStart, to: dayEnd, limit: 200_000)) ?? []
+            let devId = activeDeviceId
+            let hr = (try? await store.hrSamples(deviceId: devId, from: nightStart, to: nightEnd, limit: 200_000)) ?? []
+            let dayHr = (try? await store.hrSamples(deviceId: devId, from: dayStart, to: dayEnd, limit: 200_000)) ?? []
             guard !hr.isEmpty || !dayHr.isEmpty else { continue }
 
-            let rr = (try? await store.rrIntervals(deviceId: Self.deviceId, from: nightStart, to: nightEnd, limit: 300_000)) ?? []
-            let resp = (try? await store.respSamples(deviceId: Self.deviceId, from: nightStart, to: nightEnd, limit: 100_000)) ?? []
-            let gravity = (try? await store.gravitySamples(deviceId: Self.deviceId, from: nightStart, to: nightEnd, limit: 200_000)) ?? []
-            let dayGravity = (try? await store.gravitySamples(deviceId: Self.deviceId, from: dayStart, to: dayEnd, limit: 200_000)) ?? []
-            let nightSteps = (try? await store.stepSamples(deviceId: Self.deviceId, from: nightStart, to: nightEnd, limit: 150_000)) ?? []
-            let steps = (try? await store.stepSamples(deviceId: Self.deviceId, from: dayStart, to: dayEnd, limit: 100_000)) ?? []
-            let skinTemp = (try? await store.skinTempSamples(deviceId: Self.deviceId, from: nightStart, to: nightEnd, limit: 100_000)) ?? []
-            let spo2 = (try? await store.spo2Samples(deviceId: Self.deviceId, from: nightStart, to: nightEnd, limit: 100_000)) ?? []
-            let events = (try? await store.events(deviceId: Self.deviceId, from: nightStart, to: nightEnd, limit: 10_000)) ?? []
+            let rr = (try? await store.rrIntervals(deviceId: devId, from: nightStart, to: nightEnd, limit: 300_000)) ?? []
+            let resp = (try? await store.respSamples(deviceId: devId, from: nightStart, to: nightEnd, limit: 100_000)) ?? []
+            let gravity = (try? await store.gravitySamples(deviceId: devId, from: nightStart, to: nightEnd, limit: 200_000)) ?? []
+            let dayGravity = (try? await store.gravitySamples(deviceId: devId, from: dayStart, to: dayEnd, limit: 200_000)) ?? []
+            let nightSteps = (try? await store.stepSamples(deviceId: devId, from: nightStart, to: nightEnd, limit: 150_000)) ?? []
+            let steps = (try? await store.stepSamples(deviceId: devId, from: dayStart, to: dayEnd, limit: 100_000)) ?? []
+            let skinTemp = (try? await store.skinTempSamples(deviceId: devId, from: nightStart, to: nightEnd, limit: 100_000)) ?? []
+            let spo2 = (try? await store.spo2Samples(deviceId: devId, from: nightStart, to: nightEnd, limit: 100_000)) ?? []
+            let events = (try? await store.events(deviceId: devId, from: nightStart, to: nightEnd, limit: 10_000)) ?? []
             let offWrist = AnalyticsEngine.offWristIntervals(events: events, windowEnd: nightEnd)
-            let bandSleep = (try? await store.sleepStateSamples(deviceId: Self.deviceId, from: nightStart, to: nightEnd, limit: 100_000)) ?? []
+            let bandSleep = (try? await store.sleepStateSamples(deviceId: devId, from: nightStart, to: nightEnd, limit: 100_000)) ?? []
             let bandSleepTuples = bandSleep.map { (ts: $0.ts, state: $0.state) }
 
             let result = AnalyticsEngine.analyzeDay(
@@ -416,7 +441,7 @@ final class SyncCoordinator: ObservableObject {
                 daySteps: steps,
                 dayGravity: dayGravity,
                 skinTemp: skinTemp,
-                skinTempFamily: .whoop5,
+                skinTempFamily: activeFamily,
                 spo2: spo2,
                 profile: profile,
                 tzOffsetSeconds: tzOffset,
@@ -434,7 +459,7 @@ final class SyncCoordinator: ObservableObject {
                     startTs: w.start,
                     endTs: w.end,
                     sport: "Workout",
-                    source: "whoop-5",
+                    source: devId,
                     durationS: w.durationS,
                     energyKcal: w.caloriesKcal,
                     avgHr: Int(w.avgHR.rounded()),
@@ -448,8 +473,9 @@ final class SyncCoordinator: ObservableObject {
             }
         }
 
+        let compId = activeComputedDeviceId
         if !dailies.isEmpty {
-            _ = try? await store.upsertDailyMetrics(dailies, deviceId: Self.computedDeviceId)
+            _ = try? await store.upsertDailyMetrics(dailies, deviceId: compId)
             latestDaily = dailies.last
             if rollingRmssdMs == nil, let r = dailies.last?.avgHrv {
                 rollingRmssdMs = r
@@ -459,15 +485,15 @@ final class SyncCoordinator: ObservableObject {
             }
         }
         if !allSleeps.isEmpty {
-            _ = try? await store.upsertSleepSessions(allSleeps, deviceId: Self.computedDeviceId)
+            _ = try? await store.upsertSleepSessions(allSleeps, deviceId: compId)
         }
         if !allWorkouts.isEmpty {
-            _ = try? await store.upsertWorkouts(allWorkouts, deviceId: Self.computedDeviceId)
+            _ = try? await store.upsertWorkouts(allWorkouts, deviceId: compId)
         }
 
         await health.writeFullBackfill(
             store: store,
-            computedDeviceId: Self.computedDeviceId,
+            computedDeviceId: compId,
             days: max(days, 7),
             includeBodyTemp: includeBodyTemp,
             includeWorkouts: includeWorkouts,
@@ -484,9 +510,9 @@ final class SyncCoordinator: ObservableObject {
     func refreshPipelineDiagnostics() async {
         guard let store else { return }
         let nowTs = Int(Date().timeIntervalSince1970)
-        diagHR24h = (try? await store.hrSamples(deviceId: Self.deviceId, from: nowTs - 86_400, to: nowTs, limit: 200_000).count) ?? 0
-        diagRR24h = (try? await store.rrIntervals(deviceId: Self.deviceId, from: nowTs - 86_400, to: nowTs, limit: 300_000).count) ?? 0
-        diagSleeps48h = (try? await store.sleepSessions(deviceId: Self.computedDeviceId, from: nowTs - 48 * 3600, to: nowTs, limit: 50).count) ?? 0
+        diagHR24h = (try? await store.hrSamples(deviceId: activeDeviceId, from: nowTs - 86_400, to: nowTs, limit: 200_000).count) ?? 0
+        diagRR24h = (try? await store.rrIntervals(deviceId: activeDeviceId, from: nowTs - 86_400, to: nowTs, limit: 300_000).count) ?? 0
+        diagSleeps48h = (try? await store.sleepSessions(deviceId: activeComputedDeviceId, from: nowTs - 48 * 3600, to: nowTs, limit: 50).count) ?? 0
     }
 
     /// Exports the full local SQLite store (raw HR, R-R, sleep stages, gravity, steps, SpO₂,
@@ -514,6 +540,7 @@ final class SyncCoordinator: ObservableObject {
 
         let strap = DiagnosticExporter.StrapSnapshot(
             name: ble.strapName,
+            family: StrapProtocolAdapter.displayName(for: activeFamily),
             state: ble.state.label,
             firmware: ble.firmwareVersion,
             serial: ble.serialNumber,
@@ -542,8 +569,8 @@ final class SyncCoordinator: ObservableObject {
         let zipURL = try await DiagnosticExporter.exportBundle(
             store: store,
             dbURL: dbURL,
-            deviceId: Self.deviceId,
-            computedDeviceId: Self.computedDeviceId,
+            deviceId: activeDeviceId,
+            computedDeviceId: activeComputedDeviceId,
             strap: strap,
             settings: settings,
             healthSync: healthSync,
@@ -609,7 +636,7 @@ final class SyncCoordinator: ObservableObject {
     private func persistStreams(_ streams: Streams) async -> Bool {
         guard let store else { return false }
         do {
-            _ = try await store.insert(streams, deviceId: Self.deviceId)
+            _ = try await store.insert(streams, deviceId: activeDeviceId)
             return true
         } catch {
             appendLog("SQLite insert error: \(error.localizedDescription)")
@@ -622,12 +649,12 @@ final class SyncCoordinator: ObservableObject {
         let to = BevelHealthKitWriter.dayString(Date())
         let fromDate = Calendar.current.date(byAdding: .day, value: -7, to: Date()) ?? Date()
         let from = BevelHealthKitWriter.dayString(fromDate)
-        let rows = (try? await store.dailyMetrics(deviceId: Self.computedDeviceId, from: from, to: to)) ?? []
+        let rows = (try? await store.dailyMetrics(deviceId: activeComputedDeviceId, from: from, to: to)) ?? []
         latestDaily = rows.last
         // Seed the live rhythm ribbon with recent 1-minute HR buckets so the chart isn't empty on launch
         let nowTs = Int(Date().timeIntervalSince1970)
         if liveHRHistory.isEmpty,
-           let recentBuckets = try? await store.hrBuckets(deviceId: Self.deviceId, from: nowTs - 3600, to: nowTs, bucketSeconds: 60),
+           let recentBuckets = try? await store.hrBuckets(deviceId: activeDeviceId, from: nowTs - 3600, to: nowTs, bucketSeconds: 60),
            !recentBuckets.isEmpty {
             liveHRHistory = recentBuckets.suffix(48).map { Int($0.bpm.rounded()) }
         }
