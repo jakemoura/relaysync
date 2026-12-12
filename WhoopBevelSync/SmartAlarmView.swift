@@ -19,12 +19,18 @@ struct SmartAlarmView: View {
                 scheduleCard(
                     title: "Weekday alarm",
                     subtitle: "Monday – Friday",
-                    schedule: $coordinator.alarm.weekdayAlarm
+                    schedule: Binding(
+                        get: { coordinator.alarm.weekdayAlarm },
+                        set: { coordinator.alarm.weekdayAlarm = $0 }
+                    )
                 )
                 scheduleCard(
                     title: "Weekend alarm",
                     subtitle: "Saturday – Sunday",
-                    schedule: $coordinator.alarm.weekendAlarm
+                    schedule: Binding(
+                        get: { coordinator.alarm.weekendAlarm },
+                        set: { coordinator.alarm.weekendAlarm = $0 }
+                    )
                 )
                 intensityCard
                 hapticClockCard
@@ -465,7 +471,13 @@ struct SmartAlarmView: View {
                 .font(DesignTokens.sectionTitle)
                 .foregroundStyle(DesignTokens.inkPrimary)
 
-            Picker("Vibration strength", selection: $coordinator.alarm.intensity) {
+            Picker(
+                "Vibration strength",
+                selection: Binding(
+                    get: { coordinator.alarm.intensity },
+                    set: { coordinator.alarm.intensity = $0 }
+                )
+            ) {
                 ForEach(SmartAlarmController.BuzzIntensity.allCases) { level in
                     Text(level.label).tag(level)
                 }

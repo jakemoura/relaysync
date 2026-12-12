@@ -10,7 +10,7 @@ struct ContentView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: DesignTokens.sectionGap) {
-                    if !coordinator.health.isAuthorized {
+                    if coordinator.health.authState != .authorized {
                         healthAuthorizationBanner
                     }
                     if coordinator.ble.state == .scanning || coordinator.ble.state == .disconnected {
@@ -21,8 +21,10 @@ struct ContentView: View {
                     bevelOvernightPanel
                     smartAlarmCard
 
-                    if let err = coordinator.health.lastError ?? coordinator.ble.lastError {
+                    if let err = coordinator.health.lastError {
                         errorBanner(err)
+                    } else if let hint = coordinator.ble.bondingHint {
+                        errorBanner(hint)
                     }
                 }
                 .padding(.horizontal, DesignTokens.pagePadding)
@@ -139,16 +141,16 @@ struct ContentView: View {
                     Text(lastSyncHeadline)
                         .font(DesignTokens.captionFont.monospacedDigit())
                         .foregroundStyle(DesignTokens.inkPrimary)
-                    Text("\(coordinator.liveCadenceLabel) live · \(coordinator.health.totalSamplesWritten.formatted()) synced")
+                    Text("\(coordinator.liveCadence.label) live · \(coordinator.health.liveSamplesWrittenToday.formatted()) synced")
                         .font(DesignTokens.microFont.monospacedDigit())
                         .foregroundStyle(DesignTokens.inkTertiary)
                 }
                 Spacer(minLength: 8)
                 Button {
                     if coordinator.ble.state.isActive {
-                        coordinator.syncNow()
+                        Task { await coordinator.syncNow() }
                     } else {
-                        coordinator.ble.start()
+                        coordinator.ble.startConnecting()
                     }
                 } label: {
                     HStack(spacing: 6) {
@@ -492,7 +494,7 @@ struct ContentView: View {
             }
             Spacer()
             Button("Allow") {
-                Task { await coordinator.requestHealthAccess() }
+                Task { await coordinator.health.requestAuthorization() }
             }
             .buttonStyle(IvoryActionButtonStyle())
         }

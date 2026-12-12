@@ -33,33 +33,35 @@ struct SettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.automatic, for: .navigationBar)
         .confirmationDialog(
-            "Forget and disconnect this strap?",
+            "Disconnect this strap?",
             isPresented: $showDisconnectConfirm,
             titleVisibility: .visible
         ) {
-            Button("Forget Strap", role: .destructive) {
-                coordinator.ble.forgetStrap()
+            Button("Disconnect Strap", role: .destructive) {
+                coordinator.ble.disconnect(userInitiated: true)
+            }
+            Button("Scan for Different Strap") {
+                coordinator.ble.scanForNewStrap()
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Local Apple Health data already written will stay intact.")
+            Text("Apple Health data already written will stay intact.")
         }
     }
 
     // MARK: - Strap & BLE
 
     private var strapSection: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
             Text("Strap")
                 .font(DesignTokens.sectionTitle)
                 .foregroundStyle(DesignTokens.inkPrimary)
 
-            infoRow("Device", coordinator.ble.connectedDeviceName ?? "Not paired")
+            infoRow("Device", coordinator.ble.strapName ?? "Not paired")
             infoRow("State", coordinator.ble.state.label)
             infoRow("Firmware", coordinator.ble.firmwareVersion ?? "—", mono: true)
-            infoRow("Hardware", coordinator.ble.hardwareVersion ?? "—", mono: true)
-            infoRow("Strap clock", coordinator.ble.strapClockOffsetSec.map { "\($0)s offset" } ?? "—", mono: true)
-            infoRow("History pull", "\(coordinator.ble.historyRecordsPulled.formatted()) records", mono: true)
+            infoRow("Serial", coordinator.ble.serialNumber ?? "—", mono: true)
+            infoRow("Last offload", coordinator.ble.lastOffloadAt.map { $0.formatted(date: .omitted, time: .shortened) } ?? "—", mono: true)
             infoRow("Stored (24h)", "\(coordinator.diagHR24h.formatted()) HR · \(coordinator.diagRR24h.formatted()) RR", mono: true)
             infoRow("Battery", coordinator.ble.batteryPct.map { "\($0)%" } ?? "—", mono: true)
 
@@ -67,7 +69,7 @@ struct SettingsView: View {
 
             HStack(spacing: 10) {
                 Button {
-                    coordinator.ble.start()
+                    coordinator.ble.startConnecting()
                 } label: {
                     Text(coordinator.ble.state.isActive ? "Reconnect" : "Scan & Connect")
                         .font(DesignTokens.captionFont.weight(.medium))
@@ -79,8 +81,8 @@ struct SettingsView: View {
 
                 Spacer()
 
-                if coordinator.ble.connectedDeviceName != nil {
-                    Button("Forget Strap", role: .destructive) {
+                if coordinator.ble.strapName != nil || coordinator.ble.state.isActive {
+                    Button("Disconnect", role: .destructive) {
                         showDisconnectConfirm = true
                     }
                     .font(DesignTokens.captionFont.weight(.medium))
@@ -112,14 +114,14 @@ struct SettingsView: View {
                         .font(DesignTokens.bodyFont)
                         .foregroundStyle(DesignTokens.inkPrimary)
                     Spacer()
-                    Text(coordinator.liveCadenceLabel)
+                    Text(coordinator.liveCadence.label)
                         .font(DesignTokens.microFont.monospacedDigit())
                         .foregroundStyle(DesignTokens.signalTeal)
                 }
-                Picker("Live sync cadence", selection: $coordinator.liveSyncIntervalSec) {
-                    Text("1 min").tag(60)
-                    Text("5 min").tag(300)
-                    Text("15 min").tag(900)
+                Picker("Live sync cadence", selection: $coordinator.liveCadence) {
+                    ForEach(SyncCoordinator.LiveCadence.allCases) { option in
+                        Text(option.label).tag(option)
+                    }
                 }
                 .pickerStyle(.segmented)
                 Text("Controls how often live heart rate and R-R heartbeat series flush to Apple Health while connected.")
@@ -130,7 +132,7 @@ struct SettingsView: View {
             Rectangle().fill(DesignTokens.hairline).frame(height: 1)
 
             VStack(alignment: .leading, spacing: 6) {
-                Toggle(isOn: $coordinator.coexistWithOfficialWhoopApp) {
+                Toggle(isOn: $coordinator.coexistWithWhoopApp) {
                     Text("Coexist with official WHOOP app")
                         .font(DesignTokens.bodyFont)
                         .foregroundStyle(DesignTokens.inkPrimary)
@@ -144,7 +146,7 @@ struct SettingsView: View {
             Rectangle().fill(DesignTokens.hairline).frame(height: 1)
 
             VStack(alignment: .leading, spacing: 6) {
-                Toggle(isOn: $coordinator.exportSleepToHealth) {
+                Toggle(isOn: $coordinator.includeSleep) {
                     Text("Export sleep stages to Apple Health")
                         .font(DesignTokens.bodyFont)
                         .foregroundStyle(DesignTokens.inkPrimary)
@@ -172,7 +174,21 @@ struct SettingsView: View {
             Rectangle().fill(DesignTokens.hairline).frame(height: 1)
 
             VStack(alignment: .leading, spacing: 6) {
-                Toggle(isOn: $coordinator.exportWorkoutsToHealth) {
+                Toggle(isOn: $coordinator.includeBodyTemp) {
+                    Text("Export overnight skin temperature")
+                        .font(DesignTokens.bodyFont)
+                        .foregroundStyle(DesignTokens.inkPrimary)
+                }
+                .tint(DesignTokens.signalLive)
+                Text("Writes overnight skin temperature as Apple Health Body Temperature so Bevel displays it when Temperature Method is set to Body.")
+                    .font(DesignTokens.microFont)
+                    .foregroundStyle(DesignTokens.inkTertiary)
+            }
+
+            Rectangle().fill(DesignTokens.hairline).frame(height: 1)
+
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle(isOn: $coordinator.includeWorkouts) {
                     Text("Export auto-detected workouts")
                         .font(DesignTokens.bodyFont)
                         .foregroundStyle(DesignTokens.inkPrimary)
@@ -187,7 +203,7 @@ struct SettingsView: View {
 
             HStack(spacing: 10) {
                 Button {
-                    coordinator.resyncLast14Days()
+                    Task { await coordinator.rescoreAndSyncFull(days: 14) }
                 } label: {
                     Text("Rescore & Backfill 14 Days")
                         .font(DesignTokens.captionFont.weight(.medium))
@@ -213,7 +229,10 @@ struct SettingsView: View {
                 .font(DesignTokens.sectionTitle)
                 .foregroundStyle(DesignTokens.inkPrimary)
 
-            Toggle(isOn: $coordinator.monitor.lowBatteryAlertsEnabled) {
+            Toggle(isOn: Binding(
+                get: { coordinator.monitor.lowBatteryAlertsEnabled },
+                set: { coordinator.monitor.lowBatteryAlertsEnabled = $0 }
+            )) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Low battery alert (≤20%)")
                         .font(DesignTokens.bodyFont)
@@ -227,12 +246,15 @@ struct SettingsView: View {
 
             Rectangle().fill(DesignTokens.hairline).frame(height: 1)
 
-            Toggle(isOn: $coordinator.monitor.staleSyncAlertsEnabled) {
+            Toggle(isOn: Binding(
+                get: { coordinator.monitor.staleSyncAlertEnabled },
+                set: { coordinator.monitor.staleSyncAlertEnabled = $0 }
+            )) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Stale sync warning (4h+)")
+                    Text("Stale sync warning (8h+)")
                         .font(DesignTokens.bodyFont)
                         .foregroundStyle(DesignTokens.inkPrimary)
-                    Text("Alerts you if no data has synced from your strap for over 4 hours.")
+                    Text("Alerts you if no data has synced from your strap for over 8 hours.")
                         .font(DesignTokens.microFont)
                         .foregroundStyle(DesignTokens.inkTertiary)
                 }
@@ -283,18 +305,18 @@ struct SettingsView: View {
                     .font(DesignTokens.sectionTitle)
                     .foregroundStyle(DesignTokens.inkPrimary)
                 Spacer()
-                Text("\(coordinator.syncLog.count) entries")
+                Text("\(coordinator.logs.count) entries")
                     .font(DesignTokens.microFont.monospacedDigit())
                     .foregroundStyle(DesignTokens.inkTertiary)
             }
 
-            if coordinator.syncLog.isEmpty {
+            if coordinator.logs.isEmpty {
                 Text("No events yet.")
                     .font(DesignTokens.monoLogFont)
                     .foregroundStyle(DesignTokens.inkTertiary)
             } else {
                 VStack(alignment: .leading, spacing: 4) {
-                    ForEach(Array(coordinator.syncLog.prefix(25).enumerated()), id: \.offset) { _, line in
+                    ForEach(Array(coordinator.logs.prefix(25).enumerated()), id: \.offset) { _, line in
                         Text(line)
                             .font(DesignTokens.monoLogFont)
                             .foregroundStyle(DesignTokens.inkSecondary)
