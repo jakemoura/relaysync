@@ -235,7 +235,7 @@ enum ShortcutHealthExporter {
     @discardableResult
     static func seedInitialFileIfNeeded(
         directory: URL,
-        family: StrapFamily = .whoop4,
+        family: DeviceFamily = .whoop4,
         exportHrvAsRmssd: Bool = true,
         now: Date = Date()
     ) throws -> URL {
@@ -255,7 +255,7 @@ enum ShortcutHealthExporter {
     @discardableResult
     static func clearPendingFile(
         directory: URL,
-        family: StrapFamily = .whoop4,
+        family: DeviceFamily = .whoop4,
         exportHrvAsRmssd: Bool = true,
         now: Date = Date()
     ) throws -> URL {
