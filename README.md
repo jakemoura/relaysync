@@ -2,6 +2,8 @@
 
 **Live WHOOP 4.0 & 5.0 / MG → Apple Health bridge for Bevel** — a lightweight, dark-mode iOS 17+ companion app with auto-detected 4.0/5.0 support, guided onboarding, on-wrist smart haptic alarms, WHOOP-matched RMSSD HRV, local SQLite backup, and zero cloud dependency.
 
+**[Latest release and download](https://github.com/jakemoura/relaysync/releases/latest)** · **[Installation options](#installation)**
+
 > **Attribution & License:** RelaySync is built directly on the open-source Swift packages from **[`ryanbr/noop`](https://github.com/ryanbr/noop)** (`Copyright 2026 NoopApp`) and is released under the **[PolyForm Noncommercial License 1.0.0](LICENSE)** (personal / noncommercial use only). See [`ATTRIBUTION.md`](ATTRIBUTION.md) for complete provenance.
 
 ---
@@ -10,7 +12,7 @@
 
 WHOOP straps record continuous 1 Hz heart rate, beat-to-beat R-R intervals, sleep, steps, and overnight vitals — but official Apple Health sync only updates after sleep and omits beat-to-beat `HKHeartbeatSeriesSample` data.
 
-**RelaySync** connects directly to your WHOOP 5.0 / MG over Bluetooth and pushes clean, Apple-Watch-grade data into Apple Health continuously throughout the day so **Bevel** (and Apple Health) stay live, accurate, and aligned with WHOOP's baseline — even while coexisting with the official WHOOP app and an Apple Watch.
+**RelaySync** connects directly to your WHOOP 4.0 or 5.0 / MG over Bluetooth. It records data on your iPhone throughout the day and sends it to Apple Health for **Bevel**, either directly or through Apple Shortcuts, while coexisting with the official WHOOP app and an Apple Watch.
 
 ---
 
@@ -39,6 +41,8 @@ WHOOP straps record continuous 1 Hz heart rate, beat-to-beat R-R intervals, slee
 
 ## What Syncs to Apple Health
 
+The table describes **direct Apple Health sync**. With Apple Shortcuts, supported metrics are written when the shortcut runs, for example when you open Bevel. Shortcuts does not export raw beat-to-beat samples. See the [Apple Shortcuts setup guide](SHORTCUTS_GUIDE.md) for supported metrics.
+
 | Metric | Apple Health Type | Sync Cadence | Bevel Usage |
 |---|---|---|---|
 | **Heart Rate** | `.heartRate` (1-min mean) | Live (`1m` / `5m` / `15m`) | Strain, Stress, Sleep HR |
@@ -60,16 +64,18 @@ WHOOP straps record continuous 1 Hz heart rate, beat-to-beat R-R intervals, slee
 
 1. **Bevel → Data Sources → Heart Rate Variability → Apple Health**
    - **HRV Method:** `RMSSD`
-   - Make sure **RelaySync** is visible *(eye icon ON)*
+   - Make sure **RelaySync** (direct sync) or **Shortcuts** (Shortcut sync) is visible *(eye icon ON)*
 2. **Bevel → Settings → Customization → Calculation**
    - **Temperature Method:** `Body` *(reads RelaySync's overnight skin temperature)*
 3. **Bevel → Data Sources → Sleep**
-   - Drag **RelaySync** to `#1` *(keep official **WHOOP** below as backup if using Coexist Mode)*
+   - Drag **RelaySync** or **Shortcuts**, whichever writes your data, to `#1` *(keep official **WHOOP** below as backup if using Coexist Mode)*
 4. **Workouts & Active Energy:** Keep **Apple Watch** at `#1` *(and leave RelaySync's **Export auto-detected workouts** OFF)*
 
 ---
 
 ## Installation
+
+Starting with [v1.4.1](https://github.com/jakemoura/relaysync/releases/tag/v1.4.1), there is one RelaySync app, not separate Free and Full builds. It uses direct Apple Health sync when the installed app is signed with HealthKit access. If that signing permission is missing, it guides you through Apple Shortcuts instead. Denying Apple Health access in iOS does not switch the app to Shortcuts.
 
 ### Recommended — TestFlight
 
@@ -77,9 +83,9 @@ Install RelaySync from a TestFlight invitation. No sideloading or developer acco
 
 ### Optional — Sideload the Unsigned `.ipa`
 
-1. Download the latest `RelaySync-v*-unsigned.ipa` from [**GitHub Releases**](../../releases).
-2. With a free Apple ID, use a sideloader that removes unsupported signing permissions. If it asks and cannot provision the widget, remove the widget extension. RelaySync will guide you to [Apple Shortcuts sync](SHORTCUTS_GUIDE.md) instead of asking for direct Apple Health access.
-3. If you have a paid Apple Developer account, a compatible signer can preserve direct HealthKit sync and the widget when the matching signing profiles grant those capabilities.
+1. Download `RelaySync-v*-unsigned.ipa` from the [latest GitHub release](https://github.com/jakemoura/relaysync/releases/latest). The file must be signed before it can be installed; it is not a TestFlight upload.
+2. With a free Apple ID, use a sideloader that removes unsupported signing permissions. If your signer cannot sign the included widget, remove the widget extension if your signer offers that option.
+3. Follow RelaySync's setup prompts. For a free-ID install without HealthKit, use the [Apple Shortcuts setup guide](SHORTCUTS_GUIDE.md), including how to sync automatically when Bevel opens. A paid Apple Developer account can use direct sync and the widget if the signing profiles include HealthKit and App Groups, respectively.
 
 ### Build from Source (Xcode + XcodeGen)
 ```bash
