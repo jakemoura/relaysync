@@ -2,6 +2,7 @@ name: Build Unsigned Sideload IPA
 
 on:
   push:
+    branches: ["release/**"]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
@@ -27,6 +28,11 @@ jobs:
           echo "version=${VER:-1.0.0}" >> "$GITHUB_OUTPUT"
           echo "build=${BUILD:-1}" >> "$GITHUB_OUTPUT"
 
+      - name: Run Shortcut template & production-config checks
+        run: |
+          python3 scripts/test_generate_shortcut.py -v
+          python3 scripts/test_build_config.py -v
+
       - name: Install XcodeGen
         run: brew install xcodegen
 
@@ -34,9 +40,13 @@ jobs:
         run: |
           xcodegen generate
           SIM_ID=$(xcodebuild -showdestinations -project RelaySync.xcodeproj -scheme RelaySync 2>/dev/null \
-            | grep 'platform:iOS Simulator' | grep 'iPhone' | head -1 | sed -E 's/.*id:([^,}]+).*/\1/')
-          test -n "$SIM_ID" || { echo "No iPhone Simulator destination found"; xcodebuild -showdestinations -project RelaySync.xcodeproj -scheme RelaySync; exit 1; }
+            | grep 'platform:iOS Simulator' | grep 'iPhone' | grep -v 'Duo' | head -1 | sed -E 's/.*id:([^,}]+).*/\1/' || true)
+          if [[ -z "$SIM_ID" ]]; then
+            SIM_ID=$(xcrun simctl list devices available | grep -E 'iPhone' | grep -v 'Duo' | head -1 | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/' || true)
+          fi
+          test -n "$SIM_ID" || { echo "No iPhone Simulator destination found"; xcodebuild -showdestinations -project RelaySync.xcodeproj -scheme RelaySync; xcrun simctl list devices available; exit 1; }
           echo "Running RelaySyncTests on simulator $SIM_ID"
+          xcrun simctl boot "$SIM_ID" 2>/dev/null || true
           xcodebuild test \
             -project RelaySync.xcodeproj \
             -scheme RelaySync \
@@ -65,5 +75,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: build/RelaySync-v${{ steps.ver.outputs.version }}-unsigned.ipa
+          files: |
+            build/RelaySync-v${{ steps.ver.outputs.version }}-unsigned.ipa
+            Shortcuts/RelaySyncImport.unsigned.shortcut
           generate_release_notes: true

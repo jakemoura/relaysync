@@ -16,6 +16,9 @@ struct WhoopBevelSyncApp: App {
             ContentView()
                 .environmentObject(coordinator)
                 .preferredColorScheme(.dark)
+                .onOpenURL { url in
+                    coordinator.handleIncomingURL(url)
+                }
                 .onChange(of: scenePhase) { _, newPhase in
                     switch newPhase {
                     case .active:

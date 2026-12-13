@@ -21,6 +21,7 @@ enum DiagnosticExporter {
         let deepSleepHrvOnly: Bool
         let exportHrvAsRmssd: Bool
         let includeSleep: Bool
+        let includeSpo2: Bool
         let includeBodyTemp: Bool
         let includeWorkouts: Bool
         let liveCadenceSeconds: Int
@@ -124,7 +125,14 @@ enum DiagnosticExporter {
         let rr14dCount = (try? await store.rrIntervals(deviceId: deviceId, from: from14dTs, to: nowTs, limit: 2_000_000).count) ?? rr7d.count
         let gravCount = (try? await store.gravitySamples(deviceId: deviceId, from: from14dTs, to: nowTs, limit: 1_500_000).count) ?? 0
         let stepCount = (try? await store.stepSamples(deviceId: deviceId, from: from14dTs, to: nowTs, limit: 500_000).count) ?? 0
-        let spo2Count = (try? await store.spo2Samples(deviceId: deviceId, from: from14dTs, to: nowTs, limit: 500_000).count) ?? 0
+        let opticalSpo2Count = (try? await store.spo2Samples(deviceId: deviceId, from: from14dTs, to: nowTs, limit: 500_000).count) ?? 0
+        let spo2Count: Int
+        if opticalSpo2Count > 0 {
+            spo2Count = opticalSpo2Count
+        } else {
+            let v18Aux = (try? await store.v18AuxSamples(deviceId: deviceId, from: from14dTs, to: nowTs, limit: 1_500_000)) ?? []
+            spo2Count = v18Aux.filter { Spo2Scoring.validRange.contains($0.auxByte82 ?? 0) }.count
+        }
         let respCount = (try? await store.respSamples(deviceId: deviceId, from: from14dTs, to: nowTs, limit: 500_000).count) ?? 0
         let tempCount = (try? await store.skinTempSamples(deviceId: deviceId, from: from14dTs, to: nowTs, limit: 500_000).count) ?? 0
         let bandSleepCount = (try? await store.sleepStateSamples(deviceId: deviceId, from: from14dTs, to: nowTs, limit: 500_000).count) ?? 0

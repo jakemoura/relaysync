@@ -18,12 +18,15 @@ private struct ActivityShareSheet: UIViewControllerRepresentable {
 
 struct SettingsView: View {
     @EnvironmentObject var coordinator: SyncCoordinator
+    @Environment(\.openURL) private var openURL
     @State private var showDisconnectConfirm = false
     @State private var isExporting = false
     @State private var exportError: String?
     @State private var exportedBundle: ExportedBundleItem?
     @State private var showOnboardingGuide = false
     @State private var showShortcutsTutorial = false
+    @State private var isRunningShortcut = false
+    @State private var showBevelChecklist = false
 
     private var appVersionLabel: String {
         let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
@@ -134,138 +137,277 @@ struct SettingsView: View {
         .instrumentPanel()
     }
 
-    // MARK: - Sync & Coexistence Preferences
+    // MARK: - Apple Health Sync
 
     private var syncPreferencesSection: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("Apple Health & Bevel sync")
-                .font(DesignTokens.sectionTitle)
-                .foregroundStyle(DesignTokens.inkPrimary)
+        let isShortcuts = coordinator.health.syncRoute == .shortcuts
+        let isAuthorized = coordinator.health.authState == .authorized
 
-            VStack(alignment: .leading, spacing: 8) {
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .center) {
+                Text("Apple Health Sync")
+                    .font(DesignTokens.sectionTitle)
+                    .foregroundStyle(DesignTokens.inkPrimary)
+                Spacer()
+                Text(isShortcuts ? "Via Shortcuts" : (isAuthorized ? "Direct · Active" : "Direct · Setup"))
+                    .font(DesignTokens.microFont)
+                    .foregroundStyle(
+                        isShortcuts
+                            ? DesignTokens.signalTeal
+                            : (isAuthorized ? DesignTokens.signalLive : DesignTokens.signalWarn)
+                    )
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(
+                        Capsule().fill(
+                            isShortcuts
+                                ? DesignTokens.signalTealSoft
+                                : (isAuthorized ? DesignTokens.signalLiveSoft : DesignTokens.signalWarnSoft)
+                        )
+                    )
+            }
+
+            // Active sync route quick-action banner
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 10) {
+                    Image(systemName: isShortcuts ? "arrow.triangle.2.circlepath.circle.fill" : "heart.text.square.fill")
+                        .font(.system(size: 19, weight: .medium))
+                        .foregroundStyle(isShortcuts ? DesignTokens.signalTeal : DesignTokens.signalLive)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(isShortcuts ? "Apple Shortcuts Bridge" : "Direct Apple Health")
+                            .font(DesignTokens.bodyMedium)
+                            .foregroundStyle(DesignTokens.inkPrimary)
+                        Text(syncRouteStatusLine)
+                            .font(DesignTokens.microFont)
+                            .foregroundStyle(
+                                (isShortcuts && coordinator.lastShortcutExportError != nil)
+                                    ? DesignTokens.signalError
+                                    : DesignTokens.inkSecondary
+                            )
+                            .lineLimit(2)
+                    }
+                    Spacer(minLength: 0)
+                }
+
+                HStack(spacing: 8) {
+                    if isShortcuts {
+                        Button {
+                            showShortcutsTutorial = true
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "list.number")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                Text("3-Step Setup")
+                                    .font(DesignTokens.captionFont.weight(.medium))
+                            }
+                            .foregroundStyle(DesignTokens.inkPrimary)
+                            .padding(.horizontal, 13)
+                            .frame(minHeight: 44)
+                            .liquidGlassControl(
+                                tint: DesignTokens.signalTealSoft,
+                                borderTint: DesignTokens.signalTeal.opacity(0.35)
+                            )
+                        }
+
+                        Button {
+                            isRunningShortcut = true
+                            Task {
+                                defer { isRunningShortcut = false }
+                                if let result = await coordinator.exportForShortcuts(trigger: .runShortcut),
+                                   let url = ShortcutHealthExporter.runShortcutURL(jsonPayload: result.compactJsonString) {
+                                    openURL(url)
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                if isRunningShortcut {
+                                    ProgressView().controlSize(.mini).tint(DesignTokens.inkTertiary)
+                                } else {
+                                    Image(systemName: "play.fill")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                }
+                                Text(isRunningShortcut ? "Preparing…" : "Run Sync")
+                                    .font(DesignTokens.captionFont.weight(.semibold))
+                            }
+                            .foregroundStyle(isRunningShortcut ? DesignTokens.inkTertiary : DesignTokens.canvas)
+                            .padding(.horizontal, 14)
+                            .frame(minHeight: 44)
+                            .background(Capsule().fill(isRunningShortcut ? DesignTokens.surfaceElevated : DesignTokens.inkPrimary))
+                        }
+                        .disabled(isRunningShortcut)
+                    } else if !isAuthorized {
+                        Button {
+                            Task { await coordinator.health.requestAuthorization() }
+                        } label: {
+                            Text("Allow Apple Health")
+                                .font(DesignTokens.captionFont.weight(.semibold))
+                                .foregroundStyle(DesignTokens.canvas)
+                                .padding(.horizontal, 14)
+                                .frame(minHeight: 44)
+                                .background(Capsule().fill(DesignTokens.inkPrimary))
+                        }
+                    }
+
+                    Spacer()
+
+                    Button {
+                        Task { await coordinator.rescoreAndSyncFull(days: 14) }
+                    } label: {
+                        Text(coordinator.isSyncing ? "Syncing…" : "Re-sync 14d")
+                            .font(DesignTokens.microFont)
+                            .foregroundStyle(coordinator.isSyncing ? DesignTokens.inkTertiary : DesignTokens.inkSecondary)
+                            .padding(.horizontal, 11)
+                            .frame(minHeight: 44)
+                            .liquidGlassControl()
+                    }
+                    .disabled(coordinator.isSyncing)
+                }
+            }
+            .padding(13)
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(DesignTokens.surfaceWell)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(DesignTokens.hairline, lineWidth: 1)
+            )
+
+            // Compact Segmented Controls
+            VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Text("Live sync cadence")
-                        .font(DesignTokens.bodyFont)
-                        .foregroundStyle(DesignTokens.inkPrimary)
+                    Text("Live sync interval")
+                        .font(DesignTokens.captionFont)
+                        .foregroundStyle(DesignTokens.inkSecondary)
                     Spacer()
                     Text(coordinator.liveCadence.label)
                         .font(DesignTokens.microFont.monospacedDigit())
                         .foregroundStyle(DesignTokens.signalTeal)
                 }
-                Picker("Live sync cadence", selection: $coordinator.liveCadence) {
+                Picker("Live sync interval", selection: $coordinator.liveCadence) {
                     ForEach(SyncCoordinator.LiveCadence.allCases) { option in
                         Text(option.label).tag(option)
                     }
                 }
                 .pickerStyle(.segmented)
-                Text("Controls how often live heart rate and R-R heartbeat series flush to Apple Health while connected.")
-                    .font(DesignTokens.microFont)
-                    .foregroundStyle(DesignTokens.inkTertiary)
-            }
 
-            Rectangle().fill(DesignTokens.hairline).frame(height: 1)
-
-            VStack(alignment: .leading, spacing: 6) {
-                Toggle(isOn: $coordinator.coexistWithWhoopApp) {
-                    Text("Coexist with official WHOOP app")
-                        .font(DesignTokens.bodyFont)
-                        .foregroundStyle(DesignTokens.inkPrimary)
-                }
-                .tint(DesignTokens.signalLive)
-                Text("When ON (recommended if you keep the official WHOOP app), RelaySync never advances the strap's flash trim cursor so the official WHOOP app still receives every overnight record. Turn OFF only if you stop using the official WHOOP app.")
-                    .font(DesignTokens.microFont)
-                    .foregroundStyle(DesignTokens.inkTertiary)
-            }
-
-            Rectangle().fill(DesignTokens.hairline).frame(height: 1)
-
-            VStack(alignment: .leading, spacing: 6) {
-                Toggle(isOn: $coordinator.includeSleep) {
-                    Text("Export sleep stages to Apple Health")
-                        .font(DesignTokens.bodyFont)
-                        .foregroundStyle(DesignTokens.inkPrimary)
-                }
-                .tint(DesignTokens.signalLive)
-                Text("Keep ON to feed Bevel live from RelaySync as your primary sleep source, or turn OFF if you want the official WHOOP app to be the sole sleep writer.")
-                    .font(DesignTokens.microFont)
-                    .foregroundStyle(DesignTokens.inkTertiary)
-            }
-
-            Rectangle().fill(DesignTokens.hairline).frame(height: 1)
-
-            VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text("Apple Health HRV format")
-                        .font(DesignTokens.bodyFont)
-                        .foregroundStyle(DesignTokens.inkPrimary)
+                    Text("HRV formula")
+                        .font(DesignTokens.captionFont)
+                        .foregroundStyle(DesignTokens.inkSecondary)
                     Spacer()
-                    Text(coordinator.hrvExportMode.shortLabel)
-                        .font(DesignTokens.microFont.monospacedDigit())
-                        .foregroundStyle(DesignTokens.signalTeal)
+                    Text(coordinator.hrvExportMode == .rmssd ? "Matches Bevel & WHOOP" : "Deep-sleep SDNN")
+                        .font(DesignTokens.microFont)
+                        .foregroundStyle(DesignTokens.inkTertiary)
                 }
-                Picker("Apple Health HRV format", selection: $coordinator.hrvExportMode) {
+                .padding(.top, 2)
+
+                Picker("HRV formula", selection: $coordinator.hrvExportMode) {
                     ForEach(SyncCoordinator.HRVExportMode.allCases) { mode in
                         Text(mode.label).tag(mode)
                     }
                 }
                 .pickerStyle(.segmented)
-                Text(
-                    coordinator.hrvExportMode == .rmssd
-                        ? "Recommended for Bevel & WHOOP parity. Writes clean, Malik-filtered whole-night & daytime RMSSD (matching WHOOP, Oura & Garmin) alongside beat-to-beat Heartbeat Series."
-                        : "Writes 60-second-window SDNN anchored to slow-wave Deep Sleep overnight (preventing REM heart-rate drift from inflating SDNN). Daytime Stress HRV stays continuous."
-                )
-                .font(DesignTokens.microFont)
-                .foregroundStyle(DesignTokens.inkTertiary)
             }
 
             Rectangle().fill(DesignTokens.hairline).frame(height: 1)
 
-            VStack(alignment: .leading, spacing: 6) {
-                Toggle(isOn: $coordinator.includeBodyTemp) {
-                    Text("Export overnight skin temperature")
-                        .font(DesignTokens.bodyFont)
-                        .foregroundStyle(DesignTokens.inkPrimary)
-                }
-                .tint(DesignTokens.signalLive)
-                Text("Writes overnight skin temperature as Apple Health Body Temperature so Bevel displays it when Temperature Method is set to Body.")
-                    .font(DesignTokens.microFont)
-                    .foregroundStyle(DesignTokens.inkTertiary)
-            }
+            // Scannable Metric & Mode Toggles
+            syncToggleRow(
+                icon: "dot.radiowaves.left.and.right",
+                tint: DesignTokens.signalLive,
+                title: "Keep WHOOP app in sync",
+                subtitle: "Leaves strap history intact for official app",
+                isOn: $coordinator.coexistWithWhoopApp
+            )
 
             Rectangle().fill(DesignTokens.hairline).frame(height: 1)
 
-            VStack(alignment: .leading, spacing: 6) {
-                Toggle(isOn: $coordinator.includeWorkouts) {
-                    Text("Export auto-detected workouts")
-                        .font(DesignTokens.bodyFont)
-                        .foregroundStyle(DesignTokens.inkPrimary)
-                }
-                .tint(DesignTokens.signalLive)
-                Text("Keep OFF when recording workouts on Apple Watch to avoid duplicate sessions in Bevel and Apple Fitness.")
-                    .font(DesignTokens.microFont)
-                    .foregroundStyle(DesignTokens.inkTertiary)
-            }
+            syncToggleRow(
+                icon: "bed.double.fill",
+                tint: DesignTokens.signalCool,
+                title: "Sleep stages",
+                subtitle: "Core, Deep, REM & Awake intervals",
+                isOn: $coordinator.includeSleep
+            )
 
             Rectangle().fill(DesignTokens.hairline).frame(height: 1)
 
-            HStack(spacing: 10) {
-                Button {
-                    Task { await coordinator.rescoreAndSyncFull(days: 14) }
-                } label: {
-                    Text("Rescore & Backfill 14 Days")
-                        .font(DesignTokens.captionFont.weight(.medium))
-                        .foregroundStyle(coordinator.isSyncing ? DesignTokens.inkTertiary : DesignTokens.inkPrimary)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 9)
-                        .liquidGlassControl()
-                }
-                .disabled(coordinator.isSyncing)
+            syncToggleRow(
+                icon: "drop.fill",
+                tint: DesignTokens.signalMoon,
+                title: "Blood oxygen (SpO₂)",
+                subtitle: "Overnight sleep oxygen saturation",
+                isOn: $coordinator.includeSpo2
+            )
 
-                Spacer()
-            }
+            Rectangle().fill(DesignTokens.hairline).frame(height: 1)
+
+            syncToggleRow(
+                icon: "thermometer.medium",
+                tint: DesignTokens.signalWarn,
+                title: "Overnight skin temp",
+                subtitle: "Saved as Body Temperature for Bevel",
+                isOn: $coordinator.includeBodyTemp
+            )
+
+            Rectangle().fill(DesignTokens.hairline).frame(height: 1)
+
+            syncToggleRow(
+                icon: "figure.run",
+                tint: DesignTokens.inkSecondary,
+                title: "Auto-detected workouts",
+                subtitle: "Keep off if wearing Apple Watch",
+                isOn: $coordinator.includeWorkouts
+            )
         }
         .padding(DesignTokens.panelPadding)
         .instrumentPanel()
+    }
+
+    private var syncRouteStatusLine: String {
+        if coordinator.health.syncRoute == .shortcuts {
+            if let err = coordinator.lastShortcutExportError {
+                return err
+            }
+            return "Auto-updates in background · \(coordinator.lastShortcutExportSummary)"
+        }
+        if let ts = coordinator.health.lastLiveWriteAt ?? coordinator.health.lastFullWriteAt {
+            return "Last write \(ts.formatted(date: .omitted, time: .shortened)) · \(coordinator.health.liveSamplesWrittenToday.formatted()) samples today"
+        }
+        return coordinator.health.authState == .authorized
+            ? "Authorized · Waiting for next strap sync"
+            : "Grant write permission to sync HR, HRV, SpO₂ & sleep"
+    }
+
+    private func syncToggleRow(
+        icon: String,
+        tint: Color,
+        title: String,
+        subtitle: String,
+        isOn: Binding<Bool>
+    ) -> some View {
+        Toggle(isOn: isOn) {
+            HStack(spacing: 11) {
+                Image(systemName: icon)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(tint)
+                    .frame(width: 28, height: 28)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(tint.opacity(0.14))
+                    )
+                VStack(alignment: .leading, spacing: 1.5) {
+                    Text(title)
+                        .font(DesignTokens.bodyFont)
+                        .foregroundStyle(DesignTokens.inkPrimary)
+                    Text(subtitle)
+                        .font(DesignTokens.microFont)
+                        .foregroundStyle(DesignTokens.inkTertiary)
+                }
+            }
+        }
+        .tint(DesignTokens.signalLive)
     }
 
     // MARK: - Strap Battery & Stale Alerts
@@ -312,18 +454,56 @@ struct SettingsView: View {
         .instrumentPanel()
     }
 
-    // MARK: - Bevel Setup Checklist
+    // MARK: - Bevel Match Settings
 
     private var bevelSetupSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Bevel configuration checklist")
-                .font(DesignTokens.sectionTitle)
-                .foregroundStyle(DesignTokens.inkPrimary)
+        VStack(alignment: .leading, spacing: 12) {
+            DisclosureGroup(isExpanded: $showBevelChecklist) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Rectangle().fill(DesignTokens.hairline).frame(height: 1)
+                        .padding(.top, 4)
 
-            checklistStep("1", "Bevel → Data Sources → Heart Rate Variability → Apple Health → HRV Method → RMSSD, and ensure RelaySync is visible (eye icon ON).")
-            checklistStep("2", "Bevel → Settings → Calculation → Temperature Method → Body (reads RelaySync's overnight skin temperature).")
-            checklistStep("3", "Bevel → Data Sources → Sleep → drag RelaySync to the top so Sleep stages come from RelaySync.")
-            checklistStep("4", "Keep Apple Watch as your workout recorder with \"Export auto-detected workouts\" OFF above.")
+                    bevelSettingRow(
+                        icon: "waveform.path.ecg",
+                        title: "HRV Method",
+                        path: "Data Sources → HRV",
+                        value: "RMSSD",
+                        tint: DesignTokens.signalTeal
+                    )
+                    bevelSettingRow(
+                        icon: "bed.double.fill",
+                        title: "Sleep Priority",
+                        path: "Data Sources → Sleep",
+                        value: "RelaySync #1",
+                        tint: DesignTokens.signalCool
+                    )
+                    bevelSettingRow(
+                        icon: "thermometer.medium",
+                        title: "Temperature",
+                        path: "Calculation → Method",
+                        value: "Body",
+                        tint: DesignTokens.signalWarn
+                    )
+                    bevelSettingRow(
+                        icon: "applewatch",
+                        title: "Workouts",
+                        path: "Avoid duplicates",
+                        value: "Apple Watch",
+                        tint: DesignTokens.signalLive
+                    )
+                }
+            } label: {
+                HStack {
+                    Text("Bevel setup checklist")
+                        .font(DesignTokens.sectionTitle)
+                        .foregroundStyle(DesignTokens.inkPrimary)
+                    Spacer()
+                    Text("4 settings")
+                        .font(DesignTokens.microFont)
+                        .foregroundStyle(DesignTokens.inkTertiary)
+                }
+            }
+            .tint(DesignTokens.inkSecondary)
 
             Rectangle().fill(DesignTokens.hairline).frame(height: 1)
 
@@ -334,12 +514,12 @@ struct SettingsView: View {
                     HStack(spacing: 6) {
                         Image(systemName: "sparkles")
                             .font(.system(size: 12, weight: .semibold))
-                        Text("Replay Setup Guide")
+                        Text("Setup Walkthrough")
                             .font(DesignTokens.captionFont.weight(.medium))
                     }
                     .foregroundStyle(DesignTokens.inkPrimary)
                     .padding(.horizontal, 14)
-                    .padding(.vertical, 9)
+                    .frame(minHeight: 44)
                     .liquidGlassControl()
                 }
 
@@ -349,12 +529,12 @@ struct SettingsView: View {
                     HStack(spacing: 6) {
                         Image(systemName: "arrow.triangle.2.circlepath")
                             .font(.system(size: 12, weight: .semibold))
-                        Text("Shortcuts Sync")
+                        Text("Shortcut Guide")
                             .font(DesignTokens.captionFont.weight(.medium))
                     }
                     .foregroundStyle(DesignTokens.signalTeal)
                     .padding(.horizontal, 14)
-                    .padding(.vertical, 9)
+                    .frame(minHeight: 44)
                     .liquidGlassControl(
                         tint: DesignTokens.signalTealSoft,
                         borderTint: DesignTokens.signalTeal.opacity(0.32)
@@ -367,17 +547,37 @@ struct SettingsView: View {
         .instrumentPanel()
     }
 
-    private func checklistStep(_ num: String, _ text: String) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            Text(num)
+    private func bevelSettingRow(
+        icon: String,
+        title: String,
+        path: String,
+        value: String,
+        tint: Color
+    ) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(tint)
+                .frame(width: 24, height: 24)
+                .background(Circle().fill(tint.opacity(0.14)))
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(DesignTokens.captionFont.weight(.medium))
+                    .foregroundStyle(DesignTokens.inkPrimary)
+                Text(path)
+                    .font(DesignTokens.microFont)
+                    .foregroundStyle(DesignTokens.inkTertiary)
+            }
+
+            Spacer()
+
+            Text(value)
                 .font(DesignTokens.microFont.monospacedDigit())
-                .foregroundStyle(DesignTokens.signalTeal)
-                .frame(width: 20, height: 20)
-                .background(Circle().fill(DesignTokens.signalTealSoft))
-            Text(text)
-                .font(DesignTokens.captionFont)
-                .foregroundStyle(DesignTokens.inkSecondary)
-                .fixedSize(horizontal: false, vertical: true)
+                .foregroundStyle(tint)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(Capsule().fill(tint.opacity(0.14)))
         }
     }
 

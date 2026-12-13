@@ -43,7 +43,7 @@ xcodegen generate
 
 echo "==> Finding available iPhone Simulator..."
 SIM_ID=$(xcodebuild -showdestinations -project RelaySync.xcodeproj -scheme RelaySync 2>/dev/null \
-  | grep 'platform:iOS Simulator' | grep 'iPhone' | head -1 | sed -E 's/.*id:([^,}]+).*/\1/')
+  | grep 'platform:iOS Simulator' | grep 'iPhone' | grep -v 'Duo' | head -1 | sed -E 's/.*id:([^,}]+).*/\1/')
 test -n "$SIM_ID" || { echo "Error: No iPhone Simulator destination found."; exit 1; }
 
 echo "==> Running RelaySyncTests on simulator $SIM_ID..."

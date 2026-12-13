@@ -178,6 +178,7 @@ final class BevelHealthKitWriter: ObservableObject {
         computedDeviceId: String,
         days: Int = 14,
         includeBodyTemp: Bool = false,
+        includeSpo2: Bool = true,
         includeWorkouts: Bool = false,
         includeSleep: Bool = true,
         deepSleepHrvOnly: Bool = true,
@@ -207,7 +208,8 @@ final class BevelHealthKitWriter: ObservableObject {
                 days: days,
                 sessions: allSessions,
                 holdingDays: [],
-                includeBodyTemp: includeBodyTemp
+                includeBodyTemp: includeBodyTemp,
+                includeSpo2: includeSpo2
             )
             _ = try await writeRecentHeartRate(store: store, nowTs: nowTs, backfillDays: days)
             _ = try await writeHeartbeatSeriesAndSDNN(
@@ -623,20 +625,53 @@ final class BevelHealthKitWriter: ObservableObject {
         days: Int,
         sessions: [CachedSleepSession],
         holdingDays: Set<String>,
-        includeBodyTemp: Bool
+        includeBodyTemp: Bool,
+        includeSpo2: Bool = true
     ) async throws {
         let cal = Calendar.current
-        let to = Self.dayString(Date())
-        guard let fromDate = cal.date(byAdding: .day, value: -days, to: Date()) else { return }
+        let now = Date()
+        let nowTs = Int(now.timeIntervalSince1970)
+        let to = Self.dayString(now)
+        guard let fromDate = cal.date(byAdding: .day, value: -days, to: now) else { return }
         let from = Self.dayString(fromDate)
 
-        // Stamp vitals inside the sleep session (midpoint / just before wake) so Bevel's
-        // "Entire Sleep" filter picks them up cleanly.
-        var sleepStampByDay: [String: Date] = [:]
+        let newestHrTs: Int?
+        if sessions.contains(where: { nowTs - $0.endTs < Spo2Scoring.openNightMaxHoldSeconds }) {
+            newestHrTs = (try? await store.hrBuckets(
+                deviceId: deviceId,
+                from: max(0, nowTs - 86_400),
+                to: nowTs,
+                bucketSeconds: 60
+            ))?.last?.ts
+        } else {
+            newestHrTs = nil
+        }
+
+        // Group sleep sessions by wake day and stamp vitals strictly inside the primary sleep cycle
+        // (`< sleep.end`) so Bevel's "Entire Sleep" filter picks them up cleanly.
+        var sessionsByDay: [String: [CachedSleepSession]] = [:]
         for s in sessions where s.endTs > s.effectiveStartTs {
             let wakeDate = Date(timeIntervalSince1970: TimeInterval(s.endTs))
-            let midTs = s.effectiveStartTs + (s.endTs - s.effectiveStartTs) / 2
-            sleepStampByDay[Self.dayString(wakeDate)] = Date(timeIntervalSince1970: TimeInterval(midTs))
+            sessionsByDay[Self.dayString(wakeDate), default: []].append(s)
+        }
+
+        var sleepStampByDay: [String: Date] = [:]
+        var sleepEndedByDay: [String: Bool] = [:]
+        for (day, daySessions) in sessionsByDay {
+            if let primary = daySessions.max(by: { ($0.endTs - $0.effectiveStartTs) < ($1.endTs - $1.effectiveStartTs) }),
+               let sampleTs = Spo2Scoring.sleepCycleSampleTimestamp(
+                   sessionStartTs: primary.effectiveStartTs,
+                   sessionEndTs: primary.endTs
+               ) {
+                sleepStampByDay[day] = Date(timeIntervalSince1970: TimeInterval(sampleTs))
+            }
+            if let latestEnd = daySessions.map(\.endTs).max() {
+                sleepEndedByDay[day] = Spo2Scoring.isSleepEnded(
+                    endTs: latestEnd,
+                    newestHeartRateTs: newestHrTs,
+                    nowTs: nowTs
+                )
+            }
         }
 
         let rows = ((try? await store.dailyMetrics(deviceId: computedDeviceId, from: from, to: to)) ?? [])
@@ -669,8 +704,11 @@ final class BevelHealthKitWriter: ObservableObject {
             }
             // Note: Do NOT write a separate nightly `avgSdnn` sample here — `writeHeartbeatSeriesAndSDNN`
             // owns all `.heartRateVariabilitySDNN` writes using 60s-windowed SDNN + Deep/Calm filtering.
-            if let spo2 = row.spo2Pct, spo2 >= 70, spo2 <= 100 {
-                add(.oxygenSaturation, .percent(), spo2 / 100.0, row.day, at)
+            if includeSpo2,
+               sleepEndedByDay[row.day] == true,
+               let inSleepAt = sleepStampByDay[row.day],
+               let spo2 = row.spo2Pct, spo2 >= 70, spo2 <= 100 {
+                add(.oxygenSaturation, .percent(), spo2 / 100.0, row.day, inSleepAt)
             }
             if let rr = row.respRateBpm, rr >= 5, rr <= 45 {
                 add(.respiratoryRate, HKUnit.count().unitDivided(by: .minute()), rr, row.day, at)

@@ -32,6 +32,9 @@ struct ExportRelaySyncDataIntent: AppIntent {
 
         let exportRmssd = (defaults.string(forKey: "wbs.hrvExportMode") ?? "rmssd") == "rmssd"
         let includeBodyTemp = defaults.bool(forKey: "wbs.includeBodyTemp")
+        let includeSpo2 = defaults.object(forKey: "wbs.includeSpo2") == nil
+            ? true
+            : defaults.bool(forKey: "wbs.includeSpo2")
         let includeSleep = defaults.object(forKey: "wbs.includeSleep") == nil
             ? true
             : defaults.bool(forKey: "wbs.includeSleep")
@@ -57,7 +60,9 @@ struct ExportRelaySyncDataIntent: AppIntent {
             directory: docs,
             exportHrvAsRmssd: exportRmssd,
             includeBodyTemp: includeBodyTemp,
-            includeSleep: includeSleep
+            includeSpo2: includeSpo2,
+            includeSleep: includeSleep,
+            consumePendingFile: true
         )
         return .result(value: result.jsonString)
     }

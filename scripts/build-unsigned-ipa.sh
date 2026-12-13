@@ -2,10 +2,39 @@
 set -euo pipefail
 
 # Builds the single unsigned iOS .ipa for sideloading on macOS.
-# Output: build/RelaySync-unsigned.ipa
+# Usage:
+#   ./scripts/build-unsigned-ipa.sh          # Fast local build -> build/RelaySync-v1.4.2-unsigned.ipa
+#   ./scripts/build-unsigned-ipa.sh --test   # Run Python + Simulator XCTests first, then build IPA
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"
+
+RUN_TESTS=false
+if [[ "${1:-}" == "--test" ]]; then
+  RUN_TESTS=true
+fi
+
+VER=$(grep -E 'MARKETING_VERSION:' project.yml | head -1 | sed -E 's/.*"([^"]+)".*/\1/')
+BUILD=$(grep -E 'CURRENT_PROJECT_VERSION:' project.yml | head -1 | sed -E 's/.*"([^"]+)".*/\1/')
+
+STASH=""
+ENTITLEMENTS_DIR=""
+cleanup() {
+  if [[ -n "$STASH" && -f "$STASH" ]]; then
+    mv "$STASH" Config/BundleIdSecrets.xcconfig
+  fi
+  if [[ -n "$ENTITLEMENTS_DIR" && -d "$ENTITLEMENTS_DIR" ]]; then
+    rm -f -- "$ENTITLEMENTS_DIR/app.plist" "$ENTITLEMENTS_DIR/widget.plist"
+    rmdir -- "$ENTITLEMENTS_DIR" 2>/dev/null || true
+  fi
+}
+trap cleanup EXIT
+
+# Ensure unsigned sideload builds always use com.relaysync.app (not TestFlight bundle ID)
+if [[ -f Config/BundleIdSecrets.xcconfig ]]; then
+  STASH="/tmp/BundleIdSecrets.dev.$$.xcconfig"
+  mv Config/BundleIdSecrets.xcconfig "$STASH"
+fi
 
 if ! command -v xcodegen >/dev/null 2>&1; then
   echo "Installing xcodegen via Homebrew..."
@@ -13,6 +42,27 @@ if ! command -v xcodegen >/dev/null 2>&1; then
 fi
 
 xcodegen generate
+
+if $RUN_TESTS; then
+  echo "==> Running Python config & Shortcut contract tests..."
+  python3 scripts/test_build_config.py
+  python3 scripts/test_generate_shortcut.py
+
+  echo "==> Running RelaySyncTests on iOS Simulator..."
+  SIM_ID=$(xcodebuild -showdestinations -project RelaySync.xcodeproj -scheme RelaySync 2>/dev/null \
+    | grep 'platform:iOS Simulator' | grep 'iPhone' | grep -v 'Duo' | head -1 | sed -E 's/.*id:([^,}]+).*/\1/')
+  test -n "$SIM_ID" || { echo "Error: No iPhone Simulator destination found."; exit 1; }
+  xcrun simctl boot "$SIM_ID" 2>/dev/null || true
+  xcodebuild test \
+    -project RelaySync.xcodeproj \
+    -scheme RelaySync \
+    -destination "platform=iOS Simulator,id=$SIM_ID" \
+    -configuration Debug \
+    -derivedDataPath build/dd-test \
+    CODE_SIGNING_IDENTITY="-" \
+    CODE_SIGN_STYLE=Manual \
+    DEVELOPMENT_TEAM=""
+fi
 
 xcodebuild \
   -project RelaySync.xcodeproj \
@@ -41,7 +91,6 @@ if [[ -z "$APP_GROUP" || "$APP_GROUP" != "$WIDGET_GROUP" || "$APP_GROUP" == *'$(
 fi
 
 ENTITLEMENTS_DIR="$(mktemp -d)"
-trap 'rm -f -- "$ENTITLEMENTS_DIR/app.plist" "$ENTITLEMENTS_DIR/widget.plist"; rmdir -- "$ENTITLEMENTS_DIR"' EXIT
 cp WhoopBevelSync/Resources/WhoopBevelSync.entitlements "$ENTITLEMENTS_DIR/app.plist"
 cp RelaySyncWidget/RelaySyncWidget.entitlements "$ENTITLEMENTS_DIR/widget.plist"
 for plist in "$ENTITLEMENTS_DIR/app.plist" "$ENTITLEMENTS_DIR/widget.plist"; do
@@ -52,10 +101,13 @@ done
 codesign --force --sign - --entitlements "$ENTITLEMENTS_DIR/widget.plist" "$WIDGET_APPEX"
 codesign --force --sign - --entitlements "$ENTITLEMENTS_DIR/app.plist" "$APP"
 
-rm -rf build/Payload build/RelaySync-unsigned.ipa build/WhoopBevelSync-unsigned.ipa
+rm -rf build/Payload build/RelaySync-unsigned.ipa "build/RelaySync-v${VER}-unsigned.ipa" build/WhoopBevelSync-unsigned.ipa
 mkdir -p build/Payload
 cp -R "$APP" build/Payload/
 (cd build && zip -qr RelaySync-unsigned.ipa Payload)
+cp build/RelaySync-unsigned.ipa "build/RelaySync-v${VER}-unsigned.ipa"
 
 echo ""
-echo "Ready to re-sign for sideloading: $ROOT_DIR/build/RelaySync-unsigned.ipa"
+echo "Built RelaySync v${VER} (build ${BUILD}):"
+echo "  $ROOT_DIR/build/RelaySync-v${VER}-unsigned.ipa"
+echo "  (AirDrop to iPhone -> SideStore -> Remove App Extensions)"

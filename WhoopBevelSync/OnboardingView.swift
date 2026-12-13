@@ -225,8 +225,8 @@ struct OnboardingView: View {
             if coordinator.health.syncRoute == .shortcuts {
                 stepHeader(
                     eyebrow: "STEP 2 OF \(totalSteps) · APPLE SHORTCUTS",
-                    title: "Sync via Apple Shortcuts",
-                    subtitle: "Direct Apple Health access isn't available. Set up a Shortcut to import your data whenever you open Bevel."
+                    title: "60-Second Shortcut Setup",
+                    subtitle: "Syncs 1-minute HR, HRV, SpO₂, sleep & vitals to Apple Health automatically."
                 )
 
                 VStack(alignment: .leading, spacing: 12) {
@@ -235,10 +235,10 @@ struct OnboardingView: View {
                             .font(.system(size: 20, weight: .medium))
                             .foregroundStyle(DesignTokens.signalTeal)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("No paid account needed")
+                            Text("3 quick steps · Zero duplicates")
                                 .font(DesignTokens.bodyMedium)
                                 .foregroundStyle(DesignTokens.inkPrimary)
-                            Text("RelaySync exports only new samples (zero duplicates) and exposes a native Shortcuts action for \"When Bevel is Opened\".")
+                            Text("1. Install Shortcut · 2. Allow Health · 3. Auto-run on Bevel open.")
                                 .font(DesignTokens.captionFont)
                                 .foregroundStyle(DesignTokens.inkSecondary)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -251,9 +251,9 @@ struct OnboardingView: View {
                         showShortcutsTutorial = true
                     } label: {
                         HStack(spacing: 8) {
-                            Image(systemName: "book.pages.fill")
+                            Image(systemName: "list.number")
                                 .font(.system(size: 13, weight: .semibold))
-                            Text("Open Shortcuts & Bevel Tutorial")
+                            Text("Open 3-Step Shortcut Setup")
                         }
                         .frame(maxWidth: .infinity)
                     }

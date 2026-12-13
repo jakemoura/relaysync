@@ -8,6 +8,7 @@ struct ContentView: View {
     @State private var openCustomAlarmSheet = false
     @State private var showOnboarding = false
     @State private var showShortcutsTutorial = false
+    @State private var isRunningShortcut = false
 
     var body: some View {
         NavigationStack {
@@ -528,12 +529,13 @@ struct ContentView: View {
                     .font(.system(size: 18, weight: .medium))
                     .foregroundStyle(DesignTokens.signalTeal)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Apple Shortcuts Sync")
+                    Text("Apple Health Sync · Shortcuts")
                         .font(DesignTokens.bodyMedium)
                         .foregroundStyle(DesignTokens.inkPrimary)
-                    Text(coordinator.lastShortcutExportSummary)
+                    Text(coordinator.lastShortcutExportError ?? coordinator.lastShortcutExportSummary)
                         .font(DesignTokens.captionFont)
-                        .foregroundStyle(DesignTokens.inkSecondary)
+                        .foregroundStyle(coordinator.lastShortcutExportError == nil ? DesignTokens.inkSecondary : DesignTokens.signalError)
+                        .lineLimit(1)
                 }
                 Spacer()
             }
@@ -541,24 +543,41 @@ struct ContentView: View {
                 Button {
                     showShortcutsTutorial = true
                 } label: {
-                    Text("Setup Tutorial")
-                        .font(DesignTokens.captionFont.weight(.medium))
-                        .foregroundStyle(DesignTokens.inkPrimary)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .liquidGlassControl()
+                    HStack(spacing: 5) {
+                        Image(systemName: "list.number")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Text("3-Step Setup")
+                    }
+                    .font(DesignTokens.captionFont.weight(.medium))
+                    .foregroundStyle(DesignTokens.inkPrimary)
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: 44)
+                    .liquidGlassControl()
                 }
                 Button {
+                    isRunningShortcut = true
                     Task {
-                        _ = await coordinator.exportForShortcuts()
-                        if let url = ShortcutHealthExporter.runShortcutURL() {
+                        defer { isRunningShortcut = false }
+                        if let result = await coordinator.exportForShortcuts(trigger: .runShortcut),
+                           let url = ShortcutHealthExporter.runShortcutURL(jsonPayload: result.compactJsonString) {
                             openURL(url)
                         }
                     }
                 } label: {
-                    Text("Run Import Shortcut")
+                    HStack(spacing: 5) {
+                        if isRunningShortcut {
+                            ProgressView().controlSize(.mini).tint(DesignTokens.inkTertiary)
+                        } else {
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 10.5, weight: .semibold))
+                        }
+                        Text(isRunningShortcut ? "Preparing…" : "Run Sync")
+                    }
+                    .frame(minHeight: 24)
                 }
-                .buttonStyle(IvoryActionButtonStyle())
+                .buttonStyle(IvoryActionButtonStyle(isDisabled: isRunningShortcut))
+                .frame(minHeight: 44)
+                .disabled(isRunningShortcut)
                 Spacer()
             }
         }

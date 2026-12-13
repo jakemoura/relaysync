@@ -15,31 +15,40 @@ Everything on the strap side — background Bluetooth Low Energy, WHOOP 4.0 & 5.
 
 ---
 
-## 2. Install the Pre-Built `RelaySync Import` Shortcut (1 Tap!)
+## 2. Install the Pre-Built `RelaySyncImport` Shortcut (1 Tap!)
 
 You **don't** have to build the Shortcut actions by hand:
 
-1. Tap the 1-tap iCloud link directly on your iPhone: **[Install `RelaySyncImport` Shortcut](https://www.icloud.com/shortcuts/46de7b2caa65431eb151fe542471be1b)** — or open RelaySync **Settings → Shortcuts Sync** and tap **`Install "RelaySync Import" Shortcut`** *(offline `.shortcut` also attached to GitHub Releases)*.
-2. When Apple Shortcuts asks for the folder on import, select **`On My iPhone → RelaySync`** *(where RelaySync writes `relaysync_sync.json`)*.
-3. Tap **Add Shortcut**, then run it once manually and choose **Always Allow** for Apple Health access.
-   - *Tip:* Enable **Settings → Shortcuts → Advanced → Allow Sharing Large Amounts of Data** for smooth 7-day initial imports.
+1. Open RelaySync **Settings → Apple Health Sync → 3-Step Shortcut Setup** and tap **`Install RelaySyncImport`** *(or import the signed `.shortcut` attached to [GitHub Releases](../../releases))*.
+2. **Tapping `Run Sync` inside RelaySync works immediately with zero folder setup** — RelaySync passes your exported JSON directly to `RelaySyncImport` and clears the pending batch once Apple Shortcuts confirms completion.
+3. *(Optional — for hands-free `"When Bevel is Opened"` background sync):* When Apple Shortcuts asks for a folder on import, select **`On My iPhone → RelaySync`** *(RelaySync pre-creates `relaysync_sync.json` automatically on first launch)*.
+4. Tap **Run Sync** once and choose **Allow** for all 8 Apple Health metrics (`Heart Rate`, `Heart Rate Variability`, `Resting Heart Rate`, `Blood Oxygen`, `Respiratory Rate`, `Steps`, `Body Temperature`, `Sleep`).
+   - *Tip:* Enable **Settings → Shortcuts → Advanced → Allow Sharing Large Amounts of Data** for smooth initial imports.
 
 *(Optional: to build or customize the Shortcut manually instead, use the action map below.)*
+
+### Troubleshooting Folder Errors After Sideload Reinstalls
+
+- **Using `Run Sync` inside RelaySync:** No folder is used — `Run Sync` hands the JSON straight to `RelaySyncImport` in memory.
+- **Using `"When Bevel is Opened"` background automation:** Reinstalling via SideStore/AltStore can refresh the app sandbox folder ID. Either:
+  1. Open **`RelaySyncImport`** in Apple Shortcuts and re-select **`On My iPhone → RelaySync`** inside the **`Get File`** step (inside **`Otherwise`**), **or**
+  2. Replace **`Get File`** inside **`Otherwise`** with RelaySync's native **`Export Latest RelaySync Data`** action (no folder needed).
 
 <details>
 <summary>Manual Shortcut Action Reference (Optional)</summary>
 
-RelaySync registers a native Shortcuts action (**`Export Latest RelaySync Data`**) that reads your local SQLite store, writes `On My iPhone → RelaySync/relaysync_sync.json`, and returns **only newly completed samples** since your last sync. If nothing new is ready, it returns empty arrays so re-running never creates duplicates.
+RelaySync registers a native Shortcuts action (**`Export Latest RelaySync Data`**) that reads your local SQLite store and returns newly exported samples directly to the next action. This setup doesn't need a folder selected in Shortcuts. Use it on its own, without tapping **Export Now** or **Run Shortcut** first: exporting twice can leave the second export empty.
 
-1. Open Apple **Shortcuts** → tap **`+`** → rename the shortcut to **`RelaySync Import`**.
+1. Open Apple **Shortcuts** → tap **`+`** → name the shortcut **`RelaySyncImport`** to match RelaySync's **Run Shortcut** button. If the broken copy has that name, rename it first.
 2. **Action 1:** Search **RelaySync** → add **`Export Latest RelaySync Data`**.
 3. **Action 2:** Add **`Get Dictionary from Input`** *(takes Action 1's output)*.
 4. Add a loop for each metric you want in Apple Health & Bevel (start with **`hrv`**, **`heart_rate`**, **`resting_hr`**, **`spo2`**, **`respiratory_rate`**, **`steps`**, **`body_temp_f`**, **`sleep`**):
    - **`Get Dictionary Value`** → Key: `hrv` in `Dictionary`
    - **`Repeat with Each`** item in `Dictionary Value`
+     - **`Get Dictionary Value`** → Key: `value` in `Repeat Item`
      - **`Log Health Sample`**
        - **Type:** `Heart Rate Variability`
-       - **Value:** `Repeat Item` → tap variable → **Get Value for Key** → `value` *(Unit: `ms`)*
+       - **Value:** Select the **Dictionary Value** output from the action inside the loop *(Unit: `ms`)*
        - **Date:** `Repeat Item` → tap variable → **Get Value for Key** → `date`
    - **End Repeat**
 5. Repeat Step 4 for the other keys:
@@ -69,7 +78,7 @@ Make syncing completely hands-free so Bevel always has fresh RelaySync data the 
 1. Open Apple **Shortcuts** → tap the **Automation** tab → tap **`+`**.
 2. Choose **App** → tap **Choose** → select **Bevel**.
 3. Select **Is Opened** and **Run Immediately** *(turn **Notify When Run** OFF)*.
-4. Tap **Next** → choose **`RelaySync Import`** → tap **Done**.
+4. Tap **Next** → choose **`RelaySyncImport`** → tap **Done**.
 
 ### Bonus Automations (Optional)
 - **Sleep → Waking Up** (*Run Immediately = ON*) — logs overnight Sleep, HRV, Resting HR, SpO₂, and Temp as soon as you wake up.

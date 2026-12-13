@@ -74,6 +74,11 @@ final class SyncCoordinator: ObservableObject {
             UserDefaults.standard.set(includeBodyTemp, forKey: "wbs.includeBodyTemp")
         }
     }
+    @Published var includeSpo2: Bool = true {
+        didSet {
+            UserDefaults.standard.set(includeSpo2, forKey: "wbs.includeSpo2")
+        }
+    }
     @Published var includeWorkouts: Bool = false {
         didSet {
             UserDefaults.standard.set(includeWorkouts, forKey: "wbs.includeWorkouts")
@@ -137,6 +142,10 @@ final class SyncCoordinator: ObservableObject {
             liveCadence = c
         }
         includeBodyTemp = UserDefaults.standard.bool(forKey: "wbs.includeBodyTemp")
+        if UserDefaults.standard.object(forKey: "wbs.includeSpo2") == nil {
+            UserDefaults.standard.set(true, forKey: "wbs.includeSpo2")
+        }
+        includeSpo2 = UserDefaults.standard.bool(forKey: "wbs.includeSpo2")
         includeWorkouts = UserDefaults.standard.bool(forKey: "wbs.includeWorkouts")
         if UserDefaults.standard.object(forKey: "wbs.includeSleep") == nil {
             UserDefaults.standard.set(true, forKey: "wbs.includeSleep")
@@ -245,6 +254,11 @@ final class SyncCoordinator: ObservableObject {
     private func openStoreAndStart() async {
         do {
             let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
+            _ = try? ShortcutHealthExporter.seedInitialFileIfNeeded(
+                directory: docs,
+                family: activeFamily,
+                exportHrvAsRmssd: exportHrvAsRmssd
+            )
             let dbURL = docs.appendingPathComponent("whoop_bevel_sync.sqlite")
             self.dbURL = dbURL
             let s = try await WhoopStore(path: dbURL.path)
@@ -256,7 +270,15 @@ final class SyncCoordinator: ObservableObject {
             )
             self.store = s
             appendLog("Opened local SQLite store at \(dbURL.lastPathComponent) (\(StrapProtocolAdapter.displayName(for: activeFamily))).")
-            await loadLatestDaily()
+            if !UserDefaults.standard.bool(forKey: "wbs.spo2BackfillMigrated.v1") {
+                await rescoreAndSyncFull(days: 7)
+                UserDefaults.standard.set(true, forKey: "wbs.spo2BackfillMigrated.v1")
+            } else {
+                await loadLatestDaily()
+                if health.syncRoute == .shortcuts {
+                    await exportForShortcuts(trigger: .appLaunch)
+                }
+            }
             restartLiveFlushTimer()
             ble.startConnecting()
         } catch {
@@ -374,7 +396,7 @@ final class SyncCoordinator: ObservableObject {
         }
 
         if health.syncRoute == .shortcuts {
-            _ = await exportForShortcuts()
+            _ = await exportForShortcuts(trigger: .liveSync)
         } else {
             let written = await health.writeLiveIncrement(store: store, exportHrvAsRmssd: exportHrvAsRmssd)
             if written > 0 {
@@ -432,6 +454,7 @@ final class SyncCoordinator: ObservableObject {
             let steps = (try? await store.stepSamples(deviceId: devId, from: dayStart, to: dayEnd, limit: 100_000)) ?? []
             let skinTemp = (try? await store.skinTempSamples(deviceId: devId, from: nightStart, to: nightEnd, limit: 100_000)) ?? []
             let spo2 = (try? await store.spo2Samples(deviceId: devId, from: nightStart, to: nightEnd, limit: 100_000)) ?? []
+            let v18Aux = (try? await store.v18AuxSamples(deviceId: devId, from: nightStart, to: nightEnd, limit: 200_000)) ?? []
             let events = (try? await store.events(deviceId: devId, from: nightStart, to: nightEnd, limit: 10_000)) ?? []
             let offWrist = AnalyticsEngine.offWristIntervals(events: events, windowEnd: nightEnd)
             let bandSleep = (try? await store.sleepStateSamples(deviceId: devId, from: nightStart, to: nightEnd, limit: 100_000)) ?? []
@@ -459,7 +482,16 @@ final class SyncCoordinator: ObservableObject {
                 deepHrvWindow: deepSleepHrvOnly
             )
 
-            dailies.append(result.daily)
+            let nowTs = Int(today.timeIntervalSince1970)
+            let newestHrTs = [hr.last?.ts, dayHr.last?.ts].compactMap { $0 }.max()
+            let enrichedDaily = Spo2Scoring.enrichDailyMetric(
+                result.daily,
+                sessions: result.sleepSessions,
+                aux: v18Aux,
+                newestHeartRateTs: newestHrTs,
+                nowTs: nowTs
+            )
+            dailies.append(enrichedDaily)
             allSleeps.append(contentsOf: result.cachedSleep)
             for w in result.workouts {
                 allWorkouts.append(WorkoutRow(
@@ -483,11 +515,11 @@ final class SyncCoordinator: ObservableObject {
         let compId = activeComputedDeviceId
         if !dailies.isEmpty {
             _ = try? await store.upsertDailyMetrics(dailies, deviceId: compId)
-            latestDaily = dailies.last
-            if rollingRmssdMs == nil, let r = dailies.last?.avgHrv {
+            latestDaily = Spo2Scoring.resolveDashboardDaily(days: dailies)
+            if rollingRmssdMs == nil, let r = latestDaily?.avgHrv {
                 rollingRmssdMs = r
             }
-            if rollingSdnnMs == nil, let s = dailies.last?.avgSdnn {
+            if rollingSdnnMs == nil, let s = latestDaily?.avgSdnn {
                 rollingSdnnMs = s
             }
         }
@@ -499,13 +531,14 @@ final class SyncCoordinator: ObservableObject {
         }
 
         if health.syncRoute == .shortcuts {
-            _ = await exportForShortcuts()
+            _ = await exportForShortcuts(trigger: .fullSync)
         } else {
             await health.writeFullBackfill(
                 store: store,
                 computedDeviceId: compId,
                 days: max(days, 7),
                 includeBodyTemp: includeBodyTemp,
+                includeSpo2: includeSpo2,
                 includeWorkouts: includeWorkouts,
                 includeSleep: includeSleep,
                 deepSleepHrvOnly: deepSleepHrvOnly,
@@ -524,9 +557,27 @@ final class SyncCoordinator: ObservableObject {
 
     // MARK: - Apple Shortcuts Bridge (Free Apple ID / No-Dev-Account Sync)
 
+    enum ShortcutExportTrigger: String {
+        case appLaunch, exportNow, runShortcut, liveSync, fullSync
+    }
+
     @discardableResult
-    func exportForShortcuts() async -> ShortcutHealthExporter.ExportResult? {
-        guard let store else { return nil }
+    func exportForShortcuts(trigger: ShortcutExportTrigger = .exportNow) async -> ShortcutHealthExporter.ExportResult? {
+        guard let store else {
+            let error = "Shortcuts export unavailable: RelaySync hasn't opened its local data yet. Try again after the app finishes loading."
+            lastShortcutExportError = error
+            appendLog(error)
+            return nil
+        }
+        // Flush any buffered live 1 Hz HR & R-R samples into SQLite first so manual exports
+        // ("Export Now" / "Run Shortcut") include the latest completed minute immediately.
+        if !liveHRBuffer.isEmpty || !liveRRBuffer.isEmpty {
+            let hrBatch = liveHRBuffer
+            let rrBatch = liveRRBuffer
+            liveHRBuffer.removeAll(keepingCapacity: true)
+            liveRRBuffer.removeAll(keepingCapacity: true)
+            _ = await persistStreams(Streams(hr: hrBatch, rr: rrBatch))
+        }
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
         do {
             let result = try await ShortcutHealthExporter.export(
@@ -537,6 +588,7 @@ final class SyncCoordinator: ObservableObject {
                 directory: docs,
                 exportHrvAsRmssd: exportHrvAsRmssd,
                 includeBodyTemp: includeBodyTemp,
+                includeSpo2: includeSpo2,
                 includeSleep: includeSleep
             )
             lastShortcutExportAt = Date()
@@ -547,6 +599,17 @@ final class SyncCoordinator: ObservableObject {
             } else {
                 lastShortcutExportSummary = "Up to date (0 new)"
             }
+            #if RELAYSYNC_EXPORT_DIAGNOSTICS
+            let trace = result.diagnostics
+            let route = health.syncRoute == .shortcuts ? "shortcuts" : "direct"
+            let previousCursor = trace.hadWatermark ? "yes" : "no"
+            let written = result.payload
+            appendLog(
+                "Export trace [\(trigger.rawValue), \(route)]: windows=\(trace.eligibleWindows) priorCursor=\(previousCursor) "
+                + "read HR/RR/steps/day/sleep=\(trace.heartRateBuckets)/\(trace.rrIntervals)/\(trace.stepRows)/\(trace.dailyRows)/\(trace.sleepSessions) "
+                + "wrote \(written.sampleCount) (HR=\(written.heartRate.count), HRV=\(written.hrv.count), steps=\(written.steps.count))."
+            )
+            #endif
             return result
         } catch {
             lastShortcutExportError = "Shortcuts export failed: \(error.localizedDescription)"
@@ -555,9 +618,31 @@ final class SyncCoordinator: ObservableObject {
         }
     }
 
+    func handleIncomingURL(_ url: URL) {
+        guard ShortcutHealthExporter.isShortcutCompletionCallback(url) else { return }
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
+        _ = try? ShortcutHealthExporter.clearPendingFile(
+            directory: docs,
+            family: activeFamily,
+            exportHrvAsRmssd: exportHrvAsRmssd
+        )
+        lastShortcutExportAt = Date()
+        lastShortcutExportError = nil
+        lastShortcutExportSummary = "Synced to Apple Health"
+        monitor.recordFreshSync()
+        pushWidgetSnapshot()
+        appendLog("Apple Shortcuts finished importing batch to Apple Health.")
+    }
+
     func resetShortcutWatermark() {
         ShortcutHealthExporter.resetWatermarks(deviceId: activeDeviceId)
-        lastShortcutExportSummary = "Watermark reset (next export: 7 days)"
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
+        _ = try? ShortcutHealthExporter.clearPendingFile(
+            directory: docs,
+            family: activeFamily,
+            exportHrvAsRmssd: exportHrvAsRmssd
+        )
+        lastShortcutExportSummary = "Watermark reset (next: 24h HR + 7d vitals)"
         appendLog("Reset Shortcuts export watermark for \(activeDeviceId).")
     }
 
@@ -606,6 +691,7 @@ final class SyncCoordinator: ObservableObject {
             deepSleepHrvOnly: deepSleepHrvOnly,
             exportHrvAsRmssd: exportHrvAsRmssd,
             includeSleep: includeSleep,
+            includeSpo2: includeSpo2,
             includeBodyTemp: includeBodyTemp,
             includeWorkouts: includeWorkouts,
             liveCadenceSeconds: liveCadence.rawValue
@@ -704,7 +790,7 @@ final class SyncCoordinator: ObservableObject {
         let fromDate = Calendar.current.date(byAdding: .day, value: -7, to: Date()) ?? Date()
         let from = BevelHealthKitWriter.dayString(fromDate)
         let rows = (try? await store.dailyMetrics(deviceId: activeComputedDeviceId, from: from, to: to)) ?? []
-        latestDaily = rows.last
+        latestDaily = Spo2Scoring.resolveDashboardDaily(days: rows)
         // Seed the live rhythm ribbon with recent 1-minute HR buckets so the chart isn't empty on launch
         let nowTs = Int(Date().timeIntervalSince1970)
         if liveHRHistory.isEmpty,
