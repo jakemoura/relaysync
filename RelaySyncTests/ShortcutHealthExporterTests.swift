@@ -1047,14 +1047,14 @@ final class ShortcutHealthExporterTests: XCTestCase {
         )
         XCTAssertEqual(rejected, .manualOnly)
 
-        // 4. Default configured iCloud Shortcut URL resolves cleanly to the fixed SpO2 link
+        // 4. Default configured iCloud Shortcut URL resolves cleanly to the universal v1.4.2 link
         XCTAssertEqual(
             ShortcutHealthExporter.iCloudShortcutURLString,
-            "https://www.icloud.com/shortcuts/a1b06d8a91984cf594bfeb1a881c031c"
+            "https://www.icloud.com/shortcuts/0fbc4aa7e9334052aa0fb755e319c12f"
         )
         XCTAssertEqual(
             ShortcutHealthExporter.resolveInstallDestination(tempDirectory: tempDir),
-            .iCloudURL(URL(string: "https://www.icloud.com/shortcuts/a1b06d8a91984cf594bfeb1a881c031c")!)
+            .iCloudURL(URL(string: "https://www.icloud.com/shortcuts/0fbc4aa7e9334052aa0fb755e319c12f")!)
         )
     }
 }

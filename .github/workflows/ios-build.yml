@@ -1,9 +1,6 @@
 name: Build Unsigned Sideload IPA
 
 on:
-  push:
-    branches: ["release/**"]
-    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 

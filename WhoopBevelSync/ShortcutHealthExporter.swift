@@ -113,7 +113,7 @@ enum ShortcutHealthExporter {
     /// 1-tap iCloud Shortcut share link (`https://www.icloud.com/shortcuts/...`).
     /// Tapping "Install RelaySync Import Shortcut" jumps straight into Apple Shortcuts' Add screen.
     /// Falls back to the bundled Apple-signed `RelaySyncImport.shortcut` if cleared.
-    static let iCloudShortcutURLString: String? = "https://www.icloud.com/shortcuts/a1b06d8a91984cf594bfeb1a881c031c"
+    static let iCloudShortcutURLString: String? = "https://www.icloud.com/shortcuts/0fbc4aa7e9334052aa0fb755e319c12f"
 
     enum InstallDestination: Equatable {
         case iCloudURL(URL)

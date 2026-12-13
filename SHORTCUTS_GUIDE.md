@@ -21,7 +21,7 @@ You **don't** have to build the Shortcut actions by hand:
 
 1. Open RelaySync **Settings → Apple Health Sync → 3-Step Shortcut Setup** and tap **`Install RelaySyncImport`** *(or import the signed `.shortcut` attached to [GitHub Releases](../../releases))*.
 2. **Tapping `Run Sync` inside RelaySync works immediately with zero folder setup** — RelaySync passes your exported JSON directly to `RelaySyncImport` and clears the pending batch once Apple Shortcuts confirms completion.
-3. *(Optional — for hands-free `"When Bevel is Opened"` background sync):* When Apple Shortcuts asks for a folder on import, select **`On My iPhone → RelaySync`** *(RelaySync pre-creates `relaysync_sync.json` automatically on first launch)*.
+3. *(Optional — for hands-free `"When Bevel is Opened"` background sync):* In Apple Shortcuts, tap **`•••`** on **`RelaySyncImport`**, scroll to **`Get file from Shortcuts`** inside **`Otherwise`**, tap **`Shortcuts`**, and select **`On My iPhone → RelaySync`** *(RelaySync pre-creates `relaysync_sync.json` automatically on first launch)*.
 4. Tap **Run Sync** once and choose **Allow** for all 8 Apple Health metrics (`Heart Rate`, `Heart Rate Variability`, `Resting Heart Rate`, `Blood Oxygen`, `Respiratory Rate`, `Steps`, `Body Temperature`, `Sleep`).
    - *Tip:* Enable **Settings → Shortcuts → Advanced → Allow Sharing Large Amounts of Data** for smooth initial imports.
 

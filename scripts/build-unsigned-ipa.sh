@@ -3,19 +3,29 @@ set -euo pipefail
 
 # Builds the single unsigned iOS .ipa for sideloading on macOS.
 # Usage:
-#   ./scripts/build-unsigned-ipa.sh          # Fast local build -> build/RelaySync-v1.4.2-unsigned.ipa
-#   ./scripts/build-unsigned-ipa.sh --test   # Run Python + Simulator XCTests first, then build IPA
+#   ./scripts/build-unsigned-ipa.sh             # Fast ~25s local build -> build/RelaySync-v1.4.2-unsigned.ipa
+#   ./scripts/build-unsigned-ipa.sh --publish   # Fast ~25s local build + publish GitHub Release to jakemoura/relaysync
+#   ./scripts/build-unsigned-ipa.sh --test      # Run Simulator XCTests first, then build IPA (combines with --publish)
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"
 
 RUN_TESTS=false
-if [[ "${1:-}" == "--test" ]]; then
-  RUN_TESTS=true
-fi
+PUBLISH=false
+for arg in "$@"; do
+  case "$arg" in
+    --test) RUN_TESTS=true ;;
+    --publish) PUBLISH=true ;;
+    *) echo "Unknown flag: $arg (supported: --test, --publish)" >&2; exit 1 ;;
+  esac
+done
 
 VER=$(grep -E 'MARKETING_VERSION:' project.yml | head -1 | sed -E 's/.*"([^"]+)".*/\1/')
 BUILD=$(grep -E 'CURRENT_PROJECT_VERSION:' project.yml | head -1 | sed -E 's/.*"([^"]+)".*/\1/')
+
+echo "==> Running fast config & Shortcut contract checks..."
+python3 scripts/test_build_config.py
+python3 scripts/test_generate_shortcut.py
 
 STASH=""
 ENTITLEMENTS_DIR=""
@@ -44,10 +54,6 @@ fi
 xcodegen generate
 
 if $RUN_TESTS; then
-  echo "==> Running Python config & Shortcut contract tests..."
-  python3 scripts/test_build_config.py
-  python3 scripts/test_generate_shortcut.py
-
   echo "==> Running RelaySyncTests on iOS Simulator..."
   SIM_ID=$(xcodebuild -showdestinations -project RelaySync.xcodeproj -scheme RelaySync 2>/dev/null \
     | grep 'platform:iOS Simulator' | grep 'iPhone' | grep -v 'Duo' | head -1 | sed -E 's/.*id:([^,}]+).*/\1/')
@@ -111,3 +117,23 @@ echo ""
 echo "Built RelaySync v${VER} (build ${BUILD}):"
 echo "  $ROOT_DIR/build/RelaySync-v${VER}-unsigned.ipa"
 echo "  (AirDrop to iPhone -> SideStore -> Remove App Extensions)"
+
+if $PUBLISH; then
+  PUBLIC_REPO="${PUBLIC_REPO:-jakemoura/relaysync}"
+  TAG="v${VER}"
+  IPA_OUT="build/RelaySync-${TAG}-unsigned.ipa"
+  ASSETS=("$IPA_OUT")
+  if command -v shortcuts >/dev/null 2>&1; then
+    echo "==> Signing RelaySyncImport.shortcut with macOS shortcuts CLI..."
+    if shortcuts sign --mode anyone --input Shortcuts/RelaySyncImport.unsigned.shortcut --output build/RelaySyncImport.shortcut; then
+      ASSETS+=("build/RelaySyncImport.shortcut")
+    fi
+  fi
+  echo "==> Publishing GitHub Release ${TAG} to ${PUBLIC_REPO}..."
+  if gh release view "$TAG" --repo "$PUBLIC_REPO" >/dev/null 2>&1; then
+    gh release upload "$TAG" "${ASSETS[@]}" --repo "$PUBLIC_REPO" --clobber
+  else
+    gh release create "$TAG" "${ASSETS[@]}" --repo "$PUBLIC_REPO" --target main --title "RelaySync ${TAG}" --generate-notes
+  fi
+  echo "==> Published https://github.com/${PUBLIC_REPO}/releases/tag/${TAG}"
+fi

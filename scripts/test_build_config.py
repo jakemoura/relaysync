@@ -82,9 +82,13 @@ class ProductionBuildConfigTests(unittest.TestCase):
         self.assertIn("RelaySync-v${VER}-unsigned.ipa", ipa_script)
         self.assertIn("python3 scripts/test_build_config.py", ipa_script)
         self.assertIn("--test", ipa_script)
+        self.assertIn("--publish", ipa_script)
+        self.assertIn('PUBLIC_REPO="${PUBLIC_REPO:-jakemoura/relaysync}"', ipa_script)
 
         qa_script = (ROOT / "scripts/qa-and-release.sh").read_text(encoding="utf-8")
         self.assertIn('IPA_OUT="build/RelaySync-${TAG}-unsigned.ipa"', qa_script)
+        self.assertIn('PUBLIC_REPO="${PUBLIC_REPO:-jakemoura/relaysync}"', qa_script)
+        self.assertIn('--repo "$PUBLIC_REPO"', qa_script)
         self.assertIn("grep -v 'Duo'", qa_script)
 
         sim_script = (ROOT / "scripts/preview-sim.sh").read_text(encoding="utf-8")
@@ -92,6 +96,7 @@ class ProductionBuildConfigTests(unittest.TestCase):
 
         workflow_text = (ROOT / ".github/workflows/ios-build.yml").read_text(encoding="utf-8")
         self.assertNotIn('branches: ["dev"]', workflow_text)
+        self.assertNotIn('branches: ["release/**"]', workflow_text)
         self.assertIn("python3 scripts/test_build_config.py -v", workflow_text)
         self.assertIn("RelaySync-v${{ steps.ver.outputs.version }}-unsigned.ipa", workflow_text)
         self.assertIn("RelaySync-v${{ steps.ver.outputs.version }}-b${{ steps.ver.outputs.build }}-unsigned-ipa", workflow_text)
@@ -141,9 +146,10 @@ class ProductionBuildConfigTests(unittest.TestCase):
     def test_clean_apple_health_sync_ui_and_updated_shortcuts_guide(self):
         exporter_text = (ROOT / "WhoopBevelSync/ShortcutHealthExporter.swift").read_text(encoding="utf-8")
         self.assertIn(
-            'static let iCloudShortcutURLString: String? = "https://www.icloud.com/shortcuts/a1b06d8a91984cf594bfeb1a881c031c"',
+            'static let iCloudShortcutURLString: String? = "https://www.icloud.com/shortcuts/0fbc4aa7e9334052aa0fb755e319c12f"',
             exporter_text,
         )
+        self.assertNotIn("a1b06d8a91984cf594bfeb1a881c031c", exporter_text)
         self.assertNotIn("46de7b2caa65431eb151fe542471be1b", exporter_text)
         self.assertNotIn("c18d77d652214a8287d2027325529693", exporter_text)
 
@@ -151,6 +157,8 @@ class ProductionBuildConfigTests(unittest.TestCase):
         self.assertNotIn("46de7b2caa65431eb151fe542471be1b", guide_text)
         self.assertNotIn("Unknown Variable", guide_text)
         self.assertNotIn("temporary diagnostic build", guide_text)
+        self.assertNotIn("When Apple Shortcuts asks for a folder on import", guide_text)
+        self.assertIn("Get file from Shortcuts", guide_text)
         self.assertIn("Run Sync", guide_text)
 
         settings_text = (ROOT / "WhoopBevelSync/SettingsView.swift").read_text(encoding="utf-8")
@@ -171,6 +179,8 @@ class ProductionBuildConfigTests(unittest.TestCase):
         self.assertIn("Step 1", tutorial_text)
         self.assertIn("Step 2", tutorial_text)
         self.assertIn("Step 3", tutorial_text)
+        self.assertNotIn("pick On My iPhone → RelaySync if asked", tutorial_text)
+        self.assertIn("tap Shortcuts in Get File → On My iPhone → RelaySync", tutorial_text)
         self.assertIn("DisclosureGroup", tutorial_text)
         self.assertIn(".toolbarBackground(.automatic, for: .navigationBar)", tutorial_text)
         self.assertIn("isRunningShortcut", tutorial_text)

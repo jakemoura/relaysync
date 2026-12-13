@@ -257,7 +257,7 @@ struct ShortcutsTutorialView: View {
                 Image(systemName: "folder.fill")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(DesignTokens.signalTeal)
-                Text("Run Sync works automatically. For Bevel auto-sync, pick On My iPhone → RelaySync if asked.")
+                Text("Run Sync works automatically. For Bevel auto-sync, open RelaySyncImport and tap Shortcuts in Get File → On My iPhone → RelaySync.")
                     .font(DesignTokens.microFont)
                     .foregroundStyle(DesignTokens.inkSecondary)
                     .fixedSize(horizontal: false, vertical: true)

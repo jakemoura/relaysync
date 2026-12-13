@@ -1,5 +1,6 @@
 # Secrets & local signing overrides
 Config/BundleIdSecrets.xcconfig
+WhoopBevelSync/Resources/RelaySyncImport.shortcut
 
 # Generated Xcode project & build artifacts
 RelaySync.xcodeproj/

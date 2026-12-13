@@ -64,15 +64,16 @@ cp build/RelaySync-unsigned.ipa "$IPA_OUT"
 echo "==> Built: $ROOT_DIR/$IPA_OUT"
 
 if $PUBLISH; then
-  echo "==> Publishing GitHub Release ${TAG}..."
+  PUBLIC_REPO="${PUBLIC_REPO:-jakemoura/relaysync}"
+  echo "==> Publishing GitHub Release ${TAG} to ${PUBLIC_REPO}..."
   ASSETS=("$IPA_OUT")
   if [[ -f build/RelaySyncImport.shortcut ]]; then
     ASSETS+=(build/RelaySyncImport.shortcut)
   fi
-  if gh release view "$TAG" >/dev/null 2>&1; then
-    gh release upload "$TAG" "${ASSETS[@]}" --clobber
+  if gh release view "$TAG" --repo "$PUBLIC_REPO" >/dev/null 2>&1; then
+    gh release upload "$TAG" "${ASSETS[@]}" --repo "$PUBLIC_REPO" --clobber
   else
-    gh release create "$TAG" "${ASSETS[@]}" --title "$TAG" --generate-notes
+    gh release create "$TAG" "${ASSETS[@]}" --repo "$PUBLIC_REPO" --target main --title "RelaySync ${TAG}" --generate-notes
   fi
-  echo "==> Published ${TAG} with ${ASSETS[*]}!"
+  echo "==> Published https://github.com/${PUBLIC_REPO}/releases/tag/${TAG}"
 fi
