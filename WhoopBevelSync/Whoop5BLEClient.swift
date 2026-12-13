@@ -421,7 +421,11 @@ final class Whoop5BLEClient: NSObject, ObservableObject {
 
     // MARK: - Frame handling
 
-    private func handleProtocolNotification(_ bytes: [UInt8], from uuid: CBUUID) {
+    func handleProtocolNotification(
+        _ bytes: [UInt8],
+        from uuid: CBUUID,
+        wallNow: Int = Int(Date().timeIntervalSince1970)
+    ) {
         let family = detectedFamily
         let reassembler = reassemblers[uuid] ?? {
             let r = Reassembler(family: family)
@@ -431,7 +435,6 @@ final class Whoop5BLEClient: NSObject, ObservableObject {
         let frames = reassembler.feed(bytes)
         guard !frames.isEmpty else { return }
         lastFrameAt = Date()
-        let wallNow = Int(Date().timeIntervalSince1970)
 
         for frame in frames {
             let parsed = parseFrame(frame, family: family)
@@ -497,7 +500,10 @@ final class Whoop5BLEClient: NSObject, ObservableObject {
             }
 
             // 3. Live REALTIME_DATA / EVENT / COMMAND_RESPONSE
-            let liveStreams = extractStreams([parsed], deviceClockRef: wallNow, wallClockRef: wallNow, family: family)
+            // WHOOP 4.0 REALTIME_DATA carries strap-uptime seconds (< 1_000_000_000), whereas WHOOP 5.0 / MG carries real Unix seconds.
+            let rawTs = parsed.parsed["timestamp"]?.intValue
+            let liveDeviceClockRef = (rawTs != nil && rawTs! > 0 && rawTs! < 1_000_000_000) ? rawTs! : wallNow
+            let liveStreams = extractStreams([parsed], deviceClockRef: liveDeviceClockRef, wallClockRef: wallNow, family: family)
             if let lastBatt = liveStreams.battery.last?.soc {
                 batteryPct = Int(lastBatt.rounded())
             }

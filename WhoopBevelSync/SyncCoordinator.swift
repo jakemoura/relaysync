@@ -129,6 +129,8 @@ final class SyncCoordinator: ObservableObject {
     private var liveHRBuffer: [HRSample] = []
     private var liveRRBuffer: [RRInterval] = []
     private var rollingRRWindow: [Double] = []
+    private var lastLiveHRSecond: Int?
+    private var lastStandardRRSecond: Int?
     private var liveFlushTimer: Timer?
     private var previewMockTimer: Timer?
     private var cancellables = Set<AnyCancellable>()
@@ -316,14 +318,14 @@ final class SyncCoordinator: ObservableObject {
             self.monitor.recordFreshSync()
             if bpm >= 30, bpm <= 230, contact != .supportedNotDetected {
                 self.liveHRBuffer.append(HRSample(ts: ts, bpm: bpm))
-                self.liveHRHistory.append(bpm)
-                if self.liveHRHistory.count > 48 {
-                    self.liveHRHistory.removeFirst(self.liveHRHistory.count - 48)
-                }
-                self.alarm.ingestLiveTelemetry(now: Date(timeIntervalSince1970: TimeInterval(ts)), bpm: bpm, rmssdMs: self.rollingRmssdMs)
+                self.recordLiveHRSample(ts: ts, bpm: bpm)
             }
             let rrChannel = StrapProtocolAdapter.standardHRSourceChannel(for: self.activeFamily)
-            for ms in rrMs {
+            let validRRs = rrMs.filter { (300...2000).contains($0) }
+            if !validRRs.isEmpty {
+                self.lastStandardRRSecond = ts
+            }
+            for ms in validRRs {
                 self.liveRRBuffer.append(RRInterval(ts: ts, rrMs: ms, srcChannel: rrChannel))
                 self.rollingRRWindow.append(Double(ms))
             }
@@ -339,8 +341,14 @@ final class SyncCoordinator: ObservableObject {
 
         ble.onLiveStreams = { [weak self] streams in
             guard let self else { return }
+            if !streams.hr.isEmpty || !streams.rr.isEmpty {
+                self.monitor.recordFreshSync()
+            }
             if !streams.rr.isEmpty {
                 for r in streams.rr where (300...2000).contains(r.rrMs) {
+                    if let lastStd = self.lastStandardRRSecond, abs(r.ts - lastStd) <= 2 {
+                        continue
+                    }
                     self.rollingRRWindow.append(Double(r.rrMs))
                 }
                 if self.rollingRRWindow.count > 120 {
@@ -352,8 +360,11 @@ final class SyncCoordinator: ObservableObject {
                     self.rollingSdnnMs = res.sdnn
                 }
             }
-            Task { @MainActor in
-                await self.persistStreams(streams)
+            for sample in streams.hr {
+                self.recordLiveHRSample(ts: sample.ts, bpm: sample.bpm)
+            }
+            Task { @MainActor [weak self] in
+                await self?.persistStreams(streams)
             }
         }
 
@@ -370,6 +381,23 @@ final class SyncCoordinator: ObservableObject {
     }
 
     // MARK: - Live Flush Timer
+
+    private func recordLiveHRSample(ts: Int, bpm: Int) {
+        guard (30...230).contains(bpm) else { return }
+        if let lastTs = lastLiveHRSecond, ts <= lastTs, (lastTs - ts) <= 60 {
+            return
+        }
+        lastLiveHRSecond = ts
+        liveHRHistory.append(bpm)
+        if liveHRHistory.count > 48 {
+            liveHRHistory.removeFirst(liveHRHistory.count - 48)
+        }
+        alarm.ingestLiveTelemetry(
+            now: Date(timeIntervalSince1970: TimeInterval(ts)),
+            bpm: bpm,
+            rmssdMs: rollingRmssdMs
+        )
+    }
 
     private func restartLiveFlushTimer() {
         liveFlushTimer?.invalidate()
@@ -529,6 +557,7 @@ final class SyncCoordinator: ObservableObject {
         if !allWorkouts.isEmpty {
             _ = try? await store.upsertWorkouts(allWorkouts, deviceId: compId)
         }
+        await seedLiveHRHistoryIfNeeded()
 
         if health.syncRoute == .shortcuts {
             _ = await exportForShortcuts(trigger: .fullSync)
@@ -791,12 +820,32 @@ final class SyncCoordinator: ObservableObject {
         let from = BevelHealthKitWriter.dayString(fromDate)
         let rows = (try? await store.dailyMetrics(deviceId: activeComputedDeviceId, from: from, to: to)) ?? []
         latestDaily = Spo2Scoring.resolveDashboardDaily(days: rows)
-        // Seed the live rhythm ribbon with recent 1-minute HR buckets so the chart isn't empty on launch
+        await seedLiveHRHistoryIfNeeded()
+    }
+
+    private func seedLiveHRHistoryIfNeeded() async {
+        guard liveHRHistory.count < 2, let store else { return }
         let nowTs = Int(Date().timeIntervalSince1970)
-        if liveHRHistory.isEmpty,
-           let recentBuckets = try? await store.hrBuckets(deviceId: activeDeviceId, from: nowTs - 3600, to: nowTs, bucketSeconds: 60),
-           !recentBuckets.isEmpty {
-            liveHRHistory = recentBuckets.suffix(48).map { Int($0.bpm.rounded()) }
+        if let recent1Hz = try? await store.hrBuckets(
+            deviceId: activeDeviceId,
+            from: nowTs - 600,
+            to: nowTs + 5,
+            bucketSeconds: 1
+        ), recent1Hz.count >= 2 {
+            let recentSlice = Array(recent1Hz.suffix(48))
+            liveHRHistory = recentSlice.map { Int($0.bpm.rounded()) }
+            if let newest = recentSlice.last {
+                lastLiveHRSecond = max(lastLiveHRSecond ?? newest.ts, newest.ts)
+            }
+            return
+        }
+        if let recentMinutes = try? await store.hrBuckets(
+            deviceId: activeDeviceId,
+            from: nowTs - 12 * 3600,
+            to: nowTs + 5,
+            bucketSeconds: 60
+        ), !recentMinutes.isEmpty {
+            liveHRHistory = Array(recentMinutes.suffix(48)).map { Int($0.bpm.rounded()) }
         }
     }
 
