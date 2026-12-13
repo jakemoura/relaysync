@@ -95,7 +95,7 @@ cp Config/BundleIdSecrets.example.xcconfig Config/BundleIdSecrets.xcconfig
 xcodegen generate
 open RelaySync.xcodeproj
 ```
-Select your Team under **Signing & Capabilities** for both `RelaySync` and `RelaySyncWidget`, then run (**⌘R**). See [`TESTFLIGHT.md`](TESTFLIGHT.md) for TestFlight upload instructions.
+Select your Team under **Signing & Capabilities** for both `RelaySync` and `RelaySyncWidget`, then run (**⌘R**).
 
 ---
 
