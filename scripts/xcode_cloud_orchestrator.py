@@ -333,7 +333,7 @@ def discover_workflow_id_by_name(client: AscClient, app_id: str, action_kind: st
 
 def resolve_git_ref_id(client: AscClient, repo_id: str, target_canonical_ref: str, retries: int = 4, delay_sec: float = 5.0) -> str:
     for attempt in range(retries):
-        next_url: str | None = f"/v1/scmRepositories/{repo_id}/scmGitReferences?limit=200"
+        next_url: str | None = f"/v1/scmRepositories/{repo_id}/gitReferences?limit=200"
         while next_url:
             resp = client.request("GET", next_url)
             for item in resp.get("data") or []:

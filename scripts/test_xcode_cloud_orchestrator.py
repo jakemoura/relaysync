@@ -108,7 +108,7 @@ class XcodeCloudOrchestratorTests(unittest.TestCase):
                 ),
                 (
                     "GET",
-                    "/v1/scmRepositories/repo-1/scmGitReferences",
+                    "/v1/scmRepositories/repo-1/gitReferences",
                     {"data": [{"id": "ref-main", "attributes": {"canonicalName": "refs/heads/main"}}]},
                 ),
                 (
@@ -176,7 +176,7 @@ class XcodeCloudOrchestratorTests(unittest.TestCase):
                 ),
                 (
                     "GET",
-                    "/v1/scmRepositories/repo-1/scmGitReferences",
+                    "/v1/scmRepositories/repo-1/gitReferences",
                     {"data": [{"id": "ref-pr", "attributes": {"canonicalName": "refs/heads/feat/health"}}]},
                 ),
                 (
@@ -229,7 +229,7 @@ class XcodeCloudOrchestratorTests(unittest.TestCase):
                 ),
                 (
                     "GET",
-                    "/v1/scmRepositories/repo-1/scmGitReferences",
+                    "/v1/scmRepositories/repo-1/gitReferences",
                     {"data": [{"id": "ref-dev", "attributes": {"canonicalName": "refs/heads/dev"}}]},
                 ),
                 ("POST", "/v1/ciBuildRuns", {"data": {"id": "run-fail", "attributes": {"number": 8}}}),
