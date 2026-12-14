@@ -1,0 +1,813 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		077F13DE26B5C9F49D0BF17E /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B89515C832E7F944FAA79223 /* ContentView.swift */; };
+		0C3EE61F50ECC8D1D84D887A /* StandardHeartRate.swift in Sources */ = {isa = PBXBuildFile; fileRef = F72BD9BA761001C53E80C6CD /* StandardHeartRate.swift */; };
+		0E034820CC387DC54CF4453B /* SmartAlarmPlannerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 22DFBD01C79D5375374067AC /* SmartAlarmPlannerTests.swift */; };
+		14F2202FFF6A6A8905E9D4AA /* HRVExportPlanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 21FE9BF33D228069EA4E0397 /* HRVExportPlanner.swift */; };
+		150EBC0656377A65A9B33791 /* StrandAnalytics in Frameworks */ = {isa = PBXBuildFile; productRef = CA878D21A898AB6BD2030204 /* StrandAnalytics */; };
+		2C1B404CDC22A78639419A55 /* HRVExportPlannerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ADC5A8DCA33F8F677F36E09B /* HRVExportPlannerTests.swift */; };
+		2DD31D5A29D2D64D24C4BCAE /* WhoopBevelSyncApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 55C6DD8FBA6478AE6C49B13D /* WhoopBevelSyncApp.swift */; };
+		3253B521E8B1AEDB2C068342 /* RelaySyncAppIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 111056145B1D39A4C9CECB16 /* RelaySyncAppIntents.swift */; };
+		3CC6A7C6CFE05AD51FE5926B /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A544777C5C916AF05866BD22 /* SettingsView.swift */; };
+		44779D54BAC9494D1385CC54 /* OnboardingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 997CBDA9BADBD8FDB1106E4A /* OnboardingView.swift */; };
+		456987CAC041EECB91933073 /* HealthSyncRoute.swift in Sources */ = {isa = PBXBuildFile; fileRef = BCC1CB6BEF127E6080D6CCC8 /* HealthSyncRoute.swift */; };
+		53D0C9886E330B1C1C1DB575 /* StrandImport in Frameworks */ = {isa = PBXBuildFile; productRef = 1AD6666079B0B191485AC17E /* StrandImport */; };
+		555F926AE4F27E03746C9592 /* WhoopProtocol in Frameworks */ = {isa = PBXBuildFile; productRef = 3809A42F263A61E307D6A874 /* WhoopProtocol */; };
+		5A6C307DFA6CB6DC7A6E7D7E /* SmartAlarmView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C5E38F3BE9ED67F5BD68558 /* SmartAlarmView.swift */; };
+		5C7A7056B347C7DB59DE6CC3 /* HealthSyncRouteTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2B749F83E061B53D2D861FB /* HealthSyncRouteTests.swift */; };
+		5C9DDAACDC8820704DDEEEE0 /* WhoopProtocol in Frameworks */ = {isa = PBXBuildFile; productRef = 03D0B35700025A330B0CCF45 /* WhoopProtocol */; };
+		660202274EE875B50F45200F /* RelaySyncWidget.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = C9DC02000E9A376F9E541071 /* RelaySyncWidget.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		6D3BE9848CA8BA2BF76F4D2C /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = D13D13FF28C099D7D61B0CCB /* PrivacyInfo.xcprivacy */; };
+		6E81F3B5B8C4B924E090F8F7 /* WhoopStore in Frameworks */ = {isa = PBXBuildFile; productRef = AE8BC0954942550A1146C42A /* WhoopStore */; };
+		89499E3708452D6BA7100DE1 /* DesignTokens.swift in Sources */ = {isa = PBXBuildFile; fileRef = FAD0FC5D3466640F3AB89591 /* DesignTokens.swift */; };
+		8CC0621AF140B60989E03EDB /* SyncCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18E4EF3AF300B3D0EEA22497 /* SyncCoordinator.swift */; };
+		946095C48A262A326B5A9978 /* BevelHealthKitWriter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 42A13A56A157122C12416087 /* BevelHealthKitWriter.swift */; };
+		95F942AAB26A9B9262C9B61C /* ShortcutHealthExporterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0FAAF7B8C3D813174062A04E /* ShortcutHealthExporterTests.swift */; };
+		9C892E1C03E1661D22B4E770 /* SmartAlarmPlanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = F522EB37CDAF40ED3E59A449 /* SmartAlarmPlanner.swift */; };
+		9E09C8612F442AF4D18F9E67 /* Spo2ScoringTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 60B93B6C2D1862311F6D0FE8 /* Spo2ScoringTests.swift */; };
+		9E465E1C6106623F9847B442 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 734621D0EB638A303E52ACA1 /* Assets.xcassets */; };
+		A096BF0B019F6D2D876C2970 /* ShortcutsTutorialView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E4F029675E9029DBA3FBE4F /* ShortcutsTutorialView.swift */; };
+		AC606FD596908BC0E1309224 /* Whoop5BLEClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1736E3041896E3EDF8AA7FC /* Whoop5BLEClient.swift */; };
+		B314632F3CAA172F4D3D363C /* SmartAlarmController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0C595F2DA997BA96462FE53E /* SmartAlarmController.swift */; };
+		B447EF365C1ADBC6F1E9ED20 /* ShortcutHealthExporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0CDF7FBB822EF0251CB9037B /* ShortcutHealthExporter.swift */; };
+		B8C72CA42DE33F03709C537D /* StrapDetectionAndOnboardingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9D1F619327EAC3A235DAD298 /* StrapDetectionAndOnboardingTests.swift */; };
+		BC573B00A80151259A095AC1 /* SharedWidgetState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9993C5D48F68660C9796201B /* SharedWidgetState.swift */; };
+		C056FB7AF11C50E9EB259D3C /* StrapProtocolAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6CCC79004CFC003C84BC5EB1 /* StrapProtocolAdapter.swift */; };
+		C05A8F850BEEBA1BB751190D /* StrapMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4BF423D4174A880CBB1D59FE /* StrapMonitor.swift */; };
+		C12663A73EA36D4261D08EE1 /* DiagnosticExporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F6CCC53BCC2529D08CDB961 /* DiagnosticExporter.swift */; };
+		C697B3B4BECF508D0F8AF6B2 /* SharedWidgetState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9993C5D48F68660C9796201B /* SharedWidgetState.swift */; };
+		D9C15BAFA62B068E742CAE93 /* Spo2Scoring.swift in Sources */ = {isa = PBXBuildFile; fileRef = 203C049455B9C957CABCEE7B /* Spo2Scoring.swift */; };
+		DBEBCE3488CFCBD8596BE049 /* CardiacTelemetryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E96F29D26847778BBD82C5E5 /* CardiacTelemetryView.swift */; };
+		EB7A40F866F194957117F0CA /* LiveHRGraphTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74942C681F85B437F601B293 /* LiveHRGraphTests.swift */; };
+		F0D6EAE153E15887D0422CA9 /* RelaySyncWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CED8BAD40950ACA67513100 /* RelaySyncWidget.swift */; };
+		F2E08C9193B517234EF86358 /* WhoopStore in Frameworks */ = {isa = PBXBuildFile; productRef = 11859FED25ADDADF6C00D0C0 /* WhoopStore */; };
+		FA45C4387AE2FD30F90FEF24 /* StrandAnalytics in Frameworks */ = {isa = PBXBuildFile; productRef = 5FF625F3B69C12B26C143588 /* StrandAnalytics */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		E9B965BEF55B3D7318090741 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 40BD3FBC39FD464508D9B5BF /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 5715CEF868B47656B54ACC0C;
+			remoteInfo = RelaySyncWidget;
+		};
+		ED46E8E47E7F9AFB0FBCCD41 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 40BD3FBC39FD464508D9B5BF /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = DF187474446C6956440FCEED;
+			remoteInfo = RelaySync;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		00F99C8BA262D192768FF349 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				660202274EE875B50F45200F /* RelaySyncWidget.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		05A90C88A0B0F20510983FD6 /* RelaySyncTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = RelaySyncTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		07BBAB0B755E59874A2CF5D1 /* WhoopProtocol */ = {isa = PBXFileReference; lastKnownFileType = folder; name = WhoopProtocol; path = Packages/WhoopProtocol; sourceTree = SOURCE_ROOT; };
+		0C595F2DA997BA96462FE53E /* SmartAlarmController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SmartAlarmController.swift; sourceTree = "<group>"; };
+		0CDF7FBB822EF0251CB9037B /* ShortcutHealthExporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShortcutHealthExporter.swift; sourceTree = "<group>"; };
+		0FAAF7B8C3D813174062A04E /* ShortcutHealthExporterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShortcutHealthExporterTests.swift; sourceTree = "<group>"; };
+		111056145B1D39A4C9CECB16 /* RelaySyncAppIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelaySyncAppIntents.swift; sourceTree = "<group>"; };
+		18E4EF3AF300B3D0EEA22497 /* SyncCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncCoordinator.swift; sourceTree = "<group>"; };
+		203C049455B9C957CABCEE7B /* Spo2Scoring.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Spo2Scoring.swift; sourceTree = "<group>"; };
+		21FE9BF33D228069EA4E0397 /* HRVExportPlanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HRVExportPlanner.swift; sourceTree = "<group>"; };
+		22DFBD01C79D5375374067AC /* SmartAlarmPlannerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SmartAlarmPlannerTests.swift; sourceTree = "<group>"; };
+		3CED8BAD40950ACA67513100 /* RelaySyncWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelaySyncWidget.swift; sourceTree = "<group>"; };
+		3FE566DE920A513E7624B812 /* BundleId.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = BundleId.xcconfig; sourceTree = "<group>"; };
+		42A13A56A157122C12416087 /* BevelHealthKitWriter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BevelHealthKitWriter.swift; sourceTree = "<group>"; };
+		4BF423D4174A880CBB1D59FE /* StrapMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StrapMonitor.swift; sourceTree = "<group>"; };
+		55C6DD8FBA6478AE6C49B13D /* WhoopBevelSyncApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WhoopBevelSyncApp.swift; sourceTree = "<group>"; };
+		564E809528B3D0B65DF068B2 /* WhoopStore */ = {isa = PBXFileReference; lastKnownFileType = folder; name = WhoopStore; path = Packages/WhoopStore; sourceTree = SOURCE_ROOT; };
+		60B93B6C2D1862311F6D0FE8 /* Spo2ScoringTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Spo2ScoringTests.swift; sourceTree = "<group>"; };
+		6CCC79004CFC003C84BC5EB1 /* StrapProtocolAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StrapProtocolAdapter.swift; sourceTree = "<group>"; };
+		6E4F029675E9029DBA3FBE4F /* ShortcutsTutorialView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShortcutsTutorialView.swift; sourceTree = "<group>"; };
+		6F3B35B0B65F7D6FC6E0C279 /* RelaySync.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = RelaySync.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		734621D0EB638A303E52ACA1 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		74942C681F85B437F601B293 /* LiveHRGraphTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveHRGraphTests.swift; sourceTree = "<group>"; };
+		77D3A8F0499CCEC095BA0770 /* StrandAnalytics */ = {isa = PBXFileReference; lastKnownFileType = folder; name = StrandAnalytics; path = Packages/StrandAnalytics; sourceTree = SOURCE_ROOT; };
+		997CBDA9BADBD8FDB1106E4A /* OnboardingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingView.swift; sourceTree = "<group>"; };
+		9993C5D48F68660C9796201B /* SharedWidgetState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedWidgetState.swift; sourceTree = "<group>"; };
+		9C5E38F3BE9ED67F5BD68558 /* SmartAlarmView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SmartAlarmView.swift; sourceTree = "<group>"; };
+		9D1F619327EAC3A235DAD298 /* StrapDetectionAndOnboardingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StrapDetectionAndOnboardingTests.swift; sourceTree = "<group>"; };
+		9F6CCC53BCC2529D08CDB961 /* DiagnosticExporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiagnosticExporter.swift; sourceTree = "<group>"; };
+		A544777C5C916AF05866BD22 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		ADC5A8DCA33F8F677F36E09B /* HRVExportPlannerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HRVExportPlannerTests.swift; sourceTree = "<group>"; };
+		B1736E3041896E3EDF8AA7FC /* Whoop5BLEClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Whoop5BLEClient.swift; sourceTree = "<group>"; };
+		B89515C832E7F944FAA79223 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+		BCC1CB6BEF127E6080D6CCC8 /* HealthSyncRoute.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthSyncRoute.swift; sourceTree = "<group>"; };
+		C7496B933C402D7240DD49A0 /* StrandImport */ = {isa = PBXFileReference; lastKnownFileType = folder; name = StrandImport; path = Packages/StrandImport; sourceTree = SOURCE_ROOT; };
+		C9DC02000E9A376F9E541071 /* RelaySyncWidget.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = RelaySyncWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		D13D13FF28C099D7D61B0CCB /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		D2B749F83E061B53D2D861FB /* HealthSyncRouteTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthSyncRouteTests.swift; sourceTree = "<group>"; };
+		D5B435DBDA0D5D276E32B086 /* OuraProtocol */ = {isa = PBXFileReference; lastKnownFileType = folder; name = OuraProtocol; path = Packages/OuraProtocol; sourceTree = SOURCE_ROOT; };
+		E96F29D26847778BBD82C5E5 /* CardiacTelemetryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CardiacTelemetryView.swift; sourceTree = "<group>"; };
+		F522EB37CDAF40ED3E59A449 /* SmartAlarmPlanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SmartAlarmPlanner.swift; sourceTree = "<group>"; };
+		F72BD9BA761001C53E80C6CD /* StandardHeartRate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StandardHeartRate.swift; sourceTree = "<group>"; };
+		FAD0FC5D3466640F3AB89591 /* DesignTokens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesignTokens.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		008DCE249945DDFCC469FAC3 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				555F926AE4F27E03746C9592 /* WhoopProtocol in Frameworks */,
+				6E81F3B5B8C4B924E090F8F7 /* WhoopStore in Frameworks */,
+				150EBC0656377A65A9B33791 /* StrandAnalytics in Frameworks */,
+				53D0C9886E330B1C1C1DB575 /* StrandImport in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		33F2163F3AC9017CCAD26A40 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				5C9DDAACDC8820704DDEEEE0 /* WhoopProtocol in Frameworks */,
+				F2E08C9193B517234EF86358 /* WhoopStore in Frameworks */,
+				FA45C4387AE2FD30F90FEF24 /* StrandAnalytics in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		0E117EEC3C0927044054F645 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				6F3B35B0B65F7D6FC6E0C279 /* RelaySync.app */,
+				05A90C88A0B0F20510983FD6 /* RelaySyncTests.xctest */,
+				C9DC02000E9A376F9E541071 /* RelaySyncWidget.appex */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		116241B8C8FF719487898E25 /* RelaySyncTests */ = {
+			isa = PBXGroup;
+			children = (
+				D2B749F83E061B53D2D861FB /* HealthSyncRouteTests.swift */,
+				ADC5A8DCA33F8F677F36E09B /* HRVExportPlannerTests.swift */,
+				74942C681F85B437F601B293 /* LiveHRGraphTests.swift */,
+				0FAAF7B8C3D813174062A04E /* ShortcutHealthExporterTests.swift */,
+				22DFBD01C79D5375374067AC /* SmartAlarmPlannerTests.swift */,
+				60B93B6C2D1862311F6D0FE8 /* Spo2ScoringTests.swift */,
+				9D1F619327EAC3A235DAD298 /* StrapDetectionAndOnboardingTests.swift */,
+			);
+			path = RelaySyncTests;
+			sourceTree = "<group>";
+		};
+		324BC2E4B377C23FC6F7E68C /* RelaySyncWidget */ = {
+			isa = PBXGroup;
+			children = (
+				3CED8BAD40950ACA67513100 /* RelaySyncWidget.swift */,
+			);
+			path = RelaySyncWidget;
+			sourceTree = "<group>";
+		};
+		665032752584701A3711669B = {
+			isa = PBXGroup;
+			children = (
+				D5009D2A0EF17F1B5612CAAB /* Config */,
+				F7780A5DD83D3B5A08EBD5F5 /* Packages */,
+				116241B8C8FF719487898E25 /* RelaySyncTests */,
+				324BC2E4B377C23FC6F7E68C /* RelaySyncWidget */,
+				A7B45BD2184978F885B1816C /* WhoopBevelSync */,
+				0E117EEC3C0927044054F645 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		80628A51343B0954297B813C /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				734621D0EB638A303E52ACA1 /* Assets.xcassets */,
+				D13D13FF28C099D7D61B0CCB /* PrivacyInfo.xcprivacy */,
+			);
+			path = Resources;
+			sourceTree = "<group>";
+		};
+		A7B45BD2184978F885B1816C /* WhoopBevelSync */ = {
+			isa = PBXGroup;
+			children = (
+				80628A51343B0954297B813C /* Resources */,
+				42A13A56A157122C12416087 /* BevelHealthKitWriter.swift */,
+				E96F29D26847778BBD82C5E5 /* CardiacTelemetryView.swift */,
+				B89515C832E7F944FAA79223 /* ContentView.swift */,
+				FAD0FC5D3466640F3AB89591 /* DesignTokens.swift */,
+				9F6CCC53BCC2529D08CDB961 /* DiagnosticExporter.swift */,
+				BCC1CB6BEF127E6080D6CCC8 /* HealthSyncRoute.swift */,
+				21FE9BF33D228069EA4E0397 /* HRVExportPlanner.swift */,
+				997CBDA9BADBD8FDB1106E4A /* OnboardingView.swift */,
+				111056145B1D39A4C9CECB16 /* RelaySyncAppIntents.swift */,
+				A544777C5C916AF05866BD22 /* SettingsView.swift */,
+				9993C5D48F68660C9796201B /* SharedWidgetState.swift */,
+				0CDF7FBB822EF0251CB9037B /* ShortcutHealthExporter.swift */,
+				6E4F029675E9029DBA3FBE4F /* ShortcutsTutorialView.swift */,
+				0C595F2DA997BA96462FE53E /* SmartAlarmController.swift */,
+				F522EB37CDAF40ED3E59A449 /* SmartAlarmPlanner.swift */,
+				9C5E38F3BE9ED67F5BD68558 /* SmartAlarmView.swift */,
+				203C049455B9C957CABCEE7B /* Spo2Scoring.swift */,
+				F72BD9BA761001C53E80C6CD /* StandardHeartRate.swift */,
+				4BF423D4174A880CBB1D59FE /* StrapMonitor.swift */,
+				6CCC79004CFC003C84BC5EB1 /* StrapProtocolAdapter.swift */,
+				18E4EF3AF300B3D0EEA22497 /* SyncCoordinator.swift */,
+				B1736E3041896E3EDF8AA7FC /* Whoop5BLEClient.swift */,
+				55C6DD8FBA6478AE6C49B13D /* WhoopBevelSyncApp.swift */,
+			);
+			path = WhoopBevelSync;
+			sourceTree = "<group>";
+		};
+		D5009D2A0EF17F1B5612CAAB /* Config */ = {
+			isa = PBXGroup;
+			children = (
+				3FE566DE920A513E7624B812 /* BundleId.xcconfig */,
+			);
+			path = Config;
+			sourceTree = "<group>";
+		};
+		F7780A5DD83D3B5A08EBD5F5 /* Packages */ = {
+			isa = PBXGroup;
+			children = (
+				D5B435DBDA0D5D276E32B086 /* OuraProtocol */,
+				77D3A8F0499CCEC095BA0770 /* StrandAnalytics */,
+				C7496B933C402D7240DD49A0 /* StrandImport */,
+				07BBAB0B755E59874A2CF5D1 /* WhoopProtocol */,
+				564E809528B3D0B65DF068B2 /* WhoopStore */,
+			);
+			path = Packages;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		3B3A056064C59707C7320FC9 /* RelaySyncTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 8914C70C7098A9768721E928 /* Build configuration list for PBXNativeTarget "RelaySyncTests" */;
+			buildPhases = (
+				852C01CCA562089305B07A2E /* Sources */,
+				33F2163F3AC9017CCAD26A40 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				4676A8BF12117326B67177D4 /* PBXTargetDependency */,
+			);
+			name = RelaySyncTests;
+			packageProductDependencies = (
+				03D0B35700025A330B0CCF45 /* WhoopProtocol */,
+				11859FED25ADDADF6C00D0C0 /* WhoopStore */,
+				5FF625F3B69C12B26C143588 /* StrandAnalytics */,
+			);
+			productName = RelaySyncTests;
+			productReference = 05A90C88A0B0F20510983FD6 /* RelaySyncTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		5715CEF868B47656B54ACC0C /* RelaySyncWidget */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C53B8096CCBD550FEE670CBD /* Build configuration list for PBXNativeTarget "RelaySyncWidget" */;
+			buildPhases = (
+				320D539873BC29180D92092F /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = RelaySyncWidget;
+			packageProductDependencies = (
+			);
+			productName = RelaySyncWidget;
+			productReference = C9DC02000E9A376F9E541071 /* RelaySyncWidget.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		DF187474446C6956440FCEED /* RelaySync */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = E0B00A50BD6235E67650B369 /* Build configuration list for PBXNativeTarget "RelaySync" */;
+			buildPhases = (
+				3BBB61D4E1D8A683EFE78AF4 /* Sources */,
+				A50D3DAD3D4A02211D347ACF /* Resources */,
+				008DCE249945DDFCC469FAC3 /* Frameworks */,
+				00F99C8BA262D192768FF349 /* Embed Foundation Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				0DF380AF3FE98925C4CFF730 /* PBXTargetDependency */,
+			);
+			name = RelaySync;
+			packageProductDependencies = (
+				3809A42F263A61E307D6A874 /* WhoopProtocol */,
+				AE8BC0954942550A1146C42A /* WhoopStore */,
+				CA878D21A898AB6BD2030204 /* StrandAnalytics */,
+				1AD6666079B0B191485AC17E /* StrandImport */,
+			);
+			productName = RelaySync;
+			productReference = 6F3B35B0B65F7D6FC6E0C279 /* RelaySync.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		40BD3FBC39FD464508D9B5BF /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					3B3A056064C59707C7320FC9 = {
+						DevelopmentTeam = "$(DEVELOPMENT_TEAM)";
+						ProvisioningStyle = Automatic;
+					};
+					5715CEF868B47656B54ACC0C = {
+						DevelopmentTeam = "$(DEVELOPMENT_TEAM)";
+						ProvisioningStyle = Automatic;
+					};
+					DF187474446C6956440FCEED = {
+						DevelopmentTeam = "$(DEVELOPMENT_TEAM)";
+						ProvisioningStyle = Automatic;
+					};
+				};
+			};
+			buildConfigurationList = 3642D8F3016FB3EA9E91721C /* Build configuration list for PBXProject "RelaySync" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 665032752584701A3711669B;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				3CA7B609DC84385049209926 /* XCLocalSwiftPackageReference "Packages/OuraProtocol" */,
+				9879A4AD111C2F577355A760 /* XCLocalSwiftPackageReference "Packages/StrandAnalytics" */,
+				554E986E99A06C655C5D26CD /* XCLocalSwiftPackageReference "Packages/StrandImport" */,
+				F358E4E535F4CBA443F015E7 /* XCLocalSwiftPackageReference "Packages/WhoopProtocol" */,
+				55AC8972B7A313B8548FEB39 /* XCLocalSwiftPackageReference "Packages/WhoopStore" */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 0E117EEC3C0927044054F645 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				DF187474446C6956440FCEED /* RelaySync */,
+				5715CEF868B47656B54ACC0C /* RelaySyncWidget */,
+				3B3A056064C59707C7320FC9 /* RelaySyncTests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		A50D3DAD3D4A02211D347ACF /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				9E465E1C6106623F9847B442 /* Assets.xcassets in Resources */,
+				6D3BE9848CA8BA2BF76F4D2C /* PrivacyInfo.xcprivacy in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		320D539873BC29180D92092F /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F0D6EAE153E15887D0422CA9 /* RelaySyncWidget.swift in Sources */,
+				C697B3B4BECF508D0F8AF6B2 /* SharedWidgetState.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		3BBB61D4E1D8A683EFE78AF4 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				946095C48A262A326B5A9978 /* BevelHealthKitWriter.swift in Sources */,
+				DBEBCE3488CFCBD8596BE049 /* CardiacTelemetryView.swift in Sources */,
+				077F13DE26B5C9F49D0BF17E /* ContentView.swift in Sources */,
+				89499E3708452D6BA7100DE1 /* DesignTokens.swift in Sources */,
+				C12663A73EA36D4261D08EE1 /* DiagnosticExporter.swift in Sources */,
+				14F2202FFF6A6A8905E9D4AA /* HRVExportPlanner.swift in Sources */,
+				456987CAC041EECB91933073 /* HealthSyncRoute.swift in Sources */,
+				44779D54BAC9494D1385CC54 /* OnboardingView.swift in Sources */,
+				3253B521E8B1AEDB2C068342 /* RelaySyncAppIntents.swift in Sources */,
+				3CC6A7C6CFE05AD51FE5926B /* SettingsView.swift in Sources */,
+				BC573B00A80151259A095AC1 /* SharedWidgetState.swift in Sources */,
+				B447EF365C1ADBC6F1E9ED20 /* ShortcutHealthExporter.swift in Sources */,
+				A096BF0B019F6D2D876C2970 /* ShortcutsTutorialView.swift in Sources */,
+				B314632F3CAA172F4D3D363C /* SmartAlarmController.swift in Sources */,
+				9C892E1C03E1661D22B4E770 /* SmartAlarmPlanner.swift in Sources */,
+				5A6C307DFA6CB6DC7A6E7D7E /* SmartAlarmView.swift in Sources */,
+				D9C15BAFA62B068E742CAE93 /* Spo2Scoring.swift in Sources */,
+				0C3EE61F50ECC8D1D84D887A /* StandardHeartRate.swift in Sources */,
+				C05A8F850BEEBA1BB751190D /* StrapMonitor.swift in Sources */,
+				C056FB7AF11C50E9EB259D3C /* StrapProtocolAdapter.swift in Sources */,
+				8CC0621AF140B60989E03EDB /* SyncCoordinator.swift in Sources */,
+				AC606FD596908BC0E1309224 /* Whoop5BLEClient.swift in Sources */,
+				2DD31D5A29D2D64D24C4BCAE /* WhoopBevelSyncApp.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		852C01CCA562089305B07A2E /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				2C1B404CDC22A78639419A55 /* HRVExportPlannerTests.swift in Sources */,
+				5C7A7056B347C7DB59DE6CC3 /* HealthSyncRouteTests.swift in Sources */,
+				EB7A40F866F194957117F0CA /* LiveHRGraphTests.swift in Sources */,
+				95F942AAB26A9B9262C9B61C /* ShortcutHealthExporterTests.swift in Sources */,
+				0E034820CC387DC54CF4453B /* SmartAlarmPlannerTests.swift in Sources */,
+				9E09C8612F442AF4D18F9E67 /* Spo2ScoringTests.swift in Sources */,
+				B8C72CA42DE33F03709C537D /* StrapDetectionAndOnboardingTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		0DF380AF3FE98925C4CFF730 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 5715CEF868B47656B54ACC0C /* RelaySyncWidget */;
+			targetProxy = E9B965BEF55B3D7318090741 /* PBXContainerItemProxy */;
+		};
+		4676A8BF12117326B67177D4 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = DF187474446C6956440FCEED /* RelaySync */;
+			targetProxy = ED46E8E47E7F9AFB0FBCCD41 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		391E1E4E9FB0B308B25F9AB3 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 3FE566DE920A513E7624B812 /* BundleId.xcconfig */;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 34;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 1.4.3;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_STRICT_CONCURRENCY = minimal;
+				SWIFT_VERSION = 5.9;
+			};
+			name = Debug;
+		};
+		4F4678EFBCB00C3533DB8A5B /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 3FE566DE920A513E7624B812 /* BundleId.xcconfig */;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 34;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 1.4.3;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_STRICT_CONCURRENCY = minimal;
+				SWIFT_VERSION = 5.9;
+			};
+			name = Release;
+		};
+		5E8E0E65533AE0274A21957C /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = WhoopBevelSync/Resources/WhoopBevelSync.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEVELOPMENT_TEAM = "$(DEVELOPMENT_TEAM)";
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = WhoopBevelSync/Resources/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(BUNDLE_ID_PREFIX).app";
+				PRODUCT_MODULE_NAME = RelaySync;
+				PRODUCT_NAME = RelaySync;
+				SDKROOT = iphoneos;
+				STRIP_SWIFT_SYMBOLS = YES;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		730E365BC68F6053023944EA /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				DEVELOPMENT_TEAM = "$(DEVELOPMENT_TEAM)";
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(BUNDLE_ID_PREFIX).tests";
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/RelaySync.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/RelaySync";
+			};
+			name = Release;
+		};
+		7629BAD74A79BBDEC7E39D61 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = WhoopBevelSync/Resources/WhoopBevelSync.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				DEVELOPMENT_TEAM = "$(DEVELOPMENT_TEAM)";
+				ENABLE_TESTABILITY = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = WhoopBevelSync/Resources/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(BUNDLE_ID_PREFIX).app";
+				PRODUCT_MODULE_NAME = RelaySync;
+				PRODUCT_NAME = RelaySync;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		81B7FFC1BE079F07525D7566 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = RelaySyncWidget/RelaySyncWidget.entitlements;
+				DEVELOPMENT_TEAM = "$(DEVELOPMENT_TEAM)";
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = RelaySyncWidget/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(BUNDLE_ID_PREFIX).app.widget";
+				PRODUCT_NAME = RelaySyncWidget;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		84F907DF458D9BECFD91A406 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = RelaySyncWidget/RelaySyncWidget.entitlements;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEVELOPMENT_TEAM = "$(DEVELOPMENT_TEAM)";
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = RelaySyncWidget/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(BUNDLE_ID_PREFIX).app.widget";
+				PRODUCT_NAME = RelaySyncWidget;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				STRIP_SWIFT_SYMBOLS = YES;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		B665EAD28A498140775FC69D /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				DEVELOPMENT_TEAM = "$(DEVELOPMENT_TEAM)";
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(BUNDLE_ID_PREFIX).tests";
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/RelaySync.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/RelaySync";
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		3642D8F3016FB3EA9E91721C /* Build configuration list for PBXProject "RelaySync" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				391E1E4E9FB0B308B25F9AB3 /* Debug */,
+				4F4678EFBCB00C3533DB8A5B /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		8914C70C7098A9768721E928 /* Build configuration list for PBXNativeTarget "RelaySyncTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				B665EAD28A498140775FC69D /* Debug */,
+				730E365BC68F6053023944EA /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		C53B8096CCBD550FEE670CBD /* Build configuration list for PBXNativeTarget "RelaySyncWidget" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				81B7FFC1BE079F07525D7566 /* Debug */,
+				84F907DF458D9BECFD91A406 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		E0B00A50BD6235E67650B369 /* Build configuration list for PBXNativeTarget "RelaySync" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				7629BAD74A79BBDEC7E39D61 /* Debug */,
+				5E8E0E65533AE0274A21957C /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		3CA7B609DC84385049209926 /* XCLocalSwiftPackageReference "Packages/OuraProtocol" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/OuraProtocol;
+		};
+		554E986E99A06C655C5D26CD /* XCLocalSwiftPackageReference "Packages/StrandImport" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/StrandImport;
+		};
+		55AC8972B7A313B8548FEB39 /* XCLocalSwiftPackageReference "Packages/WhoopStore" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/WhoopStore;
+		};
+		9879A4AD111C2F577355A760 /* XCLocalSwiftPackageReference "Packages/StrandAnalytics" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/StrandAnalytics;
+		};
+		F358E4E535F4CBA443F015E7 /* XCLocalSwiftPackageReference "Packages/WhoopProtocol" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/WhoopProtocol;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		03D0B35700025A330B0CCF45 /* WhoopProtocol */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = WhoopProtocol;
+		};
+		11859FED25ADDADF6C00D0C0 /* WhoopStore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = WhoopStore;
+		};
+		1AD6666079B0B191485AC17E /* StrandImport */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = StrandImport;
+		};
+		3809A42F263A61E307D6A874 /* WhoopProtocol */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = WhoopProtocol;
+		};
+		5FF625F3B69C12B26C143588 /* StrandAnalytics */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = StrandAnalytics;
+		};
+		AE8BC0954942550A1146C42A /* WhoopStore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = WhoopStore;
+		};
+		CA878D21A898AB6BD2030204 /* StrandAnalytics */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = StrandAnalytics;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = 40BD3FBC39FD464508D9B5BF /* Project object */;
+}

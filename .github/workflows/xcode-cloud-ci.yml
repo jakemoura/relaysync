@@ -1,0 +1,230 @@
+name: Xcode Cloud CI & Hermes Fallback
+
+on:
+  push:
+    branches: ["main", "dev"]
+    tags: ["v*"]
+  pull_request:
+    branches: ["main", "dev"]
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Routing mode (auto, force-xcode-cloud, force-hermes-fallback)"
+        required: false
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - force-xcode-cloud
+          - force-hermes-fallback
+      action_kind:
+        description: "Action kind override (auto, test, archive)"
+        required: false
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - test
+          - archive
+
+permissions:
+  contents: read
+
+concurrency:
+  group: xcode-cloud-ci-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') && github.ref != 'refs/heads/main' }}
+
+jobs:
+  orchestrate:
+    name: Route CI (Xcode Cloud Primary)
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    outputs:
+      need_fallback: ${{ steps.route.outputs.need_fallback }}
+      action_kind: ${{ steps.route.outputs.action_kind }}
+      fallback_reason: ${{ steps.route.outputs.fallback_reason }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run Python contract & orchestrator unit tests
+        run: |
+          python3 scripts/test_generate_shortcut.py -v
+          python3 scripts/test_xcode_cloud_orchestrator.py -v
+          if [[ -f scripts/test_build_config.py ]]; then
+            python3 scripts/test_build_config.py -v
+          fi
+          if [[ -f scripts/test_dev_build_config.py ]]; then
+            python3 scripts/test_dev_build_config.py -v
+          fi
+
+      - name: Trigger Xcode Cloud or short-circuit to hermes-macos
+        id: route
+        env:
+          APP_STORE_CONNECT_API_KEY_P8: ${{ secrets.APP_STORE_CONNECT_API_KEY_P8 }}
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          APP_STORE_CONNECT_APP_ID: ${{ vars.APP_STORE_CONNECT_APP_ID }}
+          XCODE_CLOUD_ARCHIVE_WORKFLOW_ID: ${{ vars.XCODE_CLOUD_ARCHIVE_WORKFLOW_ID }}
+          XCODE_CLOUD_TEST_WORKFLOW_ID: ${{ vars.XCODE_CLOUD_TEST_WORKFLOW_ID }}
+          XCODE_CLOUD_ARCHIVE_WORKFLOW_NAME: ${{ vars.XCODE_CLOUD_ARCHIVE_WORKFLOW_NAME }}
+          XCODE_CLOUD_TEST_WORKFLOW_NAME: ${{ vars.XCODE_CLOUD_TEST_WORKFLOW_NAME }}
+          XCODE_CLOUD_QUOTA_EXHAUSTED_UNTIL: ${{ vars.XCODE_CLOUD_QUOTA_EXHAUSTED_UNTIL }}
+          XCODE_CLOUD_BILLING_RESET_DAY: ${{ vars.XCODE_CLOUD_BILLING_RESET_DAY || '1' }}
+          FALLBACK_WHEN_UNLINKED: ${{ vars.FALLBACK_WHEN_UNLINKED || 'false' }}
+          GH_VARIABLES_TOKEN: ${{ secrets.GH_VARIABLES_TOKEN }}
+          XCODE_CLOUD_FORCE_MODE: ${{ inputs.mode || 'auto' }}
+          XCODE_CLOUD_ACTION_KIND: ${{ inputs.action_kind || 'auto' }}
+        run: python3 scripts/xcode_cloud_orchestrator.py run
+
+  hermes-fallback:
+    name: Fallback Build & Test (hermes-macos)
+    needs: orchestrate
+    if: needs.orchestrate.outputs.need_fallback == 'true' && vars.HERMES_RUNNER_ENABLED != 'false'
+    runs-on: [self-hosted, macOS, hermes-macos]
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          clean: true
+
+      - name: Prepare signing xcconfig, ASC key, and XcodeGen project
+        id: prep
+        env:
+          BUNDLE_ID_PREFIX_SECRET: ${{ secrets.BUNDLE_ID_PREFIX }}
+          BUNDLE_ID_PREFIX_VAR: ${{ vars.BUNDLE_ID_PREFIX }}
+          DEVELOPMENT_TEAM: ${{ secrets.DEVELOPMENT_TEAM }}
+          APP_STORE_CONNECT_API_KEY_P8: ${{ secrets.APP_STORE_CONNECT_API_KEY_P8 }}
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          APP_STORE_CONNECT_APP_ID: ${{ vars.APP_STORE_CONNECT_APP_ID }}
+          ACTION_KIND: ${{ needs.orchestrate.outputs.action_kind }}
+        run: |
+          set -euo pipefail
+          export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+
+          if [[ -d /Applications/Xcode.app/Contents/Developer ]]; then
+            export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
+          fi
+
+          PREFIX="${BUNDLE_ID_PREFIX_SECRET:-${BUNDLE_ID_PREFIX_VAR:-com.relaysync}}"
+          mkdir -p Config
+          cat > Config/BundleIdSecrets.xcconfig <<EOF
+          // Ephemeral CI config — scrubbed in post-step.
+          BUNDLE_ID_PREFIX = ${PREFIX}
+          DEVELOPMENT_TEAM = ${DEVELOPMENT_TEAM:-}
+          EOF
+
+          ASC_DIR="$(mktemp -d "${RUNNER_TEMP}/asc-key.XXXXXX")"
+          chmod 700 "$ASC_DIR"
+          echo "asc_dir=${ASC_DIR}" >> "$GITHUB_OUTPUT"
+
+          if [[ -n "${APP_STORE_CONNECT_API_KEY_P8:-}" && -n "${APP_STORE_CONNECT_KEY_ID:-}" ]]; then
+            ASC_KEY_FILE="${ASC_DIR}/AuthKey_${APP_STORE_CONNECT_KEY_ID}.p8"
+            printf '%s\n' "$APP_STORE_CONNECT_API_KEY_P8" > "$ASC_KEY_FILE"
+            chmod 600 "$ASC_KEY_FILE"
+            echo "asc_key_file=${ASC_KEY_FILE}" >> "$GITHUB_OUTPUT"
+          fi
+
+          if [[ "$ACTION_KIND" == "archive" ]]; then
+            python3 scripts/xcode_cloud_orchestrator.py next-build-number \
+              --app-id "$APP_STORE_CONNECT_APP_ID" \
+              --stamp
+          fi
+
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          fi
+          xcodegen generate
+
+      - name: Run unit tests on iOS Simulator
+        run: |
+          set -euo pipefail
+          export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+          if [[ -d /Applications/Xcode.app/Contents/Developer ]]; then
+            export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
+          fi
+
+          SIM_ID=$(xcodebuild -showdestinations -project RelaySync.xcodeproj -scheme RelaySync \
+            | grep 'platform:iOS Simulator' \
+            | grep 'iPhone' \
+            | grep -v 'Duo' \
+            | head -1 \
+            | sed -E 's/.*id:([^,}]+).*/\1/')
+          echo "Resolved Simulator ID: $SIM_ID"
+          test -n "$SIM_ID"
+          xcrun simctl boot "$SIM_ID" 2>/dev/null || true
+
+          xcodebuild test \
+            -project RelaySync.xcodeproj \
+            -scheme RelaySync \
+            -destination "platform=iOS Simulator,id=$SIM_ID" \
+            -derivedDataPath "${RUNNER_TEMP}/dd-test" \
+            CODE_SIGNING_IDENTITY="-" \
+            CODE_SIGN_STYLE=Manual \
+            DEVELOPMENT_TEAM=""
+
+      - name: Archive and upload to TestFlight
+        if: needs.orchestrate.outputs.action_kind == 'archive'
+        env:
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          ASC_KEY_FILE: ${{ steps.prep.outputs.asc_key_file }}
+          MACOS_CI_KEYCHAIN_PASSWORD: ${{ secrets.MACOS_CI_KEYCHAIN_PASSWORD }}
+        run: |
+          set -euo pipefail
+          export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+          if [[ -d /Applications/Xcode.app/Contents/Developer ]]; then
+            export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
+          fi
+
+          if grep -qE 'PRODUCT_NAME:\s*".*-Dev"|PRODUCT_NAME:\s*.*-Dev' project.yml; then
+            echo "error: Refusing to archive a development-suffixed build for TestFlight." >&2
+            exit 1
+          fi
+
+          if [[ -z "${ASC_KEY_FILE:-}" || ! -f "${ASC_KEY_FILE}" ]]; then
+            echo "error: App Store Connect API key is required for TestFlight upload." >&2
+            exit 1
+          fi
+
+          if [[ -n "${MACOS_CI_KEYCHAIN_PASSWORD:-}" ]]; then
+            security unlock-keychain -p "$MACOS_CI_KEYCHAIN_PASSWORD" ~/Library/Keychains/login.keychain-db || true
+          fi
+
+          ARCHIVE_PATH="${RUNNER_TEMP}/RelaySync.xcarchive"
+          EXPORT_PATH="${RUNNER_TEMP}/TestFlightExport"
+          rm -rf "$ARCHIVE_PATH" "$EXPORT_PATH"
+
+          xcodebuild archive \
+            -project RelaySync.xcodeproj \
+            -scheme RelaySync \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -archivePath "$ARCHIVE_PATH" \
+            -authenticationKeyPath "$ASC_KEY_FILE" \
+            -authenticationKeyID "$APP_STORE_CONNECT_KEY_ID" \
+            -authenticationKeyIssuerID "$APP_STORE_CONNECT_ISSUER_ID" \
+            -allowProvisioningUpdates
+
+          xcodebuild -exportArchive \
+            -archivePath "$ARCHIVE_PATH" \
+            -exportOptionsPlist Config/ExportOptions-TestFlight.plist \
+            -exportPath "$EXPORT_PATH" \
+            -authenticationKeyPath "$ASC_KEY_FILE" \
+            -authenticationKeyID "$APP_STORE_CONNECT_KEY_ID" \
+            -authenticationKeyIssuerID "$APP_STORE_CONNECT_ISSUER_ID" \
+            -allowProvisioningUpdates
+
+      - name: Scrub ephemeral secrets and build artifacts
+        if: always()
+        env:
+          ASC_DIR: ${{ steps.prep.outputs.asc_dir }}
+        run: |
+          rm -f Config/BundleIdSecrets.xcconfig
+          if [[ -n "${ASC_DIR:-}" && -d "${ASC_DIR}" ]]; then
+            rm -rf "${ASC_DIR}"
+          fi
+          rm -rf "${RUNNER_TEMP}/RelaySync.xcarchive" "${RUNNER_TEMP}/TestFlightExport" "${RUNNER_TEMP}/dd-test"
+          git checkout -- project.yml RelaySync.xcodeproj 2>/dev/null || true
