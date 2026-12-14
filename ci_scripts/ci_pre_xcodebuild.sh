@@ -4,6 +4,12 @@
 # against accidentally archiving a development-suffixed build for TestFlight.
 set -euo pipefail
 
+ACTION="${CI_XCODEBUILD_ACTION:-}"
+if [[ "$ACTION" == "test-without-building" ]]; then
+  echo "==> Skipping source/project checks for Xcode Cloud test-without-building phase."
+  exit 0
+fi
+
 REPO_ROOT="${CI_PRIMARY_REPOSITORY_PATH:-$(cd "$(dirname "$0")/.." && pwd)}"
 cd "$REPO_ROOT"
 
@@ -22,7 +28,6 @@ if [[ ! -f Config/BundleIdSecrets.xcconfig ]]; then
   exit 1
 fi
 
-ACTION="${CI_XCODEBUILD_ACTION:-}"
 if [[ "$ACTION" == *"archive"* && "${ALLOW_DEV_ARCHIVE:-0}" != "1" ]]; then
   if grep -qE 'PRODUCT_NAME:\s*".*-Dev"|PRODUCT_NAME:\s*.*-Dev' project.yml; then
     echo "error: Refusing to archive a development-suffixed build for TestFlight." >&2
