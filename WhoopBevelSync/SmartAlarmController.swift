@@ -67,15 +67,24 @@ final class SmartAlarmController: ObservableObject {
 
     @Published var intensity: BuzzIntensity {
         didSet {
-            UserDefaults.standard.set(intensity.rawValue, forKey: Self.intensityKey)
+            defaults.set(intensity.rawValue, forKey: Self.intensityKey)
         }
     }
 
     @Published private(set) var strapArmedFor: Date?
     @Published private(set) var isRinging = false
+    @Published private(set) var isTestBuzzing = false
     @Published private(set) var lastWakeNote: String?
 
+    var canStopHaptics: Bool {
+        isRinging || isTestBuzzing
+    }
+
     private weak var ble: Whoop5BLEClient?
+    private let defaults: UserDefaults
+    private let calendar: Calendar
+    private let clockNow: () -> Date
+    private let sendNotifications: Bool
     var onLog: ((String) -> Void)?
 
     // Light-sleep emergence tracking (fed by live 1 Hz HR in background)
@@ -84,21 +93,35 @@ final class SmartAlarmController: ObservableObject {
     private var recentWindowHR: [(ts: Date, bpm: Double)] = []
     private var firedOneTimeIds = Set<UUID>()
     private var ringBurstTask: Task<Void, Never>?
+    private var testBuzzClearTask: Task<Void, Never>?
+    private var needsResyncOnStop = false
 
-    init(ble: Whoop5BLEClient) {
+    init(
+        ble: Whoop5BLEClient,
+        defaults: UserDefaults = .standard,
+        calendar: Calendar = .current,
+        clockNow: @escaping () -> Date = { Date() },
+        sendNotifications: Bool = true
+    ) {
         self.ble = ble
+        self.defaults = defaults
+        self.calendar = calendar
+        self.clockNow = clockNow
+        self.sendNotifications = sendNotifications
 
         self.weekdayAlarm = Self.loadSchedule(
+            defaults: defaults,
             key: Self.weekdayKey,
             fallback: AlarmSchedule(enabled: false, hour: 6, minute: 30, smartWindowMinutes: 30)
         )
         self.weekendAlarm = Self.loadSchedule(
+            defaults: defaults,
             key: Self.weekendKey,
             fallback: AlarmSchedule(enabled: false, hour: 8, minute: 0, smartWindowMinutes: 30)
         )
-        let loadedOneTime = Self.loadOneTimeAlarms()
-        self.oneTimeAlarms = SmartAlarmPlanner.prunedOneTimeAlarms(loadedOneTime)
-        let savedIntensity = UserDefaults.standard.integer(forKey: Self.intensityKey)
+        let loadedOneTime = Self.loadOneTimeAlarms(defaults: defaults)
+        self.oneTimeAlarms = SmartAlarmPlanner.prunedOneTimeAlarms(loadedOneTime, now: clockNow())
+        let savedIntensity = defaults.integer(forKey: Self.intensityKey)
         self.intensity = BuzzIntensity(rawValue: savedIntensity) ?? .medium
     }
 
@@ -106,14 +129,15 @@ final class SmartAlarmController: ObservableObject {
 
     @discardableResult
     func addOneTimeAlarm(label: String, fireDate: Date, smartWindowMinutes: Int = 0) -> OneTimeAlarm {
-        let now = Date()
+        let now = clockNow()
         let resolvedDate: Date
         if fireDate <= now {
-            let comps = Calendar.current.dateComponents([.hour, .minute], from: fireDate)
+            let comps = calendar.dateComponents([.hour, .minute], from: fireDate)
             resolvedDate = SmartAlarmPlanner.nextOccurrence(
                 hour: comps.hour ?? 7,
                 minute: comps.minute ?? 0,
-                from: now
+                from: now,
+                calendar: calendar
             )
         } else {
             resolvedDate = fireDate
@@ -132,7 +156,7 @@ final class SmartAlarmController: ObservableObject {
 
     @discardableResult
     func addQuickAdHocAlarm(minutes: Int, label: String? = nil) -> OneTimeAlarm {
-        let now = Date()
+        let now = clockNow()
         let target = SmartAlarmPlanner.quickTimerDate(minutesFromNow: minutes, from: now)
         let defaultLabel = minutes <= 30 ? "\(minutes)m Nap" : "\(minutes)m Timer"
         return addOneTimeAlarm(label: label ?? defaultLabel, fireDate: target, smartWindowMinutes: 0)
@@ -143,11 +167,13 @@ final class SmartAlarmController: ObservableObject {
         if enabled {
             firedOneTimeIds.remove(id)
             // If re-enabling a past one-time alarm, roll its time forward to the next occurrence
-            if oneTimeAlarms[idx].fireDate <= Date() {
-                let comps = Calendar.current.dateComponents([.hour, .minute], from: oneTimeAlarms[idx].fireDate)
+            if oneTimeAlarms[idx].fireDate <= clockNow() {
+                let comps = calendar.dateComponents([.hour, .minute], from: oneTimeAlarms[idx].fireDate)
                 oneTimeAlarms[idx].fireDate = SmartAlarmPlanner.nextOccurrence(
                     hour: comps.hour ?? 7,
-                    minute: comps.minute ?? 0
+                    minute: comps.minute ?? 0,
+                    from: clockNow(),
+                    calendar: calendar
                 )
             }
         }
@@ -162,16 +188,18 @@ final class SmartAlarmController: ObservableObject {
     // MARK: - Next Scheduled Wake
 
     /// Returns the earliest upcoming enabled wake across Weekday, Weekend, and Ad-Hoc one-time alarms.
-    func nextWake(from now: Date = Date(), graceSeconds: TimeInterval = 0) -> NextWake? {
-        let firedDay = UserDefaults.standard.string(forKey: Self.lastFiredDayKey)
+    func nextWake(from now: Date? = nil, graceSeconds: TimeInterval = 0) -> NextWake? {
+        let refNow = now ?? clockNow()
+        let firedDay = defaults.string(forKey: Self.lastFiredDayKey)
         return SmartAlarmPlanner.nextWake(
-            from: now,
+            from: refNow,
             weekday: weekdayAlarm,
             weekend: weekendAlarm,
             oneTimeAlarms: oneTimeAlarms,
             lastFiredRecurringDay: firedDay,
             firedOneTimeIds: firedOneTimeIds,
-            graceSeconds: graceSeconds
+            graceSeconds: graceSeconds,
+            calendar: calendar
         )
     }
 
@@ -207,17 +235,33 @@ final class SmartAlarmController: ObservableObject {
         guard let ble else { return false }
         let ok = ble.buzzStrap(loops: 2)
         if ok {
-            lastWakeNote = "Test buzz sent at \(Date().formatted(date: .omitted, time: .shortened))"
+            let now = clockNow()
+            isTestBuzzing = true
+            testBuzzClearTask?.cancel()
+            testBuzzClearTask = Task { @MainActor [weak self = self] in
+                try? await Task.sleep(nanoseconds: 4_000_000_000)
+                guard let self, !Task.isCancelled else { return }
+                self.isTestBuzzing = false
+            }
+            lastWakeNote = "Test buzz sent at \(now.formatted(date: .omitted, time: .shortened))"
         }
         return ok
     }
 
-    /// Stops any active alarm vibration bursts on the strap.
+    /// Stops any active alarm or test vibration bursts on the strap.
     func stopAlarm() {
+        let shouldResync = needsResyncOnStop
+        needsResyncOnStop = false
         ringBurstTask?.cancel()
         ringBurstTask = nil
+        testBuzzClearTask?.cancel()
+        testBuzzClearTask = nil
         isRinging = false
+        isTestBuzzing = false
         ble?.stopHaptics()
+        if shouldResync {
+            syncAlarmToStrap()
+        }
         onLog?("Smart alarm stopped by user.")
     }
 
@@ -322,13 +366,15 @@ final class SmartAlarmController: ObservableObject {
                 oneTimeAlarms[idx].enabled = false
             }
         } else {
-            let todayKey = SmartAlarmPlanner.dayKey(for: wake.latestWake)
-            guard UserDefaults.standard.string(forKey: Self.lastFiredDayKey) != todayKey else { return }
-            UserDefaults.standard.set(todayKey, forKey: Self.lastFiredDayKey)
+            let todayKey = SmartAlarmPlanner.dayKey(for: wake.latestWake, calendar: calendar)
+            guard defaults.string(forKey: Self.lastFiredDayKey) != todayKey else { return }
+            defaults.set(todayKey, forKey: Self.lastFiredDayKey)
         }
 
         isRinging = true
-        lastWakeNote = "\(wake.displayTitle) · \(Date().formatted(date: .omitted, time: .shortened)) (\(reason))"
+        needsResyncOnStop = true
+        let firedAt = clockNow()
+        lastWakeNote = "\(wake.displayTitle) · \(firedAt.formatted(date: .omitted, time: .shortened)) (\(reason))"
         onLog?("Smart alarm firing (\(wake.displayTitle)): \(reason)")
 
         // Reset overnight baseline state
@@ -339,7 +385,7 @@ final class SmartAlarmController: ObservableObject {
         // Send 3 spaced haptic bursts over 24 seconds (unless stopped early)
         let loops = intensity.rawValue
         ringBurstTask?.cancel()
-        ringBurstTask = Task { @MainActor [weak self] in
+        ringBurstTask = Task { @MainActor [weak self = self] in
             guard let self else { return }
             for burst in 0..<3 {
                 guard !Task.isCancelled, self.isRinging else { break }
@@ -349,6 +395,7 @@ final class SmartAlarmController: ObservableObject {
                 }
             }
             if !Task.isCancelled {
+                self.needsResyncOnStop = false
                 self.isRinging = false
                 // Immediately re-arm the strap RTC with the next upcoming alarm
                 self.syncAlarmToStrap()
@@ -358,13 +405,60 @@ final class SmartAlarmController: ObservableObject {
         postLocalWakeNotification(wake: wake, reason: reason)
     }
 
+    /// Handles live strap event packets (`DOUBLE_TAP`, `HAPTICS_TERMINATED`, `STRAP_DRIVEN_ALARM_EXECUTED`).
+    func handleStrapEvents(_ events: [WhoopEvent], now: Date? = nil) {
+        let refNow = now ?? clockNow()
+        for event in events {
+            if event.kind.hasPrefix("DOUBLE_TAP") {
+                if canStopHaptics {
+                    stopAlarm()
+                }
+            } else if event.kind.hasPrefix("HAPTICS_TERMINATED") {
+                testBuzzClearTask?.cancel()
+                testBuzzClearTask = nil
+                isTestBuzzing = false
+            } else if event.kind.hasPrefix("STRAP_DRIVEN_ALARM_EXECUTED") {
+                let eventDate = Date(timeIntervalSince1970: TimeInterval(event.ts))
+                guard abs(refNow.timeIntervalSince(eventDate)) <= 3600 else { continue }
+
+                var mutatedOneTime = false
+                for idx in oneTimeAlarms.indices where oneTimeAlarms[idx].enabled {
+                    if abs(oneTimeAlarms[idx].fireDate.timeIntervalSince(eventDate)) <= 900 {
+                        firedOneTimeIds.insert(oneTimeAlarms[idx].id)
+                        oneTimeAlarms[idx].enabled = false
+                        mutatedOneTime = true
+                    }
+                }
+
+                if let dueRecurring = SmartAlarmPlanner.nextWake(
+                    from: eventDate,
+                    weekday: weekdayAlarm,
+                    weekend: weekendAlarm,
+                    oneTimeAlarms: [],
+                    lastFiredRecurringDay: defaults.string(forKey: Self.lastFiredDayKey),
+                    graceSeconds: 900,
+                    calendar: calendar
+                ), abs(dueRecurring.latestWake.timeIntervalSince(eventDate)) <= 900 {
+                    let dayKey = SmartAlarmPlanner.dayKey(for: dueRecurring.latestWake, calendar: calendar)
+                    defaults.set(dayKey, forKey: Self.lastFiredDayKey)
+                }
+
+                if !mutatedOneTime {
+                    syncAlarmToStrap()
+                }
+            }
+        }
+    }
+
     // MARK: - Local Notification Fallback
 
     private func requestNotificationPermissionIfNeeded() {
+        guard sendNotifications else { return }
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
 
     private func postLocalWakeNotification(wake: NextWake, reason: String) {
+        guard sendNotifications else { return }
         let content = UNMutableNotificationContent()
         content.title = "RelaySync Alarm (\(wake.displayTitle))"
         content.body = reason
@@ -378,19 +472,19 @@ final class SmartAlarmController: ObservableObject {
         if !weekdayAlarm.enabled && !weekendAlarm.enabled {
             weekendAlarm = AlarmSchedule(enabled: true, hour: 7, minute: 0, smartWindowMinutes: 30)
         }
-        strapArmedFor = nextWake()?.latestWake ?? Date().addingTimeInterval(36_000)
+        strapArmedFor = nextWake()?.latestWake ?? clockNow().addingTimeInterval(36_000)
     }
 
     // MARK: - Persistence
 
     private func saveSchedule(_ schedule: AlarmSchedule, key: String) {
         if let data = try? JSONEncoder().encode(schedule) {
-            UserDefaults.standard.set(data, forKey: key)
+            defaults.set(data, forKey: key)
         }
     }
 
-    private static func loadSchedule(key: String, fallback: AlarmSchedule) -> AlarmSchedule {
-        guard let data = UserDefaults.standard.data(forKey: key),
+    private static func loadSchedule(defaults: UserDefaults, key: String, fallback: AlarmSchedule) -> AlarmSchedule {
+        guard let data = defaults.data(forKey: key),
               let decoded = try? JSONDecoder().decode(AlarmSchedule.self, from: data) else {
             return fallback
         }
@@ -399,15 +493,19 @@ final class SmartAlarmController: ObservableObject {
 
     private func saveOneTimeAlarms(_ alarms: [OneTimeAlarm]) {
         if let data = try? JSONEncoder().encode(alarms) {
-            UserDefaults.standard.set(data, forKey: Self.oneTimeKey)
+            defaults.set(data, forKey: Self.oneTimeKey)
         }
     }
 
-    private static func loadOneTimeAlarms() -> [OneTimeAlarm] {
-        guard let data = UserDefaults.standard.data(forKey: Self.oneTimeKey),
+    private static func loadOneTimeAlarms(defaults: UserDefaults) -> [OneTimeAlarm] {
+        guard let data = defaults.data(forKey: keyForOneTimeAlarms()),
               let decoded = try? JSONDecoder().decode([OneTimeAlarm].self, from: data) else {
             return []
         }
         return decoded
+    }
+
+    private static func keyForOneTimeAlarms() -> String {
+        oneTimeKey
     }
 }

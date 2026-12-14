@@ -266,4 +266,160 @@ final class StrapDetectionAndOnboardingTests: XCTestCase {
         XCTAssertTrue(flow.completed)
         XCTAssertFalse(flow.shouldTriggerInitialSync)
     }
+
+    // MARK: - WHOOP 4.0 Haptic Buzz & Alarm Wire Payloads
+
+    func testWhoop4BuzzFrameUsesFiveBytePatternTwoAndClampsLoopsWithoutChangingWhoop5() {
+        // WHOOP 4.0 RUN_HAPTICS_PATTERN (cmd 79) requires 5 payload bytes:
+        // [patternId=0x02, numLoops, 0x00, 0x00, 0x00].
+        // A 1-byte payload caused firmware to read CRC32 bytes as numLoops and buzz ~5 minutes straight.
+        let buzz2 = StrapProtocolAdapter.buzzFrame(loops: 2, seq: 7, family: .whoop4)
+        XCTAssertTrue(verifyFrame(buzz2, family: .whoop4).ok)
+        XCTAssertEqual(buzz2.count, 16, "4-byte header + 3-byte cmd header + 5-byte payload + 4-byte CRC32 = 16 bytes")
+        XCTAssertEqual(Array(buzz2[4..<12]), [35, 7, 79, 0x02, 0x02, 0x00, 0x00, 0x00])
+
+        let buzzLow = StrapProtocolAdapter.buzzFrame(loops: 0, seq: 8, family: .whoop4)
+        XCTAssertEqual(Array(buzzLow[7..<12]), [0x02, 0x01, 0x00, 0x00, 0x00], "Loops < 1 must clamp to 1")
+
+        let buzzHigh = StrapProtocolAdapter.buzzFrame(loops: 99, seq: 9, family: .whoop4)
+        XCTAssertEqual(Array(buzzHigh[7..<12]), [0x02, 0x08, 0x00, 0x00, 0x00], "Loops > 8 must clamp to 8")
+
+        // Non-regression: WHOOP 5.0 / MG buzz frame must remain byte-for-byte identical.
+        let buzz5 = StrapProtocolAdapter.buzzFrame(loops: 2, seq: 7, family: .whoop5)
+        let expected5 = StrapProtocolAdapter.commandFrame(
+            cmd: 19,
+            seq: 7,
+            payload: MaverickHaptics.notificationBuzz(loops: 2),
+            family: .whoop5
+        )
+        XCTAssertEqual(buzz5, expected5)
+    }
+
+    func testWhoop4AlarmFramesMatchHardwareCapturesWithoutChangingWhoop5() {
+        let epochMs: Int64 = 1_700_000_000_000 // 1_700_000_000 = 0x6553F100 -> LE [0x00, 0xF1, 0x53, 0x65]
+
+        // WHOOP 4.0 SET_ALARM_TIME (cmd 66) must be 9 bytes:
+        // [0x01] + u32 LE seconds + [0x00, 0x00] subseconds + [0x00, 0x00] haptic-mode field.
+        // Shorter 5-byte/7-byte forms are ACKed by WHOOP 4.0 firmware without ever buzzing at wake time.
+        let arm4 = StrapProtocolAdapter.armAlarmFrame(wakeEpochMs: epochMs, alarmId: 1, seq: 11, family: .whoop4)
+        XCTAssertTrue(verifyFrame(arm4, family: .whoop4).ok)
+        XCTAssertEqual(arm4.count, 20, "4-byte header + 3-byte cmd header + 9-byte payload + 4-byte CRC32 = 20 bytes")
+        XCTAssertEqual(
+            Array(arm4[4..<16]),
+            [35, 11, 66, 0x01, 0x00, 0xF1, 0x53, 0x65, 0x00, 0x00, 0x00, 0x00]
+        )
+
+        // WHOOP 4.0 DISABLE_ALARM (cmd 69) and RUN_ALARM (cmd 68) take Rev1 form byte [0x01], not [0x00].
+        let disable4 = StrapProtocolAdapter.disableAlarmFrame(seq: 12, family: .whoop4)
+        XCTAssertTrue(verifyFrame(disable4, family: .whoop4).ok)
+        XCTAssertEqual(Array(disable4[4..<8]), [35, 12, 69, 0x01])
+
+        let run4 = StrapProtocolAdapter.runAlarmFrame(alarmId: 1, seq: 13, family: .whoop4)
+        XCTAssertTrue(verifyFrame(run4, family: .whoop4).ok)
+        XCTAssertEqual(Array(run4[4..<8]), [35, 13, 68, 0x01])
+
+        // STOP_HAPTICS (cmd 122) stays [0x00].
+        let stop4 = StrapProtocolAdapter.stopHapticsFrame(seq: 14, family: .whoop4)
+        XCTAssertTrue(verifyFrame(stop4, family: .whoop4).ok)
+        XCTAssertEqual(Array(stop4[4..<8]), [35, 14, 122, 0x00])
+
+        // Non-regression: WHOOP 5.0 / MG alarm frames remain 100% untouched.
+        XCTAssertEqual(
+            StrapProtocolAdapter.armAlarmFrame(wakeEpochMs: epochMs, alarmId: 1, seq: 11, family: .whoop5),
+            StrapProtocolAdapter.commandFrame(
+                cmd: 66,
+                seq: 11,
+                payload: AlarmPayload.setAlarmRev4(wakeEpochMs: epochMs, alarmId: 1),
+                family: .whoop5
+            )
+        )
+        XCTAssertEqual(
+            StrapProtocolAdapter.disableAlarmFrame(seq: 12, family: .whoop5),
+            StrapProtocolAdapter.commandFrame(cmd: 69, seq: 12, payload: AlarmPayload.disableRev2(), family: .whoop5)
+        )
+        XCTAssertEqual(
+            StrapProtocolAdapter.runAlarmFrame(alarmId: 1, seq: 13, family: .whoop5),
+            StrapProtocolAdapter.commandFrame(cmd: 68, seq: 13, payload: AlarmPayload.runAlarmRev2(alarmId: 1), family: .whoop5)
+        )
+    }
+
+    @MainActor
+    func testWhoop4ArmAlarmSyncsBothClockFormsClearsSlotAndLeavesWhoop5Untouched() async {
+        let nowSec: UInt32 = 1_700_000_000 // 0x6553F100 -> LE [0x00, 0xF1, 0x53, 0x65]
+        let wakeDate = Date(timeIntervalSince1970: 1_700_028_800) // +8h -> 0x65546180 -> LE [0x80, 0x61, 0x54, 0x65]
+
+        // 1. Both WHOOP 4.0 SET_CLOCK forms (8-byte standard + 9-byte fw 41.17.x legacy)
+        let clockFrames = StrapProtocolAdapter.whoop4SetClockFrames(nowEpochSec: nowSec, seqStart: 20)
+        XCTAssertEqual(clockFrames.count, 2)
+        if clockFrames.count == 2 {
+            XCTAssertTrue(verifyFrame(clockFrames[0], family: .whoop4).ok)
+            XCTAssertTrue(verifyFrame(clockFrames[1], family: .whoop4).ok)
+            XCTAssertEqual(
+                Array(clockFrames[0][4..<15]),
+                [35, 20, 10, 0x00, 0xF1, 0x53, 0x65, 0x00, 0x00, 0x00, 0x00]
+            )
+            XCTAssertEqual(
+                Array(clockFrames[1][4..<16]),
+                [35, 21, 10, 0x00, 0xF1, 0x53, 0x65, 0x00, 0x00, 0x00, 0x00, 0x00]
+            )
+        }
+
+        // 2. Real Whoop5BLEClient on .whoop4 paces: SET_CLOCK(8B) -> SET_CLOCK(9B) -> DISABLE_ALARM -> SET_ALARM_TIME -> GET_ALARM_TIME
+        let ble4 = Whoop5BLEClient(forTesting: true)
+        var sent4: [[UInt8]] = []
+        ble4.configureForTesting(
+            family: .whoop4,
+            stepDelayNs: 2_000_000,
+            clockNow: { Date(timeIntervalSince1970: TimeInterval(nowSec)) },
+            writeFrame: { sent4.append($0) }
+        )
+
+        XCTAssertTrue(ble4.armStrapAlarm(wakeDate: wakeDate, alarmId: 1))
+        try? await Task.sleep(nanoseconds: 40_000_000)
+
+        XCTAssertEqual(sent4.count, 5, "WHOOP 4.0 arm must emit 8B clock, 9B clock, disable slot, 9B setAlarm, and getAlarm readback")
+        if sent4.count == 5 {
+            XCTAssertEqual(sent4[0][6], 10, "Step 1: SET_CLOCK (8-byte)")
+            XCTAssertEqual(sent4[0].count, 19)
+            XCTAssertEqual(sent4[1][6], 10, "Step 2: SET_CLOCK (9-byte legacy)")
+            XCTAssertEqual(sent4[1].count, 20)
+            XCTAssertEqual(Array(sent4[2][6..<8]), [69, 0x01], "Step 3: DISABLE_ALARM [0x01] clears stale slot")
+            XCTAssertEqual(
+                Array(sent4[3][6..<16]),
+                [66, 0x01, 0x80, 0x61, 0x54, 0x65, 0x00, 0x00, 0x00, 0x00],
+                "Step 4: 9-byte SET_ALARM_TIME"
+            )
+            XCTAssertEqual(Array(sent4[4][6..<8]), [67, 0x01], "Step 5: GET_ALARM_TIME [0x01] readback")
+        }
+
+        // 3. Disarming immediately cancels an in-flight WHOOP 4.0 arm task so SET_ALARM_TIME never lands after DISABLE_ALARM
+        sent4.removeAll()
+        ble4.configureForTesting(
+            family: .whoop4,
+            stepDelayNs: 30_000_000,
+            clockNow: { Date(timeIntervalSince1970: TimeInterval(nowSec)) },
+            writeFrame: { sent4.append($0) }
+        )
+        XCTAssertTrue(ble4.armStrapAlarm(wakeDate: wakeDate, alarmId: 1))
+        XCTAssertTrue(ble4.disableStrapAlarm())
+        try? await Task.sleep(nanoseconds: 120_000_000)
+        XCTAssertEqual(sent4.last?[6], 69, "Final command on wire after immediate disarm must be DISABLE_ALARM (69), never SET_ALARM_TIME (66)")
+        XCTAssertFalse(sent4.contains(where: { $0.count > 6 && $0[6] == 66 }))
+
+        // 4. Non-regression: WHOOP 5.0 / MG sends ONLY the single rev4 SET_ALARM_TIME synchronously
+        let ble5 = Whoop5BLEClient(forTesting: true)
+        var sent5: [[UInt8]] = []
+        ble5.configureForTesting(
+            family: .whoop5,
+            stepDelayNs: 2_000_000,
+            clockNow: { Date(timeIntervalSince1970: TimeInterval(nowSec)) },
+            writeFrame: { sent5.append($0) }
+        )
+        XCTAssertTrue(ble5.armStrapAlarm(wakeDate: wakeDate, alarmId: 1))
+        XCTAssertEqual(sent5.count, 1, "WHOOP 5.0 / MG must send ONLY the single rev4 SET_ALARM_TIME frame")
+        if let onlyFrame = sent5.first {
+            XCTAssertTrue(verifyFrame(onlyFrame, family: .whoop5).ok)
+            XCTAssertEqual(onlyFrame[10], 66)
+        }
+    }
 }

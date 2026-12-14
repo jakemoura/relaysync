@@ -113,12 +113,13 @@ final class Whoop5BLEClient: NSObject, ObservableObject {
 
     /// True once CLIENT_HELLO has been acked and command writes can be sent.
     var isReadyForCommands: Bool {
-        helloAcked && peripheral != nil && cmdWriteChar != nil
+        if testWriteFrame != nil { return helloAcked }
+        return helloAcked && peripheral != nil && cmdWriteChar != nil
     }
 
     // MARK: - Internal BLE state
 
-    private var central: CBCentralManager!
+    private var central: CBCentralManager?
     private var peripheral: CBPeripheral?
     private var cmdWriteChar: CBCharacteristic?
     private var notifyChars: [CBCharacteristic] = []
@@ -128,6 +129,11 @@ final class Whoop5BLEClient: NSObject, ObservableObject {
     private var cmdSeq: UInt8 = 1
     private var helloAcked = false
     private var userRequestedDisconnect = false
+    private var testWriteFrame: (([UInt8]) -> Void)?
+    private var whoop4StepDelayNs: UInt64 = 120_000_000
+    private var clockNow: () -> Date = { Date() }
+    private var whoop4AlarmSyncTask: Task<Void, Never>?
+    private var whoop4AlarmGeneration: UInt64 = 0
 
     // Historical offload session state
     private var isOffloading = false
@@ -136,12 +142,18 @@ final class Whoop5BLEClient: NSObject, ObservableObject {
     private var periodicOffloadTimer: Timer?
     private var reconnectTask: Task<Void, Never>?
 
-    override init() {
+    override convenience init() {
+        self.init(forTesting: false)
+    }
+
+    init(forTesting: Bool) {
         super.init()
-        if let raw = UserDefaults.standard.string(forKey: Self.savedFamilyKey),
+        if !forTesting,
+           let raw = UserDefaults.standard.string(forKey: Self.savedFamilyKey),
            let saved = DeviceFamily(rawValue: raw) {
             detectedFamily = saved
         }
+        guard !forTesting else { return }
         central = CBCentralManager(
             delegate: self,
             queue: nil,
@@ -152,11 +164,28 @@ final class Whoop5BLEClient: NSObject, ObservableObject {
         )
     }
 
+    func configureForTesting(
+        family: DeviceFamily,
+        isReady: Bool = true,
+        stepDelayNs: UInt64 = 2_000_000,
+        clockNow: @escaping () -> Date = { Date() },
+        writeFrame: @escaping ([UInt8]) -> Void
+    ) {
+        detectedFamily = family
+        hasConfirmedFamily = true
+        helloAcked = isReady
+        state = isReady ? .connected : .disconnected
+        whoop4StepDelayNs = stepDelayNs
+        self.clockNow = clockNow
+        testWriteFrame = writeFrame
+    }
+
     // MARK: - Public controls
 
     func startConnecting() {
         userRequestedDisconnect = false
         bondingHint = nil
+        guard let central else { return }
         guard central.state == .poweredOn else {
             updateCentralState(central.state)
             return
@@ -176,7 +205,7 @@ final class Whoop5BLEClient: NSObject, ObservableObject {
             connect(known)
             return
         }
-        // 3. Scan for both WHOOP 5.0/MG and WHOOP 4.0 services.
+        // 3. Scan for both WHOOP 4.0 and WHOOP 5.0 / MG services.
         beginScan()
     }
 
@@ -193,9 +222,9 @@ final class Whoop5BLEClient: NSObject, ObservableObject {
         reconnectTask?.cancel()
         reconnectTask = nil
         stopPeriodicOffloadTimer()
-        central.stopScan()
+        central?.stopScan()
         if let p = peripheral {
-            central.cancelPeripheralConnection(p)
+            central?.cancelPeripheralConnection(p)
         }
         resetLinkState()
         state = .disconnected
@@ -225,16 +254,28 @@ final class Whoop5BLEClient: NSObject, ObservableObject {
 
     // MARK: - Haptics & Strap Alarm (WHOOP 4.0 & 5.0 / MG)
 
+    @discardableResult
+    private func writeCommandFrame(_ frame: [UInt8]) -> Bool {
+        guard isReadyForCommands else { return false }
+        if let testWriteFrame {
+            testWriteFrame(frame)
+            return true
+        }
+        guard let p = peripheral, let writeChar = cmdWriteChar else { return false }
+        p.writeValue(Data(frame), for: writeChar, type: .withResponse)
+        return true
+    }
+
     /// Fires wrist buzz pulses immediately (cmd 19 Maverick on 5.0/MG, cmd 79 on 4.0).
     @discardableResult
     func buzzStrap(loops: Int = 2) -> Bool {
-        guard isReadyForCommands, let p = peripheral, let writeChar = cmdWriteChar else {
+        guard isReadyForCommands else {
             log("Buzz skipped: strap not connected.")
             return false
         }
         let clamped = min(max(loops, 1), 8)
         let frame = StrapProtocolAdapter.buzzFrame(loops: clamped, seq: nextSeq(), family: detectedFamily)
-        p.writeValue(Data(frame), for: writeChar, type: .withResponse)
+        guard writeCommandFrame(frame) else { return false }
         log("Fired \(StrapProtocolAdapter.shortModelLabel(for: detectedFamily)) wrist haptic buzz (\(clamped) pulse\(clamped == 1 ? "" : "s")).")
         return true
     }
@@ -242,23 +283,62 @@ final class Whoop5BLEClient: NSObject, ObservableObject {
     /// Arms the strap's internal RTC alarm via SET_ALARM_TIME (cmd 66).
     @discardableResult
     func armStrapAlarm(wakeDate: Date, alarmId: UInt8 = 1) -> Bool {
-        guard isReadyForCommands, let p = peripheral, let writeChar = cmdWriteChar else {
+        guard isReadyForCommands else {
             log("Strap alarm arm deferred until strap connects.")
             return false
         }
         let epochMs = Int64((wakeDate.timeIntervalSince1970 * 1000.0).rounded())
-        let frame = StrapProtocolAdapter.armAlarmFrame(wakeEpochMs: epochMs, alarmId: alarmId, seq: nextSeq(), family: detectedFamily)
-        p.writeValue(Data(frame), for: writeChar, type: .withResponse)
-        log("Armed \(StrapProtocolAdapter.shortModelLabel(for: detectedFamily)) RTC alarm #\(alarmId) for \(wakeDate.formatted(date: .abbreviated, time: .shortened)) (cmd 66).")
+
+        // WHOOP 5.0 / MG: keep single-frame rev4 SET_ALARM_TIME untouched.
+        if detectedFamily == .whoop5 {
+            let frame = StrapProtocolAdapter.armAlarmFrame(wakeEpochMs: epochMs, alarmId: alarmId, seq: nextSeq(), family: .whoop5)
+            guard writeCommandFrame(frame) else { return false }
+            log("Armed \(StrapProtocolAdapter.shortModelLabel(for: .whoop5)) RTC alarm #\(alarmId) for \(wakeDate.formatted(date: .abbreviated, time: .shortened)) (cmd 66).")
+            return true
+        }
+
+        // WHOOP 4.0: sync both SET_CLOCK forms, clear any stale alarm slot first (DISABLE_ALARM 0x01),
+        // write 9-byte SET_ALARM_TIME, and read back GET_ALARM_TIME with inter-command pacing.
+        whoop4AlarmSyncTask?.cancel()
+        whoop4AlarmGeneration &+= 1
+        let generation = whoop4AlarmGeneration
+        let stepDelayNs = whoop4StepDelayNs
+        let nowSec = UInt32(clamping: max(0, Int64(clockNow().timeIntervalSince1970.rounded())))
+        let clockSeq0 = nextSeq()
+        let _ = nextSeq() // Advance sequence past the second SET_CLOCK frame.
+        let clockFrames = StrapProtocolAdapter.whoop4SetClockFrames(nowEpochSec: nowSec, seqStart: clockSeq0)
+
+        guard clockFrames.count == 2, writeCommandFrame(clockFrames[0]) else { return false }
+        whoop4AlarmSyncTask = Task { @MainActor [weak self = self] in
+            let remainingBuilders: [(Whoop5BLEClient) -> [UInt8]] = [
+                { _ in clockFrames[1] },
+                { client in StrapProtocolAdapter.disableAlarmFrame(seq: client.nextSeq(), family: .whoop4) },
+                { client in StrapProtocolAdapter.armAlarmFrame(wakeEpochMs: epochMs, alarmId: alarmId, seq: client.nextSeq(), family: .whoop4) },
+                { client in StrapProtocolAdapter.getAlarmTimeFrame(seq: client.nextSeq(), family: .whoop4) },
+            ]
+            for buildFrame in remainingBuilders {
+                if stepDelayNs > 0 {
+                    try? await Task.sleep(nanoseconds: stepDelayNs)
+                }
+                guard let self,
+                      !Task.isCancelled,
+                      self.whoop4AlarmGeneration == generation,
+                      self.detectedFamily == .whoop4,
+                      self.isReadyForCommands else {
+                    return
+                }
+                _ = self.writeCommandFrame(buildFrame(self))
+            }
+            self?.log("Armed WHOOP 4.0 RTC alarm #\(alarmId) for \(wakeDate.formatted(date: .abbreviated, time: .shortened)) (clock synced + slot refreshed).")
+        }
         return true
     }
 
     /// Triggers the stored strap alarm immediately via RUN_ALARM (cmd 68).
     @discardableResult
     func fireStoredAlarmNow(alarmId: UInt8 = 1) -> Bool {
-        guard isReadyForCommands, let p = peripheral, let writeChar = cmdWriteChar else { return false }
         let frame = StrapProtocolAdapter.runAlarmFrame(alarmId: alarmId, seq: nextSeq(), family: detectedFamily)
-        p.writeValue(Data(frame), for: writeChar, type: .withResponse)
+        guard writeCommandFrame(frame) else { return false }
         log("Triggered stored strap alarm #\(alarmId) (cmd 68).")
         return true
     }
@@ -266,9 +346,11 @@ final class Whoop5BLEClient: NSObject, ObservableObject {
     /// Disables any armed strap RTC alarm via DISABLE_ALARM (cmd 69).
     @discardableResult
     func disableStrapAlarm() -> Bool {
-        guard isReadyForCommands, let p = peripheral, let writeChar = cmdWriteChar else { return false }
+        whoop4AlarmSyncTask?.cancel()
+        whoop4AlarmSyncTask = nil
+        whoop4AlarmGeneration &+= 1
         let frame = StrapProtocolAdapter.disableAlarmFrame(seq: nextSeq(), family: detectedFamily)
-        p.writeValue(Data(frame), for: writeChar, type: .withResponse)
+        guard writeCommandFrame(frame) else { return false }
         log("Disabled strap RTC alarm (cmd 69).")
         return true
     }
@@ -276,9 +358,8 @@ final class Whoop5BLEClient: NSObject, ObservableObject {
     /// Stops any active haptic vibration on the strap via STOP_HAPTICS (cmd 122).
     @discardableResult
     func stopHaptics() -> Bool {
-        guard isReadyForCommands, let p = peripheral, let writeChar = cmdWriteChar else { return false }
         let frame = StrapProtocolAdapter.stopHapticsFrame(seq: nextSeq(), family: detectedFamily)
-        p.writeValue(Data(frame), for: writeChar, type: .withResponse)
+        guard writeCommandFrame(frame) else { return false }
         log("Stopped strap haptics (cmd 122).")
         return true
     }
@@ -319,6 +400,14 @@ final class Whoop5BLEClient: NSObject, ObservableObject {
         // Enable live HR stream + query battery + kick off initial historical offload.
         sendCommand(cmd: 3, payload: [0x01])  // TOGGLE_REALTIME_HR
         sendCommand(cmd: 26, payload: [0x00]) // GET_BATTERY_LEVEL
+        if detectedFamily == .whoop4 {
+            let nowSec = UInt32(clamping: max(0, Int64(clockNow().timeIntervalSince1970.rounded())))
+            let seq0 = nextSeq()
+            let _ = nextSeq()
+            for clockFrame in StrapProtocolAdapter.whoop4SetClockFrames(nowEpochSec: nowSec, seqStart: seq0) {
+                _ = writeCommandFrame(clockFrame)
+            }
+        }
         startPeriodicOffloadTimer()
         onHandshaked?()
         Task { @MainActor [weak self = self] in
@@ -328,7 +417,7 @@ final class Whoop5BLEClient: NSObject, ObservableObject {
     }
 
     private func beginScan() {
-        guard central.state == .poweredOn else { return }
+        guard let central, central.state == .poweredOn else { return }
         state = .scanning
         log("Scanning for WHOOP 4.0 (6108) & WHOOP 5.0 / MG (fd4b)…")
         central.scanForPeripherals(
@@ -338,6 +427,7 @@ final class Whoop5BLEClient: NSObject, ObservableObject {
     }
 
     private func connect(_ target: CBPeripheral) {
+        guard let central else { return }
         central.stopScan()
         peripheral = target
         target.delegate = self
@@ -351,6 +441,9 @@ final class Whoop5BLEClient: NSObject, ObservableObject {
     }
 
     private func resetLinkState() {
+        whoop4AlarmSyncTask?.cancel()
+        whoop4AlarmSyncTask = nil
+        whoop4AlarmGeneration &+= 1
         cmdWriteChar = nil
         notifyChars.removeAll()
         batteryChar = nil
@@ -678,8 +771,11 @@ extension Whoop5BLEClient: CBPeripheralDelegate {
                     self.log("Writing WHOOP 5.0 CLIENT_HELLO (fd4b0002) with response…")
                     peripheral.writeValue(Data(hello), for: writeChar, type: .withResponse)
                 } else {
-                    // WHOOP 4.0 has no static CLIENT_HELLO — subscribe and activate streams immediately.
-                    self.completeHandshake(for: peripheral)
+                    // WHOOP 4.0: send a confirmed GET_BATTERY_LEVEL write on 61080002 first so iOS completes
+                    // Just-Works bonding before completeHandshake subscribes and arms commands.
+                    self.log("Writing WHOOP 4.0 initial confirmed probe (61080002) with response…")
+                    let bondProbe = StrapProtocolAdapter.commandFrame(cmd: 26, seq: self.nextSeq(), payload: [0x00], family: .whoop4)
+                    peripheral.writeValue(Data(bondProbe), for: writeChar, type: .withResponse)
                 }
             }
         }

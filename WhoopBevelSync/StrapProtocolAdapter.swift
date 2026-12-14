@@ -184,12 +184,17 @@ enum StrapProtocolAdapter {
     // MARK: - Family-Aware Haptics & Strap RTC Alarms
 
     static func buzzFrame(loops: Int, seq: UInt8, family: DeviceFamily) -> [UInt8] {
+        let clamped = min(max(loops, 1), 8)
         switch family {
         case .whoop4:
-            // RUN_HAPTICS_PATTERN (cmd 79) — single standard buzz pattern on WHOOP 4.0
-            return commandFrame(cmd: 79, seq: seq, payload: [0x01], family: .whoop4)
+            // RUN_HAPTICS_PATTERN (cmd 79): 5-byte payload [patternId=0x02, numLoops, 0x00, 0x00, 0x00].
+            return commandFrame(
+                cmd: 79,
+                seq: seq,
+                payload: [0x02, UInt8(clamped), 0x00, 0x00, 0x00],
+                family: .whoop4
+            )
         case .whoop5:
-            let clamped = min(max(loops, 1), 8)
             return commandFrame(cmd: 19, seq: seq, payload: MaverickHaptics.notificationBuzz(loops: clamped), family: .whoop5)
         }
     }
@@ -203,12 +208,15 @@ enum StrapProtocolAdapter {
         switch family {
         case .whoop4:
             let seconds = UInt32(clamping: max(0, wakeEpochMs / 1000))
+            // Rev1 SET_ALARM_TIME (cmd 66): 9 bytes [0x01, u32 LE seconds, u16 subseconds=0, u16 hapticMode=0].
             let payload: [UInt8] = [
                 0x01,
                 UInt8(seconds & 0xFF),
                 UInt8((seconds >> 8) & 0xFF),
                 UInt8((seconds >> 16) & 0xFF),
                 UInt8((seconds >> 24) & 0xFF),
+                0x00, 0x00,
+                0x00, 0x00,
             ]
             return commandFrame(cmd: 66, seq: seq, payload: payload, family: .whoop4)
         case .whoop5:
@@ -224,7 +232,7 @@ enum StrapProtocolAdapter {
     static func runAlarmFrame(alarmId: UInt8 = 1, seq: UInt8, family: DeviceFamily) -> [UInt8] {
         switch family {
         case .whoop4:
-            return commandFrame(cmd: 68, seq: seq, payload: [0x00], family: .whoop4)
+            return commandFrame(cmd: 68, seq: seq, payload: [0x01], family: .whoop4)
         case .whoop5:
             return commandFrame(cmd: 68, seq: seq, payload: AlarmPayload.runAlarmRev2(alarmId: alarmId), family: .whoop5)
         }
@@ -233,7 +241,7 @@ enum StrapProtocolAdapter {
     static func disableAlarmFrame(seq: UInt8, family: DeviceFamily) -> [UInt8] {
         switch family {
         case .whoop4:
-            return commandFrame(cmd: 69, seq: seq, payload: [0x00], family: .whoop4)
+            return commandFrame(cmd: 69, seq: seq, payload: [0x01], family: .whoop4)
         case .whoop5:
             return commandFrame(cmd: 69, seq: seq, payload: AlarmPayload.disableRev2(), family: .whoop5)
         }
@@ -241,6 +249,32 @@ enum StrapProtocolAdapter {
 
     static func stopHapticsFrame(seq: UInt8, family: DeviceFamily) -> [UInt8] {
         commandFrame(cmd: 122, seq: seq, payload: [0x00], family: family)
+    }
+
+    static func getAlarmTimeFrame(seq: UInt8, family: DeviceFamily) -> [UInt8] {
+        switch family {
+        case .whoop4:
+            return commandFrame(cmd: 67, seq: seq, payload: [0x01], family: .whoop4)
+        case .whoop5:
+            return commandFrame(cmd: 67, seq: seq, payload: [0x00], family: .whoop5)
+        }
+    }
+
+    /// Builds both WHOOP 4.0 SET_CLOCK (cmd 10) forms for the given UTC epoch second:
+    /// 1) 8-byte `[u32 LE seconds, u32 subseconds=0]` used on standard 4.0 firmware, and
+    /// 2) 9-byte `[u32 LE seconds, 5 zero bytes]` required on 4.0 firmware 41.17.x.
+    static func whoop4SetClockFrames(nowEpochSec: UInt32, seqStart: UInt8) -> [[UInt8]] {
+        let s0 = UInt8(nowEpochSec & 0xFF)
+        let s1 = UInt8((nowEpochSec >> 8) & 0xFF)
+        let s2 = UInt8((nowEpochSec >> 16) & 0xFF)
+        let s3 = UInt8((nowEpochSec >> 24) & 0xFF)
+        let seq0 = seqStart == 0 ? 1 : seqStart
+        var seq1 = seq0 &+ 1
+        if seq1 == 0 { seq1 = 1 }
+        return [
+            commandFrame(cmd: 10, seq: seq0, payload: [s0, s1, s2, s3, 0, 0, 0, 0], family: .whoop4),
+            commandFrame(cmd: 10, seq: seq1, payload: [s0, s1, s2, s3, 0, 0, 0, 0, 0], family: .whoop4),
+        ]
     }
 }
 

@@ -113,7 +113,7 @@ struct SmartAlarmView: View {
                 .buttonStyle(IvoryActionButtonStyle(isDisabled: !coordinator.ble.isReadyForCommands))
                 .disabled(!coordinator.ble.isReadyForCommands)
 
-                if coordinator.alarm.isRinging {
+                if coordinator.alarm.canStopHaptics {
                     Button {
                         coordinator.alarm.stopAlarm()
                     } label: {

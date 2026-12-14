@@ -7,10 +7,10 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 
 class ProductionBuildConfigTests(unittest.TestCase):
-    def test_project_yml_uses_production_relaysync_name_and_v143_build_34(self):
+    def test_project_yml_uses_production_relaysync_name_and_v144_build_35(self):
         text = (ROOT / "project.yml").read_text(encoding="utf-8")
-        self.assertIn('MARKETING_VERSION: "1.4.3"', text)
-        self.assertIn('CURRENT_PROJECT_VERSION: "34"', text)
+        self.assertIn('MARKETING_VERSION: "1.4.4"', text)
+        self.assertIn('CURRENT_PROJECT_VERSION: "35"', text)
 
         app_section = text.split("  RelaySync:\n", 1)[1].split("  RelaySyncWidget:\n", 1)[0]
         self.assertIn("CFBundleName: RelaySync\n", app_section)

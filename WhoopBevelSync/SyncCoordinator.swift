@@ -363,7 +363,10 @@ final class SyncCoordinator: ObservableObject {
             for sample in streams.hr {
                 self.recordLiveHRSample(ts: sample.ts, bpm: sample.bpm)
             }
-            Task { @MainActor [weak self] in
+            if !streams.events.isEmpty {
+                self.alarm.handleStrapEvents(streams.events)
+            }
+            Task { @MainActor [weak self = self] in
                 await self?.persistStreams(streams)
             }
         }
