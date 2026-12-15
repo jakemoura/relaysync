@@ -7,10 +7,10 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 
 class ProductionBuildConfigTests(unittest.TestCase):
-    def test_project_yml_uses_production_relaysync_name_and_v144_build_35(self):
+    def test_project_yml_uses_production_relaysync_name_and_version(self):
         text = (ROOT / "project.yml").read_text(encoding="utf-8")
-        self.assertIn('MARKETING_VERSION: "1.4.4"', text)
-        self.assertIn('CURRENT_PROJECT_VERSION: "35"', text)
+        self.assertIn('MARKETING_VERSION: "1.4.5"', text)
+        self.assertIn('CURRENT_PROJECT_VERSION: "38"', text)
 
         app_section = text.split("  RelaySync:\n", 1)[1].split("  RelaySyncWidget:\n", 1)[0]
         self.assertIn("CFBundleName: RelaySync\n", app_section)
@@ -101,6 +101,9 @@ class ProductionBuildConfigTests(unittest.TestCase):
         self.assertIn("RelaySync-v${{ steps.ver.outputs.version }}-unsigned.ipa", workflow_text)
         self.assertIn("RelaySync-v${{ steps.ver.outputs.version }}-b${{ steps.ver.outputs.build }}-unsigned-ipa", workflow_text)
         self.assertIn("grep -v 'Duo'", workflow_text)
+        for publisher in (ipa_script, qa_script, workflow_text):
+            self.assertIn("build/RelaySyncImport.shortcut", publisher)
+            self.assertNotIn("RelaySyncImport.unsigned.shortcut", publisher)
 
     def test_shortcut_exporter_uses_one_minute_heart_rate_buckets_with_24h_cap(self):
         exporter = (ROOT / "WhoopBevelSync/ShortcutHealthExporter.swift").read_text(encoding="utf-8")
@@ -145,20 +148,13 @@ class ProductionBuildConfigTests(unittest.TestCase):
 
     def test_clean_apple_health_sync_ui_and_updated_shortcuts_guide(self):
         exporter_text = (ROOT / "WhoopBevelSync/ShortcutHealthExporter.swift").read_text(encoding="utf-8")
-        self.assertIn(
-            'static let iCloudShortcutURLString: String? = "https://www.icloud.com/shortcuts/0fbc4aa7e9334052aa0fb755e319c12f"',
-            exporter_text,
-        )
-        self.assertNotIn("a1b06d8a91984cf594bfeb1a881c031c", exporter_text)
-        self.assertNotIn("46de7b2caa65431eb151fe542471be1b", exporter_text)
-        self.assertNotIn("c18d77d652214a8287d2027325529693", exporter_text)
+        self.assertNotIn("icloud.com/shortcuts/", exporter_text)
 
         guide_text = (ROOT / "SHORTCUTS_GUIDE.md").read_text(encoding="utf-8")
-        self.assertNotIn("46de7b2caa65431eb151fe542471be1b", guide_text)
+        self.assertNotIn("icloud.com/shortcuts/", guide_text)
         self.assertNotIn("Unknown Variable", guide_text)
         self.assertNotIn("temporary diagnostic build", guide_text)
-        self.assertNotIn("When Apple Shortcuts asks for a folder on import", guide_text)
-        self.assertIn("Get file from Shortcuts", guide_text)
+        self.assertIn("Save to Files", guide_text)
         self.assertIn("Run Sync", guide_text)
 
         settings_text = (ROOT / "WhoopBevelSync/SettingsView.swift").read_text(encoding="utf-8")
@@ -179,8 +175,8 @@ class ProductionBuildConfigTests(unittest.TestCase):
         self.assertIn("Step 1", tutorial_text)
         self.assertIn("Step 2", tutorial_text)
         self.assertIn("Step 3", tutorial_text)
-        self.assertNotIn("pick On My iPhone → RelaySync if asked", tutorial_text)
-        self.assertIn("tap Shortcuts in Get File → On My iPhone → RelaySync", tutorial_text)
+        self.assertNotIn("icloud.com/shortcuts/", tutorial_text)
+        self.assertIn("Save to Files", tutorial_text)
         self.assertIn("DisclosureGroup", tutorial_text)
         self.assertIn(".toolbarBackground(.automatic, for: .navigationBar)", tutorial_text)
         self.assertIn("isRunningShortcut", tutorial_text)

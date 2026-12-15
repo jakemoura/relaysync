@@ -42,6 +42,7 @@
 		C056FB7AF11C50E9EB259D3C /* StrapProtocolAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6CCC79004CFC003C84BC5EB1 /* StrapProtocolAdapter.swift */; };
 		C05A8F850BEEBA1BB751190D /* StrapMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4BF423D4174A880CBB1D59FE /* StrapMonitor.swift */; };
 		C12663A73EA36D4261D08EE1 /* DiagnosticExporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F6CCC53BCC2529D08CDB961 /* DiagnosticExporter.swift */; };
+		C563501FA797EC40FC528C35 /* RelaySyncImport.shortcut in Resources */ = {isa = PBXBuildFile; fileRef = CF2954527EC3CE6C28783628 /* RelaySyncImport.shortcut */; };
 		C697B3B4BECF508D0F8AF6B2 /* SharedWidgetState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9993C5D48F68660C9796201B /* SharedWidgetState.swift */; };
 		D9C15BAFA62B068E742CAE93 /* Spo2Scoring.swift in Sources */ = {isa = PBXBuildFile; fileRef = 203C049455B9C957CABCEE7B /* Spo2Scoring.swift */; };
 		DBEBCE3488CFCBD8596BE049 /* CardiacTelemetryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E96F29D26847778BBD82C5E5 /* CardiacTelemetryView.swift */; };
@@ -118,6 +119,7 @@
 		BCC1CB6BEF127E6080D6CCC8 /* HealthSyncRoute.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthSyncRoute.swift; sourceTree = "<group>"; };
 		C7496B933C402D7240DD49A0 /* StrandImport */ = {isa = PBXFileReference; lastKnownFileType = folder; name = StrandImport; path = Packages/StrandImport; sourceTree = SOURCE_ROOT; };
 		C9DC02000E9A376F9E541071 /* RelaySyncWidget.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = RelaySyncWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		CF2954527EC3CE6C28783628 /* RelaySyncImport.shortcut */ = {isa = PBXFileReference; path = RelaySyncImport.shortcut; sourceTree = "<group>"; };
 		D13D13FF28C099D7D61B0CCB /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		D2B749F83E061B53D2D861FB /* HealthSyncRouteTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthSyncRouteTests.swift; sourceTree = "<group>"; };
 		D5B435DBDA0D5D276E32B086 /* OuraProtocol */ = {isa = PBXFileReference; lastKnownFileType = folder; name = OuraProtocol; path = Packages/OuraProtocol; sourceTree = SOURCE_ROOT; };
@@ -201,6 +203,7 @@
 			children = (
 				734621D0EB638A303E52ACA1 /* Assets.xcassets */,
 				D13D13FF28C099D7D61B0CCB /* PrivacyInfo.xcprivacy */,
+				CF2954527EC3CE6C28783628 /* RelaySyncImport.shortcut */,
 			);
 			path = Resources;
 			sourceTree = "<group>";
@@ -381,6 +384,7 @@
 			files = (
 				9E465E1C6106623F9847B442 /* Assets.xcassets in Resources */,
 				6D3BE9848CA8BA2BF76F4D2C /* PrivacyInfo.xcprivacy in Resources */,
+				C563501FA797EC40FC528C35 /* RelaySyncImport.shortcut in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -492,7 +496,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 35;
+				CURRENT_PROJECT_VERSION = 38;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -511,7 +515,7 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				MARKETING_VERSION = 1.4.4;
+				MARKETING_VERSION = 1.4.5;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -560,7 +564,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 35;
+				CURRENT_PROJECT_VERSION = 38;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -573,7 +577,7 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				MARKETING_VERSION = 1.4.4;
+				MARKETING_VERSION = 1.4.5;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";

@@ -15,21 +15,21 @@ Everything on the strap side — background Bluetooth Low Energy, WHOOP 4.0 & 5.
 
 ---
 
-## 2. Install the Pre-Built `RelaySyncImport` Shortcut (1 Tap!)
+## 2. Install `RelaySyncImport`
 
-You **don't** have to build the Shortcut actions by hand:
+If sync already works, keep your current Shortcut. Updating RelaySync does not replace an installed Shortcut.
 
-1. Open RelaySync **Settings → Apple Health Sync → 3-Step Shortcut Setup** and tap **`Install RelaySyncImport`** *(or import the signed `.shortcut` attached to [GitHub Releases](../../releases))*.
-2. **Tapping `Run Sync` inside RelaySync works immediately with zero folder setup** — RelaySync passes your exported JSON directly to `RelaySyncImport` and clears the pending batch once Apple Shortcuts confirms completion.
-3. *(Optional — for hands-free `"When Bevel is Opened"` background sync):* In Apple Shortcuts, tap **`•••`** on **`RelaySyncImport`**, scroll to **`Get file from Shortcuts`** inside **`Otherwise`**, tap **`Shortcuts`**, and select **`On My iPhone → RelaySync`** *(RelaySync pre-creates `relaysync_sync.json` automatically on first launch)*.
-4. Tap **Run Sync** once and choose **Allow** for all 8 Apple Health metrics (`Heart Rate`, `Heart Rate Variability`, `Resting Heart Rate`, `Blood Oxygen`, `Respiratory Rate`, `Steps`, `Body Temperature`, `Sleep`).
+1. In RelaySync, open **Settings → Apple Health Sync → 3-Step Setup → Install RelaySyncImport**. The same [signed Shortcut](https://github.com/jakemoura/relaysync/releases/latest/download/RelaySyncImport.shortcut) is available on GitHub.
+2. Open the file in **Shortcuts**. If Shortcuts isn't listed, tap **Save to Files**, then tap `RelaySyncImport.shortcut` in Files.
+3. For **Bevel auto-sync**, choose **On My iPhone → RelaySync** at the folder prompt. Keep the name `RelaySyncImport`. If replacing an older copy, choose **Replace** rather than keeping two copies.
+4. Return to **Apple Health Sync**, tap **Run Sync** with new data and allow the Apple Health writes you want.
    - *Tip:* Enable **Settings → Shortcuts → Advanced → Allow Sharing Large Amounts of Data** for smooth initial imports.
 
 *(Optional: to build or customize the Shortcut manually instead, use the action map below.)*
 
 ### Troubleshooting Folder Errors After Sideload Reinstalls
 
-- **Using `Run Sync` inside RelaySync:** No folder is used — `Run Sync` hands the JSON straight to `RelaySyncImport` in memory.
+- **Using `Run Sync` inside RelaySync:** Normal batches go straight to `RelaySyncImport` without a folder. Large batches use the same file as Bevel auto-sync.
 - **Using `"When Bevel is Opened"` background automation:** Reinstalling via SideStore/AltStore can refresh the app sandbox folder ID. Either:
   1. Open **`RelaySyncImport`** in Apple Shortcuts and re-select **`On My iPhone → RelaySync`** inside the **`Get File`** step (inside **`Otherwise`**), **or**
   2. Replace **`Get File`** inside **`Otherwise`** with RelaySync's native **`Export Latest RelaySync Data`** action (no folder needed).

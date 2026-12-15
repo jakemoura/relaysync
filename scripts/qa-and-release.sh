@@ -35,9 +35,6 @@ if [[ -f Config/BundleIdSecrets.xcconfig ]]; then
   mv Config/BundleIdSecrets.xcconfig "$STASH"
 fi
 
-echo "==> Generating & signing RelaySyncImport.shortcut (bundled for 1-tap install)..."
-./scripts/sign-shortcut.sh || echo "Warning: shortcut signing skipped; continuing build."
-
 echo "==> Generating Xcode project (RelaySync ${TAG} build ${BUILD})..."
 xcodegen generate
 
@@ -66,10 +63,7 @@ echo "==> Built: $ROOT_DIR/$IPA_OUT"
 if $PUBLISH; then
   PUBLIC_REPO="${PUBLIC_REPO:-jakemoura/relaysync}"
   echo "==> Publishing GitHub Release ${TAG} to ${PUBLIC_REPO}..."
-  ASSETS=("$IPA_OUT")
-  if [[ -f build/RelaySyncImport.shortcut ]]; then
-    ASSETS+=(build/RelaySyncImport.shortcut)
-  fi
+  ASSETS=("$IPA_OUT" build/RelaySyncImport.shortcut)
   if gh release view "$TAG" --repo "$PUBLIC_REPO" >/dev/null 2>&1; then
     gh release upload "$TAG" "${ASSETS[@]}" --repo "$PUBLIC_REPO" --clobber
   else

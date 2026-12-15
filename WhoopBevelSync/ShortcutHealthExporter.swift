@@ -108,43 +108,22 @@ enum ShortcutHealthExporter {
     static let windowSeconds = 900                // 15-minute completed windows for clean HRV & Steps
     static let defaultLookbackDays = 7
     static let defaultShortcutName = "RelaySyncImport"
-    static let bundledShortcutResourceName = "RelaySyncImport"
-
-    /// 1-tap iCloud Shortcut share link (`https://www.icloud.com/shortcuts/...`).
-    /// Tapping "Install RelaySync Import Shortcut" jumps straight into Apple Shortcuts' Add screen.
-    /// Falls back to the bundled Apple-signed `RelaySyncImport.shortcut` if cleared.
-    static let iCloudShortcutURLString: String? = "https://www.icloud.com/shortcuts/0fbc4aa7e9334052aa0fb755e319c12f"
 
     enum InstallDestination: Equatable {
-        case iCloudURL(URL)
         case bundledSignedFile(URL)
         case manualOnly
     }
 
-    /// Resolves the best available 1-tap install target for the pre-built `RelaySync Import` Shortcut.
-    /// Rejects unsigned `.shortcut` files (missing Apple's `AEA1` archive header) because iOS 15+ refuses them.
+    /// Shortcuts uses the filename as the import name. Keep it identical to the Run Sync target.
     static func resolveInstallDestination(
-        iCloudURLString: String? = iCloudShortcutURLString,
-        bundledFileURL: URL? = Bundle.main.url(forResource: bundledShortcutResourceName, withExtension: "shortcut"),
-        tempDirectory: URL = FileManager.default.temporaryDirectory
+        bundledFileURL: URL? = Bundle.main.url(forResource: defaultShortcutName, withExtension: "shortcut")
     ) -> InstallDestination {
-        if let raw = iCloudURLString?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !raw.isEmpty,
-           let url = URL(string: raw),
-           url.scheme == "https" {
-            return .iCloudURL(url)
+        guard let bundledFileURL,
+              let archive = try? Data(contentsOf: bundledFileURL, options: .mappedIfSafe),
+              archive.starts(with: "AEA1".utf8) else {
+            return .manualOnly
         }
-        if let src = bundledFileURL,
-           let header = try? Data(contentsOf: src, options: .mappedIfSafe).prefix(4),
-           header == Data("AEA1".utf8) {
-            let dst = tempDirectory.appendingPathComponent("RelaySync Import.shortcut")
-            try? FileManager.default.removeItem(at: dst)
-            if (try? FileManager.default.copyItem(at: src, to: dst)) != nil {
-                return .bundledSignedFile(dst)
-            }
-            return .bundledSignedFile(src)
-        }
-        return .manualOnly
+        return .bundledSignedFile(bundledFileURL)
     }
 
     static func hrWatermarkKey(deviceId: String) -> String {

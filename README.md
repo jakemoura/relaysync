@@ -97,6 +97,8 @@ open RelaySync.xcodeproj
 ```
 Select your Team under **Signing & Capabilities** for both `RelaySync` and `RelaySyncWidget`, then run (**⌘R**).
 
+The app bundles the signed `WhoopBevelSync/Resources/RelaySyncImport.shortcut`. GitHub releases use that same file. When changing the Shortcut, run `./scripts/sign-shortcut.sh` on macOS and commit both the generated template and the signed resource. Keep the setup question's folder blank so each user can choose their own.
+
 ---
 
 ## Developer Workflow (Simulator Preview & Automated QA)

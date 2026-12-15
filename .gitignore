@@ -1,6 +1,5 @@
 # Secrets & local signing overrides
 Config/BundleIdSecrets.xcconfig
-WhoopBevelSync/Resources/RelaySyncImport.shortcut
 
 # Xcode user state & build artifacts (RelaySync.xcodeproj + shared schemes are tracked for Xcode Cloud)
 RelaySync.xcodeproj/xcuserdata/

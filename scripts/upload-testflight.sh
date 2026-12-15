@@ -40,9 +40,6 @@ if grep -qE 'YOURTEAMID|com\.yourname' Config/BundleIdSecrets.xcconfig; then
   exit 1
 fi
 
-echo "==> Generating & signing RelaySyncImport.shortcut (bundled for 1-tap install)..."
-./scripts/sign-shortcut.sh || echo "Warning: shortcut signing skipped; continuing archive."
-
 echo "==> Generating Xcode project via XcodeGen..."
 xcodegen generate
 

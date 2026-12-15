@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Builds the single unsigned iOS .ipa for sideloading on macOS.
 # Usage:
-#   ./scripts/build-unsigned-ipa.sh             # Fast ~25s local build -> build/RelaySync-v1.4.2-unsigned.ipa
+#   ./scripts/build-unsigned-ipa.sh             # Local build -> versioned IPA and matching signed Shortcut
 #   ./scripts/build-unsigned-ipa.sh --publish   # Fast ~25s local build + publish GitHub Release to jakemoura/relaysync
 #   ./scripts/build-unsigned-ipa.sh --test      # Run Simulator XCTests first, then build IPA (combines with --publish)
 
@@ -84,6 +84,13 @@ xcodebuild \
 APP="build/dd/Build/Products/Release-iphoneos/RelaySync.app"
 test -d "$APP" || { echo "Error: RelaySync.app not found"; exit 1; }
 
+if ! cmp -s WhoopBevelSync/Resources/RelaySyncImport.shortcut "$APP/RelaySyncImport.shortcut" ||
+   [[ "$(head -c 4 "$APP/RelaySyncImport.shortcut")" != "AEA1" ]]; then
+  echo "Error: app is missing the expected signed RelaySyncImport.shortcut" >&2
+  exit 1
+fi
+cp "$APP/RelaySyncImport.shortcut" build/RelaySyncImport.shortcut
+
 WIDGET_APPEX="$APP/PlugIns/RelaySyncWidget.appex"
 test -d "$WIDGET_APPEX" || { echo "Error: RelaySyncWidget.appex not found" >&2; exit 1; }
 
@@ -122,13 +129,7 @@ if $PUBLISH; then
   PUBLIC_REPO="${PUBLIC_REPO:-jakemoura/relaysync}"
   TAG="v${VER}"
   IPA_OUT="build/RelaySync-${TAG}-unsigned.ipa"
-  ASSETS=("$IPA_OUT")
-  if command -v shortcuts >/dev/null 2>&1; then
-    echo "==> Signing RelaySyncImport.shortcut with macOS shortcuts CLI..."
-    if shortcuts sign --mode anyone --input Shortcuts/RelaySyncImport.unsigned.shortcut --output build/RelaySyncImport.shortcut; then
-      ASSETS+=("build/RelaySyncImport.shortcut")
-    fi
-  fi
+  ASSETS=("$IPA_OUT" build/RelaySyncImport.shortcut)
   echo "==> Publishing GitHub Release ${TAG} to ${PUBLIC_REPO}..."
   if gh release view "$TAG" --repo "$PUBLIC_REPO" >/dev/null 2>&1; then
     gh release upload "$TAG" "${ASSETS[@]}" --repo "$PUBLIC_REPO" --clobber

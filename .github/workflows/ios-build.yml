@@ -74,5 +74,5 @@ jobs:
         with:
           files: |
             build/RelaySync-v${{ steps.ver.outputs.version }}-unsigned.ipa
-            Shortcuts/RelaySyncImport.unsigned.shortcut
+            build/RelaySyncImport.shortcut
           generate_release_notes: true

@@ -10,8 +10,8 @@ configFiles:
   Release: Config/BundleId.xcconfig
 settings:
   base:
-    MARKETING_VERSION: "1.4.4"
-    CURRENT_PROJECT_VERSION: "35"
+    MARKETING_VERSION: "1.4.5"
+    CURRENT_PROJECT_VERSION: "38"
     SWIFT_VERSION: "5.9"
     SWIFT_STRICT_CONCURRENCY: minimal
     CODE_SIGN_STYLE: Automatic
@@ -36,6 +36,9 @@ targets:
         excludes:
           - "Resources/Info.plist"
           - "Resources/WhoopBevelSync.entitlements"
+          - "Resources/RelaySyncImport.shortcut"
+      - path: WhoopBevelSync/Resources/RelaySyncImport.shortcut
+        buildPhase: resources
     info:
       path: WhoopBevelSync/Resources/Info.plist
       properties:

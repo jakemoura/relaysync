@@ -182,20 +182,16 @@ struct ShortcutsTutorialView: View {
         .instrumentPanel(glowTint: DesignTokens.signalTeal)
     }
 
-    // MARK: - Step 1: 1-Tap Install
+    // MARK: - Step 1: Install
+
+    private static let installDestination = ShortcutHealthExporter.resolveInstallDestination()
 
     private var step1InstallCard: some View {
-        let destination = ShortcutHealthExporter.resolveInstallDestination()
-        let hasOneTap: Bool = {
-            if case .manualOnly = destination { return false }
-            return true
-        }()
-
-        return VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 12) {
             stepHeaderRow(
                 number: "1",
                 title: "Step 1 · Add the Shortcut",
-                pill: hasOneTap ? "1 Tap" : "Template",
+                pill: "Once",
                 tint: DesignTokens.signalLive
             )
 
@@ -231,17 +227,11 @@ struct ShortcutsTutorialView: View {
                 }
             }
 
-            if hasOneTap {
+            switch Self.installDestination {
+            case .bundledSignedFile(let fileURL):
                 Button {
                     tapHaptic()
-                    switch destination {
-                    case .iCloudURL(let url):
-                        openURL(url)
-                    case .bundledSignedFile(let fileURL):
-                        shortcutFileToShare = SharedShortcutFile(url: fileURL)
-                    case .manualOnly:
-                        break
-                    }
+                    shortcutFileToShare = SharedShortcutFile(url: fileURL)
                 } label: {
                     HStack(spacing: 8) {
                         Image(systemName: "arrow.down.circle.fill")
@@ -251,13 +241,21 @@ struct ShortcutsTutorialView: View {
                     .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(IvoryActionButtonStyle())
+
+                Text("Open in Shortcuts, or tap Save to Files and open the saved file there.")
+                    .font(DesignTokens.microFont)
+                    .foregroundStyle(DesignTokens.inkSecondary)
+            case .manualOnly:
+                Text("The bundled Shortcut is unavailable. [Download RelaySyncImport from GitHub](https://github.com/jakemoura/relaysync/releases/latest/download/RelaySyncImport.shortcut) and open it in Files.")
+                    .font(DesignTokens.captionFont)
+                    .foregroundStyle(DesignTokens.signalWarn)
             }
 
             HStack(spacing: 8) {
                 Image(systemName: "folder.fill")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(DesignTokens.signalTeal)
-                Text("Run Sync works automatically. For Bevel auto-sync, open RelaySyncImport and tap Shortcuts in Get File → On My iPhone → RelaySync.")
+                Text("For Bevel auto-sync, choose On My iPhone → RelaySync during setup. Run Sync normally needs no folder.")
                     .font(DesignTokens.microFont)
                     .foregroundStyle(DesignTokens.inkSecondary)
                     .fixedSize(horizontal: false, vertical: true)

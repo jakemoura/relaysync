@@ -1012,49 +1012,20 @@ final class ShortcutHealthExporterTests: XCTestCase {
         XCTAssertTrue(cleared.heartRate.isEmpty)
     }
 
-    func testResolveInstallDestinationPrefersICloudThenSignedBundleAndRejectsUnsigned() throws {
-        let signedURL = tempDir.appendingPathComponent("signed.shortcut")
-        try (Data("AEA1".utf8) + Data([0x01, 0x02, 0x03])).write(to: signedURL)
+    func testInstallUsesSignedAppResourceWithRunSyncName() throws {
+        let file = try XCTUnwrap(Bundle.main.url(
+            forResource: ShortcutHealthExporter.defaultShortcutName,
+            withExtension: "shortcut"
+        ))
+        XCTAssertTrue(try Data(contentsOf: file).starts(with: "AEA1".utf8))
+        XCTAssertEqual(ShortcutHealthExporter.resolveInstallDestination(), .bundledSignedFile(file))
+    }
 
+    func testInstallDoesNotRedirectToOldShortcutForMissingOrUnsignedResource() throws {
         let unsignedURL = tempDir.appendingPathComponent("unsigned.shortcut")
         try Data("bplist00".utf8).write(to: unsignedURL)
 
-        // 1. iCloud URL takes top priority
-        let icloud = ShortcutHealthExporter.resolveInstallDestination(
-            iCloudURLString: "https://www.icloud.com/shortcuts/abc123",
-            bundledFileURL: signedURL,
-            tempDirectory: tempDir
-        )
-        XCTAssertEqual(icloud, .iCloudURL(URL(string: "https://www.icloud.com/shortcuts/abc123")!))
-
-        // 2. Signed AEA1 bundled file resolves when iCloud URL is nil
-        let bundled = ShortcutHealthExporter.resolveInstallDestination(
-            iCloudURLString: nil,
-            bundledFileURL: signedURL,
-            tempDirectory: tempDir
-        )
-        if case .bundledSignedFile(let resolved) = bundled {
-            XCTAssertTrue(FileManager.default.fileExists(atPath: resolved.path))
-        } else {
-            XCTFail("Expected .bundledSignedFile for AEA1-signed .shortcut, got \(bundled)")
-        }
-
-        // 3. Unsigned bplist must be rejected cleanly (iOS 15+ refuses unsigned .shortcut files)
-        let rejected = ShortcutHealthExporter.resolveInstallDestination(
-            iCloudURLString: nil,
-            bundledFileURL: unsignedURL,
-            tempDirectory: tempDir
-        )
-        XCTAssertEqual(rejected, .manualOnly)
-
-        // 4. Default configured iCloud Shortcut URL resolves cleanly to the universal v1.4.2 link
-        XCTAssertEqual(
-            ShortcutHealthExporter.iCloudShortcutURLString,
-            "https://www.icloud.com/shortcuts/0fbc4aa7e9334052aa0fb755e319c12f"
-        )
-        XCTAssertEqual(
-            ShortcutHealthExporter.resolveInstallDestination(tempDirectory: tempDir),
-            .iCloudURL(URL(string: "https://www.icloud.com/shortcuts/0fbc4aa7e9334052aa0fb755e319c12f")!)
-        )
+        XCTAssertEqual(ShortcutHealthExporter.resolveInstallDestination(bundledFileURL: nil), .manualOnly)
+        XCTAssertEqual(ShortcutHealthExporter.resolveInstallDestination(bundledFileURL: unsignedURL), .manualOnly)
     }
 }
