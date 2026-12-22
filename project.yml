@@ -10,11 +10,15 @@ configFiles:
   Release: Config/BundleId.xcconfig
 settings:
   base:
-    MARKETING_VERSION: "1.4.5"
-    CURRENT_PROJECT_VERSION: "38"
+    MARKETING_VERSION: "1.5.13"
+    CURRENT_PROJECT_VERSION: "84"
+    RELAYSYNC_NAME: RelaySync
     SWIFT_VERSION: "5.9"
     SWIFT_STRICT_CONCURRENCY: minimal
     CODE_SIGN_STYLE: Automatic
+  configs:
+    Debug:
+      RELAYSYNC_NAME: RelaySync-Dev
 packages:
   WhoopProtocol:
     path: Packages/WhoopProtocol
@@ -26,6 +30,9 @@ packages:
     path: Packages/StrandAnalytics
   StrandImport:
     path: Packages/StrandImport
+  ZIPFoundation:
+    url: https://github.com/weichsel/ZIPFoundation.git
+    exactVersion: "0.9.20"
 targets:
   RelaySync:
     type: application
@@ -37,13 +44,16 @@ targets:
           - "Resources/Info.plist"
           - "Resources/WhoopBevelSync.entitlements"
           - "Resources/RelaySyncImport.shortcut"
+          - "Resources/NOTICE"
+      - path: WhoopBevelSync/Resources/NOTICE
+        buildPhase: resources
       - path: WhoopBevelSync/Resources/RelaySyncImport.shortcut
         buildPhase: resources
     info:
       path: WhoopBevelSync/Resources/Info.plist
       properties:
-        CFBundleName: RelaySync
-        CFBundleDisplayName: RelaySync
+        CFBundleName: "$(RELAYSYNC_NAME)"
+        CFBundleDisplayName: "$(RELAYSYNC_NAME)"
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         AppGroupID: group.$(BUNDLE_ID_PREFIX).shared
@@ -68,9 +78,9 @@ targets:
         BGTaskSchedulerPermittedIdentifiers:
           - $(PRODUCT_BUNDLE_IDENTIFIER).livesync
           - $(PRODUCT_BUNDLE_IDENTIFIER).rescore
-        NSBluetoothAlwaysUsageDescription: "RelaySync stays connected to your BLE biometric strap in the background to live-sync heart rate, HRV, sleep, and vitals to Apple Health."
-        NSHealthShareUsageDescription: "RelaySync checks its own previously written samples in Apple Health to avoid duplicates during live sync."
-        NSHealthUpdateUsageDescription: "RelaySync live-syncs heart rate, R-R heartbeat series, HRV, sleep stages, resting heart rate, SpO2, respiratory rate, steps, and workouts to Apple Health."
+        NSBluetoothAlwaysUsageDescription: "RelaySync uses Bluetooth to connect to your strap, record measurements in the background and set wrist alarms."
+        NSHealthShareUsageDescription: "Calorie estimates use weight, height, birth date and sex. Only Strap + sleep reads Sleep to fill gaps and exclude activity. When you save Active Energy, optional Resting Heart Rate from your main sleep helps estimate effort. Otherwise RelaySync uses your strap's resting pulse or skips the heart rate bonus."
+        NSHealthUpdateUsageDescription: "RelaySync saves the measurements you choose, including heart rate, heartbeat intervals, HRV, sleep, resting heart rate, blood oxygen, breathing rate, steps and workouts. You can save overnight wrist skin readings as Body Temperature. Calorie setup can also save Active Energy, Resting Energy and changes to weight and height."
     entitlements:
       path: WhoopBevelSync/Resources/WhoopBevelSync.entitlements
       properties:
@@ -82,7 +92,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(BUNDLE_ID_PREFIX).app
-        PRODUCT_NAME: RelaySync
+        PRODUCT_NAME: $(RELAYSYNC_NAME)
         PRODUCT_MODULE_NAME: RelaySync
         DEVELOPMENT_TEAM: $(DEVELOPMENT_TEAM)
         GENERATE_INFOPLIST_FILE: NO
@@ -114,8 +124,8 @@ targets:
     info:
       path: RelaySyncWidget/Info.plist
       properties:
-        CFBundleName: RelaySync
-        CFBundleDisplayName: RelaySync
+        CFBundleName: "$(RELAYSYNC_NAME)"
+        CFBundleDisplayName: "$(RELAYSYNC_NAME)"
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         AppGroupID: group.$(BUNDLE_ID_PREFIX).shared
@@ -149,12 +159,13 @@ targets:
       - package: WhoopProtocol
       - package: WhoopStore
       - package: StrandAnalytics
+      - package: ZIPFoundation
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
         PRODUCT_BUNDLE_IDENTIFIER: $(BUNDLE_ID_PREFIX).tests
         DEVELOPMENT_TEAM: $(DEVELOPMENT_TEAM)
-        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/RelaySync.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/RelaySync"
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/$(RELAYSYNC_NAME).app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/$(RELAYSYNC_NAME)"
         BUNDLE_LOADER: "$(TEST_HOST)"
 schemes:
   RelaySync:

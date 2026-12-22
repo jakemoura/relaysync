@@ -6,7 +6,6 @@ import WhoopProtocol
 /// delta summation, u16 wraparound, sub-2-sample and cross-day filtering, and nil-when-no-movement.
 /// No DB; pure-function test. step_motion_counter@57 is a CUMULATIVE u16 counter, so the daily total
 /// is the sum of positive consecutive deltas (APPROXIMATE — @57 semantics unverified vs the app).
-/// Mirrors the Android StepsAnalyticsTest vectors value-for-value.
 final class StepsDailyTests: XCTestCase {
 
     private let profile = UserProfile()
@@ -81,6 +80,35 @@ final class StepsDailyTests: XCTestCase {
         // must be excluded.
         let s = [step(-36 * 3_600, 5_000), step(0, 100), step(60, 300)]
         XCTAssertEqual(stepsFor(s), 200)  // only the in-day 100 -> 300 delta counts
+    }
+
+    func testMidnightUsesThePreviousSecondOnlyAsABaseline() {
+        let offset = -8 * 3600
+        let midnight = AnalyticsEngine.dayStartUtcSeconds(dayUtc) - offset
+        let samples = [
+            StepSample(ts: midnight - 2, counter: 294, activityClass: 1),
+            StepSample(ts: midnight - 1, counter: 296, activityClass: 1),
+            StepSample(ts: midnight, counter: 308, activityClass: 0),
+            StepSample(ts: midnight + 1, counter: 310, activityClass: 1),
+            StepSample(ts: midnight + 2, counter: 670, activityClass: 1),
+            StepSample(ts: midnight + 86_400, counter: 707, activityClass: 1),
+        ]
+        let result = AnalyticsEngine.analyzeDay(
+            day: dayUtc, daySteps: samples, profile: profile, tzOffsetSeconds: offset)
+        XCTAssertEqual(result.daily.steps, 14)
+        let trace = StepsEstimateEngine.rawCounterTrace(
+            daySteps: samples, dayKey: dayUtc, tzOffsetSeconds: offset, ticksPerStep: 1)
+        XCTAssertTrue(trace.contains { $0.contains("scaledSteps=14 ") })
+    }
+
+    func testGapAtMidnightDoesNotTurnTheOpeningBalanceIntoSteps() {
+        let midnight = AnalyticsEngine.dayStartUtcSeconds(dayUtc)
+        let samples = [
+            StepSample(ts: midnight - 1, counter: 0, activityClass: 1),
+            StepSample(ts: midnight + 120, counter: 308, activityClass: 1),
+            StepSample(ts: midnight + 121, counter: 310, activityClass: 1),
+        ]
+        XCTAssertEqual(stepsFor(samples), 2)
     }
 
     func testDayStepsOverrideCountsFullCalendarDay() {

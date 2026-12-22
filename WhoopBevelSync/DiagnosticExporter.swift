@@ -4,22 +4,89 @@ import WhoopStore
 import StrandAnalytics
 import StrandImport
 
+actor HistoryTransferLog {
+    // Only typed transfer events belong here, never raw frames, identifiers or free-form logs.
+    enum Event: Codable, Equatable, Sendable {
+        case launch, storeReady, storeUnavailable, unreadableLogReset
+        case appState(active: Bool, bufferedFrames: Int, secondsSinceFrame: Int?, secondsSinceHistory: Int?)
+        case restored, connected, connectionFailed, manualDisconnect, bluetoothOff, directRetry, emptyChunk
+        case disconnected(autoReconnect: Bool)
+        case silentLink(seconds: Int)
+        case stalledHistory(seconds: Int)
+        case gap(missingRecords: Int, expectedUnix: Int?, resumedUnix: Int?)
+        case unsupported(version: Int)
+        case unidentifiedLoss
+        case repeatedRecords(duplicates: Int, conflicts: Int)
+        case cursorUnavailable
+        case saveFailed(frames: Int)
+        case partialSave(frames: Int, damaged: Int, rejectedTimes: Int, sawStart: Bool, sawEnd: Bool)
+        case incomplete(completeChunks: Int)
+        case complete(chunks: Int)
+    }
+
+    struct Entry: Codable, Equatable, Sendable {
+        let atUnix: Int
+        let preserveStrapHistory: Bool
+        let event: Event
+    }
+
+    static let shared = HistoryTransferLog(directory: URL.applicationSupportDirectory.appending(path: "Diagnostics"))
+    static let filename = "strap-history.json"
+    private static let capacity = 256
+    private let directory: URL
+    private var recent: [Entry]?
+
+    init(directory: URL) {
+        self.directory = directory
+    }
+
+    func entries() throws -> [Entry] {
+        if let recent { return recent }
+        let decoded: [Entry]
+        do {
+            let data = try Data(contentsOf: directory.appending(path: Self.filename))
+            decoded = Array(try JSONDecoder().decode([Entry].self, from: data).suffix(Self.capacity))
+        } catch CocoaError.fileReadNoSuchFile {
+            decoded = []
+        }
+        recent = decoded
+        return decoded
+    }
+
+    func record(_ entry: Entry) throws {
+        var events: [Entry]
+        do {
+            events = try entries()
+        } catch is DecodingError {
+            events = [.init(atUnix: entry.atUnix, preserveStrapHistory: entry.preserveStrapHistory, event: .unreadableLogReset)]
+        }
+        // Normal minute-by-minute transfers shouldn't crowd an interruption out of the log.
+        if case .complete = entry.event, let last = events.last, case .complete = last.event,
+           entry.preserveStrapHistory == last.preserveStrapHistory,
+           last.atUnix <= entry.atUnix, last.atUnix > entry.atUnix - 900 { return }
+        events.append(entry)
+        if events.count > Self.capacity { events.removeFirst() }
+        try EnergySetup.saveProtected(events, named: Self.filename, in: directory)
+        recent = events
+    }
+}
+
 /// Builds a self-contained `.zip` diagnostic bundle containing:
-/// 1. The full local SQLite database (`whoop_bevel_sync.sqlite`, WAL-checkpointed) with every raw
+/// 1. The full local SQLite database (`RelaySync.sqlite`, WAL-checkpointed) with every raw
 ///    1 Hz heart rate, beat-to-beat R-R interval, sleep session & stage hypnogram, gravity/motion,
 ///    step counter, SpO₂, respiratory rate, skin temperature, band sleep state, event, and workout row.
 /// 2. `summary.json` with 14-day daily metrics, sleep sessions, 7-day 5-minute HRV bucket breakdown
 ///    (raw vs cleaned RMSSD, 60s-median SDNN, full-bucket SDNN, deep/calm filter decisions), app
 ///    settings, strap metadata, and sync logs.
+/// 3. `strap-history.json` with recent transfer outcomes, separate from the sensitive summary.
 ///
 /// Contains zero credentials or cloud tokens. Uses Foundation's native `NSFileCoordinator`
 /// `.forUploading` zip compression with no third-party dependencies.
 enum DiagnosticExporter {
 
     struct SettingsSnapshot: Codable {
-        let coexistWithWhoopApp: Bool
+        let preserveStrapHistory: Bool
         let deepSleepHrvOnly: Bool
-        let exportHrvAsRmssd: Bool
         let includeSleep: Bool
         let includeSpo2: Bool
         let includeBodyTemp: Bool
@@ -37,6 +104,13 @@ enum DiagnosticExporter {
         let lastOffloadAt: String?
     }
 
+    struct ActiveEnergyWindow: Codable {
+        let fromUnix: Int
+        let beforeUnix: Int
+        let completed: Bool
+        let totals: EnergyExport.ActiveTotals
+    }
+
     struct HealthSyncSnapshot: Codable {
         let authState: String
         let lastHRVFilterSummary: String
@@ -44,6 +118,8 @@ enum DiagnosticExporter {
         let lastLiveWriteAt: String?
         let lastFullWriteAt: String?
         let lastError: String?
+        var lastLiveActiveEnergy: ActiveEnergyWindow?
+        var lastDailyActiveEnergy: ActiveEnergyWindow?
     }
 
     struct StreamCounts14d: Codable {
@@ -101,7 +177,8 @@ enum DiagnosticExporter {
         strap: StrapSnapshot,
         settings: SettingsSnapshot,
         healthSync: HealthSyncSnapshot,
-        logs: [String]
+        logs: [String],
+        transfers: [HistoryTransferLog.Entry]?
     ) async throws -> URL {
         // 1. Flush SQLite WAL so the single .sqlite file holds all recent writes.
         try? await store.checkpointWAL()
@@ -243,12 +320,12 @@ enum DiagnosticExporter {
                 sqliteBytes: dbBytes
             ),
             dailyMetrics14d: dailies,
-            sleepSessions14d: sleeps,
+            sleepSessions14d: sleeps.map(Self.sleepSummary),
             hrvBuckets7d: bucketDiags,
             syncLogs: logs
         )
 
-        // 4. Stage folder containing summary.json + whoop_bevel_sync.sqlite (+ non-empty -wal if any).
+        // 4. Stage the summary and a copy of the database without renaming the live store.
         let fm = FileManager.default
         let stampFmt = DateFormatter()
         stampFmt.dateFormat = "yyyyMMdd-HHmm"
@@ -264,27 +341,33 @@ enum DiagnosticExporter {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let summaryData = try encoder.encode(summary)
         try summaryData.write(to: stagingDir.appendingPathComponent("summary.json"), options: .atomic)
+        if let transfers {
+            try encoder.encode(transfers).write(to: stagingDir.appendingPathComponent(HistoryTransferLog.filename), options: .atomic)
+        }
 
         if fm.fileExists(atPath: dbURL.path) {
-            try fm.copyItem(at: dbURL, to: stagingDir.appendingPathComponent("whoop_bevel_sync.sqlite"))
+            try fm.copyItem(at: dbURL, to: stagingDir.appendingPathComponent("RelaySync.sqlite"))
         }
         // Include -wal sidecar only if a concurrent reader prevented full WAL truncation.
         let walURL = URL(fileURLWithPath: dbURL.path + "-wal")
         if let attrs = try? fm.attributesOfItem(atPath: walURL.path),
            let walSize = attrs[.size] as? Int64, walSize > 0 {
-            try? fm.copyItem(at: walURL, to: stagingDir.appendingPathComponent("whoop_bevel_sync.sqlite-wal"))
+            try fm.copyItem(at: walURL, to: stagingDir.appendingPathComponent("RelaySync.sqlite-wal"))
         }
 
         // 5. Zip natively via Foundation NSFileCoordinator(.forUploading).
         let finalZipURL = fm.temporaryDirectory.appendingPathComponent("RelaySync-diagnostics-\(stamp).zip")
         try? fm.removeItem(at: finalZipURL)
+        return try zipFolder(stagingDir, to: finalZipURL)
+    }
 
+    static func zipFolder(_ stagingDir: URL, to finalZipURL: URL) throws -> URL {
         var coordError: NSError?
         var copyError: Error?
         let coordinator = NSFileCoordinator()
         coordinator.coordinate(readingItemAt: stagingDir, options: [.forUploading], error: &coordError) { zippedURL in
             do {
-                try fm.copyItem(at: zippedURL, to: finalZipURL)
+                try FileManager.default.copyItem(at: zippedURL, to: finalZipURL)
             } catch {
                 copyError = error
             }
@@ -293,6 +376,16 @@ enum DiagnosticExporter {
             throw err
         }
         return finalZipURL
+    }
+
+    static func sleepSummary(_ session: CachedSleepSession) -> CachedSleepSession {
+        // The summary identifies the strap once. Keep database keys in the raw SQLite copy.
+        CachedSleepSession(
+            startTs: session.startTs, endTs: session.endTs, efficiency: session.efficiency,
+            restingHr: session.restingHr, avgHrv: session.avgHrv, stagesJSON: session.stagesJSON,
+            userEdited: session.userEdited, startTsAdjusted: session.startTsAdjusted,
+            stagingSparse: session.stagingSparse
+        )
     }
 
     private static func beatSeriesRMSSD(_ events: [HRVExportPlanner.BeatEvent]) -> Double? {

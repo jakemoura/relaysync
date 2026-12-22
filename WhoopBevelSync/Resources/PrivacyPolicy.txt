@@ -1,0 +1,51 @@
+RelaySync privacy policy
+
+On your iPhone
+
+RelaySync uses Bluetooth to connect to your strap, including in the background. It keeps strap identifiers, settings, alarm schedules, battery status and connection logs on your iPhone. It stores heart rate, heartbeat intervals, movement, steps, sleep, breathing, blood oxygen, skin temperature and workout data to show readings, estimate trends and operate alarms. Available measurements depend on your strap.
+
+RelaySync does not require an account. It does not send your measurements to the developer, run advertising or track you across apps.
+
+Shortcuts and Files
+
+If the signing profile does not support direct Health access, RelaySync can prepare measurements for the import shortcut. The shortcut writes to Health when you run it or a personal automation. Exported measurements and the local database can be accessible through Files and file sharing. Keep these files private. Delete any copies you saved separately.
+
+Direct Apple Health sync
+
+You choose whether RelaySync can save each type of measurement to Apple Health. It can save heart rate, heartbeat intervals, heart rate variability (SDNN), sleep, resting heart rate, blood oxygen, breathing rate, steps, workouts, Active Energy and Resting Energy. On iOS 27 or later, it can also save Recovery HRV (RMSSD) from recorded sleep with separate permission. It can replace its own earlier samples as new readings arrive.
+
+With Export Body Temperature on and permission in Apple Health, RelaySync can save one overnight wrist skin reading per completed night from a 5.0 or MG strap, including past nights you sync. Health lists it as Body Temperature. It measures skin temperature, not core body temperature. The 4.0 estimate stays in RelaySync.
+
+Opening the optional calorie profile asks for permission to read weight, height, birth date and sex to estimate calories. RelaySync uses your age, not your full birth date, in the saved profile. The profile stays on this iPhone, outside backups and diagnostic exports. With energy sharing enabled, saving the profile can also save new or edited weight and height to Apple Health if allowed. Age and sex edits stay in RelaySync.
+
+You can share Resting Energy and Active Energy separately. Active Energy needs strap readings. It combines steps, heart rate and wrist movement when available and uses a small estimate from your profile if motion data is missing. It excludes sleep detected by the strap. It can use the timing of a manually started workout but does not create workouts. Today's steps is a preview, not a record of saved calories. Viewing it does not turn on sharing.
+
+Saving a profile with Active Energy on can ask for optional permission to read Resting Heart Rate. From the next full minute, RelaySync can use a reading from another source during your main sleep to estimate effort. If no eligible reading is available, it uses your strap's resting pulse. Without either, it skips the heart rate bonus. This read does not affect Resting Energy or the overnight resting pulse RelaySync saves. Turning Active Energy off stops these reads.
+
+After an update, Not now leaves your sharing settings unchanged and requests no new access. If Active Energy is on, a sync may revise RelaySync's earlier estimates for times you allowed. New inputs do not apply before you enable them or while sharing is off.
+
+Resting Energy uses your calorie profile. Strap only counts time with strap heart rate readings. If you choose All day, RelaySync estimates each completed minute from the next full minute after you save, even when you are not wearing the strap. All day does not read Sleep in Health.
+
+Only if you save Strap + sleep does RelaySync ask to read Sleep in Health. From the next full minute it can use sleep recorded by other sources to fill gaps in Resting Energy and exclude sleep from Active Energy. Time in bed alone does not count. Choosing any other resting option stops these reads.
+
+To correct estimates on later syncs, RelaySync keeps a protected record of the strap model and active calorie estimates behind each batch, which resting seconds came from the strap or filled a gap, and how far All day has synced. This record stays on this iPhone, outside backups and diagnostic exports. RelaySync does not copy other sources' sleep stages or add these details to energy samples in Health.
+
+RelaySync checks its own records to avoid duplicates and correct previous estimates. Calories and workouts from Apple Watch or other apps do not change RelaySync's estimates. RelaySync does not change other apps' records.
+
+To retry interrupted heart rate, calorie and overnight vital updates, RelaySync keeps a protected list of missed times and wake dates by measurement and strap model on this iPhone. This list contains no measurement values and is excluded from backups and diagnostic exports.
+
+You can change permissions in Health or Settings. Turning off access stops future writes for those measurements but does not erase existing entries. Apple Health controls its own storage, sharing and sync settings.
+
+Widgets and alerts
+
+RelaySync shares a snapshot of the latest heart rate, battery level, sync time and next alarm with its widget on this device. Widgets and notifications may be visible to people who can see your screen. You can remove widgets and turn off notifications in iOS.
+
+Export and deletion
+
+Activity markers, hand counts and delivery logs from walking tests in earlier versions may remain on your iPhone. RelaySync no longer reads, records or exports these test files.
+
+RelaySync keeps up to 256 recent transfer events on this iPhone, outside backups. They show when the app opens or moves to the background, connection changes, gaps and save results. This log contains times, counts and download mode, not measurements or strap identifiers.
+
+If you choose Export All Data, the diagnostic ZIP contains your full local health history, strap details including the serial number, settings and logs. Its summary includes recent Active Energy estimates and sync results, not your calorie profile. The separate transfer log is called strap-history.json. The ZIP is not password protected. You decide where to save or send it through the iOS share sheet. The destination's privacy practices apply to the copy you share.
+
+RelaySync retains its local history until you delete the app. Offloading the app keeps its data. Delete saved exports and records in Apple Health separately. To stop new strap readings, disconnect the strap in RelaySync or turn off its Bluetooth permission in Settings.

@@ -138,7 +138,7 @@ struct RelayWidgetEntryView: View {
                         .foregroundStyle(.white.opacity(0.55))
                         .lineLimit(1)
                 } else {
-                    Text("Waiting for strap")
+                    Text("Waiting for sync")
                         .font(.system(size: 11))
                         .foregroundStyle(.white.opacity(0.55))
                 }

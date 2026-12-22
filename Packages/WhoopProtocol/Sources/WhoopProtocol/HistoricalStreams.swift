@@ -321,7 +321,8 @@ public func extractHistoricalStreams(_ parsed: [ParsedFrame],
                 ppgRecords.append((ts: ts, samples: samples))
                 out.ppgWaveform.append(PpgWaveformSample(ts: ts, samples: samples,
                                                          burstIndex: p["burst_index"]?.intValue,
-                                                         baseCode: p["ppg_base_code"]?.intValue))
+                                                         baseCode: p["ppg_base_code"]?.intValue,
+                                                         recordIndex: p[V18AuxSlot.recordIndex.decoderKey]?.intValue))
             }
             // v16 flash-banked ECG (#2847): bank the inner record whole on the record's corrected
             // wall-second. BOTH keys are required rather than defaulted — the decoder emits them from one

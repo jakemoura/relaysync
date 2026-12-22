@@ -140,12 +140,12 @@ final class HRVExportPlannerTests: XCTestCase {
         let midNightSpan = HRVExportPlanner.SleepSpan(start: bedtime, end: bedtime + 3 * 3600 + 45 * 60) // 2:45 AM
         let fullWakeSpan = HRVExportPlanner.SleepSpan(start: bedtime, end: bedtime + 7 * 3600 + 54 * 60) // 6:54 AM
 
-        var pruned = Set<String>()
+        var pruned: [String: String] = [:]
 
         // Pass 1: Mid-night rescore at 2:45 AM
         let pass1 = HRVExportPlanner.nightsNeedingPrune(sleepSpans: [midNightSpan], alreadyPruned: pruned)
         XCTAssertEqual(pass1.count, 1)
-        pruned.insert(pass1[0].key)
+        pruned[pass1[0].key] = pass1[0].filter
 
         // Pass 2: Same 2:45 AM bounds -> no redundant re-prune
         let pass2 = HRVExportPlanner.nightsNeedingPrune(sleepSpans: [midNightSpan], alreadyPruned: pruned)
@@ -328,5 +328,16 @@ final class HRVExportPlannerTests: XCTestCase {
         let cleanRMSSD = HRVExportPlanner.computeCleanRMSSD(rows: rows) ?? 0
         XCTAssertLessThan(cleanRMSSD, 34.0, "Consecutive 500ms fill burst inflated clean RMSSD to \(cleanRMSSD)ms")
         XCTAssertGreaterThan(cleanRMSSD, 20.0, "Expected ~26ms clean RMSSD, got \(cleanRMSSD)ms")
+    }
+
+    func testRecoveryRMSSDRejectsWindowsWithMoreThanTwentyPercentRestFill() throws {
+        var rows = makeBucket(startTs: 1_700_000_000, baseRRMs: 900, jitterMs: 15, count: 250)
+        for index in 90..<140 {
+            rows[index] = RRInterval(ts: rows[index].ts, rrMs: 500)
+        }
+        XCTAssertEqual(try XCTUnwrap(HRVExportPlanner.computeCleanRMSSD(rows: rows)), 30, accuracy: 0.01)
+
+        rows[140] = RRInterval(ts: rows[140].ts, rrMs: 500)
+        XCTAssertNil(HRVExportPlanner.computeCleanRMSSD(rows: rows))
     }
 }

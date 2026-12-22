@@ -49,9 +49,11 @@
     "v45-rr-source-index",
     "v46-lift-log",
     "v47-rr-whoop5-fill",
-    "v48-ecg-waveform"
+    "v48-ecg-waveform",
+    "v49-strap-history-cursor"
   ],
   "divergenceReasons": {
+    "ios-ppg-record-index": "RelaySync keeps the v26 record number to verify a direct strap download before acknowledging it. Older rows and Android do not carry it.",
     "android-orphan-synced-column": "REAL COLUMN DRIFT: `synced` exists on Android only. GRDB's v10 note is explicit that stepSample gets no `synced` column ('unused; see StreamStore'), and v12's ppgHrSample never had one either; the Room entities copied the flag from the older per-second entities. Nothing reads it on Android \u2014 the per-row upload flag belongs to an upload path that does not exist there \u2014 so it is dead width, not divergent data. Removing it needs a Room table rebuild.",
     "battery-alter-append-order": "REAL COLUMN-ORDER DRIFT (CLAUDE.md: 'column order in a Room CREATE TABLE must match the entity field order'). GRDB appended `synced` (v5) then `charging` (v6) with ALTER TABLE, which can only append; the Room entity declares `charging` before `synced`. Same columns, same types, different positions \u2014 so any positional copy (INSERT INTO battery SELECT * FROM \u2026) swaps them. Fixing it means reordering the Room entity's fields, which changes Room's identity hash and therefore needs a version bump plus a no-op migration.",
     "grdb-boolean-affinity": "GRDB's .boolean column type is declared BOOLEAN, which SQLite gives NUMERIC affinity; Room maps Kotlin Boolean to INTEGER. For the 0/1 values both sides write, NUMERIC and INTEGER affinity store bit-identical INTEGERs, so a .noopbak round-trips. Closing it means a GRDB table rebuild.",
@@ -1715,11 +1717,113 @@
           "affinity": "INTEGER",
           "notNull": false,
           "default": null
+        },
+        {
+          "name": "recordIndex",
+          "affinity": "INTEGER",
+          "notNull": false,
+          "default": null,
+          "androidAbsent": true,
+          "divergence": "ios-ppg-record-index"
         }
       ],
       "primaryKey": [
         "deviceId",
         "ts"
+      ],
+      "indices": []
+    },
+    "strapHistoryCursor": {
+      "platform": "ios_only",
+      "reason": "Local Bluetooth transfer progress for RelaySync, not an imported or exported stream.",
+      "columns": [
+        {
+          "name": "deviceId",
+          "affinity": "TEXT",
+          "notNull": true,
+          "default": null
+        },
+        {
+          "name": "peripheralId",
+          "affinity": "TEXT",
+          "notNull": true,
+          "default": null
+        },
+        {
+          "name": "confirmed",
+          "affinity": "TEXT",
+          "notNull": true,
+          "default": null
+        },
+        {
+          "name": "expectedUnix",
+          "affinity": "INTEGER",
+          "notNull": false,
+          "default": null
+        },
+        {
+          "name": "pendingByVersion",
+          "affinity": "TEXT",
+          "notNull": true,
+          "default": null
+        },
+        {
+          "name": "damagedRecords",
+          "affinity": "TEXT",
+          "notNull": true,
+          "default": null
+        },
+        {
+          "name": "unidentifiedLoss",
+          "affinity": "NUMERIC",
+          "notNull": true,
+          "default": null
+        },
+        {
+          "name": "unsupportedVersion",
+          "affinity": "INTEGER",
+          "notNull": false,
+          "default": null
+        }
+      ],
+      "primaryKey": [
+        "deviceId",
+        "peripheralId"
+      ],
+      "indices": []
+    },
+    "strapHistorySummaries": {
+      "platform": "ios_only",
+      "reason": "Per-strap record and time ranges stored atomically with historical heartbeats.",
+      "columns": [
+        {
+          "name": "deviceId",
+          "affinity": "TEXT",
+          "notNull": true,
+          "default": null
+        },
+        {
+          "name": "peripheralId",
+          "affinity": "TEXT",
+          "notNull": true,
+          "default": null
+        },
+        {
+          "name": "indices",
+          "affinity": "TEXT",
+          "notNull": true,
+          "default": null
+        },
+        {
+          "name": "seconds",
+          "affinity": "TEXT",
+          "notNull": true,
+          "default": null
+        }
+      ],
+      "primaryKey": [
+        "deviceId",
+        "peripheralId"
       ],
       "indices": []
     },

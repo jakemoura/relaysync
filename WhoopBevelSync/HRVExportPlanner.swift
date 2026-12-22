@@ -1,12 +1,16 @@
 import Foundation
 import WhoopProtocol
+import WhoopStore
 import StrandAnalytics
 
-/// Pure, HealthKit-free HRV filtering, gap-packing, 60s-window SDNN, and overnight Deep/Calm
-/// sleep pruning engine. Extracted from `BevelHealthKitWriter` so every overnight scenario
+/// HealthKit-free HRV filtering, gap-packing, 60s-window SDNN, and overnight Deep/Calm
+/// sleep pruning engine. Extracted from `HealthKitWriter` so every overnight scenario
 /// (Coexist HR-only nights, mid-night sleep extensions, 500ms fill beats, REM HR swings) is
 /// verified automatically by `RelaySyncTests` in CI before any `.ipa` is published.
 enum HRVExportPlanner {
+    static let windowSeconds = 300
+    private static let maxBeatGapSeconds = 3
+
     struct SleepSpan: Equatable {
         let start: Int
         let end: Int
@@ -17,6 +21,36 @@ enum HRVExportPlanner {
         let precededByGap: Bool
     }
 
+    /// The midpoint determines window ownership, not which beats count. Clip before the store
+    /// selects a source so awake history can't displace in-sleep Bluetooth readings.
+    static func recoveryReadings(
+        store: WhoopStore, deviceId: String, sessions: [CachedSleepSession], from: Int, nowTs: Int
+    ) async throws -> [Int: Double] {
+        let cutoff = nowTs / windowSeconds * windowSeconds
+        var readings: [Int: Double] = [:]
+        for session in sessions {
+            let start = max(from, session.effectiveStartTs)
+            let end = min(cutoff, session.endTs)
+            guard start < end else { continue }
+            let rows = try await store.recoveryRRIntervals(
+                deviceId: deviceId, from: start, to: end - 1, windowSeconds: windowSeconds
+            )
+            let windows = Dictionary(grouping: rows) { $0.ts / windowSeconds * windowSeconds }
+            for (bucket, beats) in windows where (start..<end).contains(bucket + windowSeconds / 2) {
+                if let rmssd = computeCleanRMSSD(rows: beats) { readings[bucket] = rmssd }
+            }
+        }
+        return readings
+    }
+
+    static func exportAnalysis(rows: [RRInterval]) -> HRVAnalyzer.HRVResult? {
+        guard rows.count >= HRVAnalyzer.minBeats else { return nil }
+        let result = HRVAnalyzer.analyze(rows)
+        guard result.nClean >= HRVAnalyzer.minBeats,
+              Double(rows.count - result.nClean) / Double(rows.count) <= 0.20 else { return nil }
+        return result
+    }
+
     /// Key for tracking whether a sleep span has already been pruned. Includes BOTH `start` and
     /// `end` so a mid-night rescore (e.g. 2:45 AM) never blocks re-pruning when sleep extends
     /// through wake (e.g. 6:54 AM).
@@ -24,14 +58,23 @@ enum HRVExportPlanner {
         "\(span.start)-\(span.end)"
     }
 
-    /// Returns which sleep spans have not yet been pruned for their current `[start, end]` bounds.
+    /// A rescore can move quiet windows without changing bedtime or wake time.
+    /// Keep only the latest filter for each night so a later reversal also runs.
     static func nightsNeedingPrune(
         sleepSpans: [SleepSpan],
-        alreadyPruned: Set<String>
-    ) -> [(span: SleepSpan, key: String)] {
+        quietSleepStages: [SleepSpan]? = nil,
+        alreadyPruned: [String: String]
+    ) -> [(span: SleepSpan, key: String, filter: String)] {
         sleepSpans.compactMap { span in
             let key = pruneKey(for: span)
-            return alreadyPruned.contains(key) ? nil : (span, key)
+            let filter: String
+            if let quietSleepStages {
+                let deep = quietSleepStages.filter { $0.start >= span.start && $0.end <= span.end }
+                filter = "quiet:" + deep.map { pruneKey(for: $0) }.joined(separator: ",")
+            } else {
+                filter = "full"
+            }
+            return alreadyPruned[key] == filter ? nil : (span, key, filter)
         }
     }
 
@@ -73,7 +116,7 @@ enum HRVExportPlanner {
         for i in 0..<rows.count {
             let rr = rrValues[i]
             let isRestFill = isFillFlags[i]
-            let tsGap = previousBeatTs.map { (rows[i].ts - $0) > 3 } ?? false
+            let tsGap = previousBeatTs.map { (rows[i].ts - $0) > maxBeatGapSeconds } ?? false
 
             if isRestFill {
                 gapPending = true
@@ -122,18 +165,28 @@ enum HRVExportPlanner {
     }
 
     /// Computes gap-aware, Malik-filtered RMSSD after rejecting WHOOP 5.0 500ms rest-fill bursts
-    /// and >35% bucket outliers. Used when writing RMSSD into Apple Health's HRV quantity type
-    /// (matching WHOOP/Oura/Garmin convention so Bevel reads true RMSSD for non-Watch sources).
+    /// and >35% bucket outliers.
     static func computeCleanRMSSD(rows: [RRInterval]) -> Double? {
-        let bucketMedian = bucketMedianRR(rows)
-        let cleaned = rows.filter { row in
-            guard (300...2000).contains(row.rrMs) else { return false }
-            if row.rrMs == 500 && bucketMedian > 600 { return false }
-            if abs(Double(row.rrMs) - bucketMedian) / max(1.0, bucketMedian) > 0.35 { return false }
-            return true
+        guard exportAnalysis(rows: rows) != nil else { return nil }
+        let inRange = rows.filter { (300...2000).contains($0.rrMs) }
+        let bucketMedian = bucketMedianRR(inRange)
+        // The analyzer skips differences across rejected entries. Mark holes before it
+        // drops them so beats on opposite sides never become a successive pair.
+        var intervals: [Double] = []
+        intervals.reserveCapacity(rows.count)
+        for (index, row) in rows.enumerated() {
+            if index > 0, row.ts - rows[index - 1].ts > maxBeatGapSeconds {
+                intervals.append(.nan)
+            }
+            let rr = Double(row.rrMs)
+            let fill = row.rrMs == 500 && bucketMedian > 600
+            let outlier = abs(rr - bucketMedian) / max(1.0, bucketMedian) > 0.35
+            intervals.append(fill || outlier ? .nan : rr)
         }
-        guard cleaned.count >= HRVAnalyzer.minBeats else { return nil }
-        guard let rmssd = HRVAnalyzer.analyze(cleaned).rmssd, rmssd > 1, rmssd < 400 else { return nil }
+        let analysis = HRVAnalyzer.analyze(rawRR: intervals)
+        guard analysis.nClean >= HRVAnalyzer.minBeats,
+              Double(rows.count - analysis.nClean) / Double(rows.count) <= 0.20,
+              let rmssd = analysis.rmssd, rmssd > 1, rmssd < 400 else { return nil }
         return rmssd
     }
 

@@ -532,7 +532,7 @@ struct SmartAlarmView: View {
             Text("Two-layer wrist wake")
                 .font(DesignTokens.sectionTitle)
                 .foregroundStyle(DesignTokens.inkPrimary)
-            Text("1. Built-in strap clock backup: RelaySync saves your earliest upcoming alarm directly onto your WHOOP strap so it still buzzes even if your iPhone disconnects or pauses the app overnight.")
+            Text("1. Strap backup: RelaySync saves your next alarm on the strap so it can buzz even if your iPhone disconnects overnight.")
                 .font(DesignTokens.captionFont)
                 .foregroundStyle(DesignTokens.inkSecondary)
             Text("2. Smart light-sleep window: When a smart window is enabled, RelaySync watches your live heart rate rise above your overnight baseline and wakes you smoothly during light sleep.")

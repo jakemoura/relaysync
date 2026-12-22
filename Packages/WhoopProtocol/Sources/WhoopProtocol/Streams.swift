@@ -402,11 +402,14 @@ public struct PpgWaveformSample: Equatable, Codable, Sendable {
     /// written before it was read, and that nil is TRUE rather than merely missing: a delta series
     /// cannot be inverted without its starting point, so those windows have no recoverable level.
     public let baseCode: Int?
-    public init(ts: Int, samples: [Int], burstIndex: Int? = nil, baseCode: Int? = nil) {
+    /// The strap's lifetime record number, not the per-burst counter. Absent in older archives.
+    public let recordIndex: Int?
+    public init(ts: Int, samples: [Int], burstIndex: Int? = nil, baseCode: Int? = nil, recordIndex: Int? = nil) {
         self.ts = ts
         self.samples = samples
         self.burstIndex = burstIndex
         self.baseCode = baseCode
+        self.recordIndex = recordIndex
     }
 }
 

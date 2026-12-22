@@ -20,13 +20,14 @@ WHOOP straps record continuous 1 Hz heart rate, beat-to-beat R-R intervals, slee
 
 ### Live Biometric Sync to Apple Health
 - **1 Hz Cardiac Stream & Live Waveform:** Real-time heart rate, rolling beat-to-beat RMSSD, windowed SDNN, and live rhythm graph.
-- **WHOOP / Bevel RMSSD Parity (default):** Writes clean, gap-aware, Malik-filtered whole-night & daytime **RMSSD** into Apple Health's HRV field (matching WHOOP, Oura & Garmin because Bevel only parses `HKHeartbeatSeriesSample` from Apple Watch), alongside full `HKHeartbeatSeriesSample` beat streams. Includes a one-tap **SDNN (Watch)** mode anchored to slow-wave Deep Sleep if you prefer Apple Watch-style 60s SDNN.
+- **HRV:** Direct sync writes SDNN and heartbeat series. On iOS 27 or later, separate permission allows Recovery HRV (RMSSD) from recorded sleep. The Shortcut route keeps its RMSSD/SDNN selector.
+- **Optional calories:** In Settings → Calorie profile, choose Active Energy, Resting Energy or both. Resting Energy can cover strap time, strap time plus sleep, or all day starting at the next full minute. These are estimates. RelaySync keeps its own estimates when Watch data or workouts overlap. Compare each source separately in Health.
 - **`SleepStagerV2` + Motion-Aware Wake:** Uses `noop`'s V2 cardiorespiratory HMM sleep stager and motion-aware wake refinement for accurate **Deep / REM / Core / Awake** staging.
 - **Full Overnight Vitals & Sleep:** Exports staged Sleep Analysis (`In Bed`, `Awake`, `REM`, `Core`, `Deep`), Resting Heart Rate, Respiratory Rate, Blood Oxygen (SpO₂), incremental Steps, and optional Skin Temperature (`Body Temperature`).
 - **1-Tap Diagnostic Data Export (`.zip`):** Exports your WAL-checkpointed local SQLite backup plus a 14-day metrics & 5-min HRV diagnostic summary directly via the iOS Share Sheet (zero credentials).
 
 ### Coexistence-First Design
-- **Coexist with Official WHOOP App (default ON):** Passively shares iOS CoreBluetooth notifications without advancing the strap's historical flash trim cursor — both RelaySync and the official WHOOP app receive every overnight record.
+- **Companion App Mode (default on):** Let the official WHOOP app download history. Only turn this off for direct downloads: RelaySync can clear saved readings before the official app receives them. WHOOP 4.0 downloads now verify stored readings before acknowledging them.
 - **Apple Watch Workout Friendly:** Auto-detected workout export is **OFF** by default so Apple Watch owns workouts cleanly with zero duplicates in Bevel or Apple Fitness.
 - **On-Device SQLite Backup:** Retains 100% of your raw beat-to-beat R-R, HR, steps, and vitals locally in `whoop_bevel_sync.sqlite` — pruning only affects overnight Apple Health HRV exports, never your raw database.
 
@@ -47,14 +48,15 @@ The table describes **direct Apple Health sync**. With Apple Shortcuts, supporte
 |---|---|---|---|
 | **Heart Rate** | `.heartRate` (1-min mean) | Live (`1m` / `5m` / `15m`) | Strain, Stress, Sleep HR |
 | **Beat-to-Beat R-R** | `HKHeartbeatSeriesSample` | Live (5-min clean buckets) | Apple Health Beat-to-Beat |
-| **HRV** | `.heartRateVariabilitySDNN` | Live (RMSSD default, or Deep-sleep 60s SDNN) | **Bevel Recovery & Stress HRV** |
-| **Steps** | `.stepCount` (delta-only) | Live | Daily Steps |
+| **HRV** | SDNN and optional Recovery HRV on iOS 27+ | Live SDNN / overnight RMSSD | Recovery & Stress HRV |
+| **Steps** | `.stepCount` (5.0 / MG) | Live | Daily Steps |
 | **Sleep Stages** *(toggle)* | `.sleepAnalysis` | On offload / wake | Sleep Score & Recovery window |
 | **Resting Heart Rate** | `.restingHeartRate` | On offload / wake | Recovery & Health Monitor |
 | **Respiratory Rate** | `.respiratoryRate` | On offload / wake | Health Monitor |
 | **Blood Oxygen** | `.oxygenSaturation` | On offload / wake | Health Monitor |
 | **Skin Temp** *(opt-in)* | `.bodyTemperature` | On offload / wake | Bevel Temperature (**Body**)* |
-| **Workouts** *(default OFF)* | `HKWorkout` + `.activeEnergyBurned` | On offload | Strain (keep OFF w/ Apple Watch) |
+| **Workouts** *(default OFF)* | `HKWorkout` | On offload | Strain (keep OFF w/ Apple Watch) |
+| **Calories** *(opt-in)* | Active Energy and Resting Energy | On sync | Separate from workout export |
 
 *\*Apple restricts `.appleSleepingWristTemperature` to Apple Watch only and throws an uncatchable runtime exception if requested by third-party apps. Enable **Export overnight skin temperature** in RelaySync Settings and set **Bevel → Settings → Calculation → Temperature Method → Body**.*
 
@@ -68,7 +70,7 @@ The table describes **direct Apple Health sync**. With Apple Shortcuts, supporte
 2. **Bevel → Settings → Customization → Calculation**
    - **Temperature Method:** `Body` *(reads RelaySync's overnight skin temperature)*
 3. **Bevel → Data Sources → Sleep**
-   - Drag **RelaySync** or **Shortcuts**, whichever writes your data, to `#1` *(keep official **WHOOP** below as backup if using Coexist Mode)*
+   - Drag **RelaySync** or **Shortcuts**, whichever writes your data, to `#1` *(keep official **WHOOP** below as backup if using Companion App Mode)*
 4. **Workouts & Active Energy:** Keep **Apple Watch** at `#1` *(and leave RelaySync's **Export auto-detected workouts** OFF)*
 
 ---

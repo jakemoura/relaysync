@@ -1,22 +1,21 @@
 import Foundation
 import WhoopProtocol
 
-/// Wrap-aware step derivation from the strap's cumulative `step_motion_counter@57`, shared by the daily
-/// total (`AnalyticsEngine.analyzeDay`) and any windowed total (a manual workout's `[start, end]`, #398).
-///
-/// `step_motion_counter@57` is a CUMULATIVE u16 motion counter: it climbs for both locomotion and some
-/// non-step wrist motion, and wraps at 65536. On classed WHOOP 5/MG records, the increment ending at each
-/// sample is counted only when the strap labels that sample walk (1) or run (2); still (0) and unknown are
-/// rejected. A wholly unclassed legacy window retains the old counter-only estimate so pre-migration history
-/// remains readable. The caller applies its per-user `stepTicksPerStep` calibration afterwards. The result is
-/// still an estimate, not cloud/clinical parity.
-///
-/// Kept byte-for-byte in lockstep with the Kotlin twin `StepsCounter.stepsInWindow`.
+/// Estimate steps from changes in the WHOOP 5/MG cumulative counter, not its absolute value.
+/// Daily scoring and minute exports attribute each change to the later reading.
 public enum StepsCounter {
     private static let locomotionActivityClasses: Set<Int> = [1, 2]
+    // Classed 1 Hz captures show a distinct cluster of 12-15 tick jumps. Treat these
+    // as delayed batches, not as evidence that someone took 15 steps in a second.
+    private static let delayedBatch = 12...15
 
     static func hasActivityClasses(_ samples: [StepSample]) -> Bool {
         samples.contains { $0.activityClass != nil }
+    }
+
+    private static func isClassed(_ sample: StepSample) -> Bool {
+        guard let value = sample.activityClass else { return false }
+        return (0...2).contains(value)
     }
 
     /// Kotlin twin: `StepsCounter.shouldCountDelta`.
@@ -39,25 +38,95 @@ public enum StepsCounter {
         return delta <= rateAllowance
     }
 
-    /// Raw wrap-aware locomotion-tick total across `samples`. When any sample carries `activityClass`, each
-    /// positive increment is attributed to the later sample and retained only for walk/run. When the whole
-    /// window is legacy-unclassed, all valid increments retain the historical counter-only fallback. Sorts
-    /// by `ts` internally and returns `nil` for fewer than two samples or no retained movement.
-    public static func stepsInWindow(_ samples: [StepSample]) -> Int? {
-        let sorted = samples.sorted { $0.ts < $1.ts }
-        if sorted.count < 2 { return nil }
-        let hasActivityClasses = hasActivityClasses(sorted)
-        var total = 0
-        for i in 1..<sorted.count {
-            let delta = (sorted[i].counter - sorted[i - 1].counter) & 0xFFFF  // wrap-aware u16 increment
-            let isLocomotion = shouldCountDelta(
-                activityClass: sorted[i].activityClass,
-                hasActivityClasses: hasActivityClasses)
-            if isLocomotion && isPlausibleDelta(
-                previousTs: sorted[i - 1].ts, currentTs: sorted[i].ts, delta: delta) {
-                total += delta
+    static func daySamples(_ samples: [StepSample], startingAt start: Int) -> [StepSample] {
+        // Only bridge midnight when we have both sides of that exact second.
+        let lower = samples.contains { $0.ts == start } ? start - 1 : start
+        let window = lower..<(start + 86_400)
+        return samples.filter { window.contains($0.ts) }
+    }
+
+    struct Tally {
+        var ticks = 0
+        var kept = 0
+        var dropped = 0
+        var smallest = Int.max
+        var largest = 0
+    }
+
+    public struct Decision {
+        public enum Reason: String {
+            case baseline, unchanged, counted, delayedBatch, acrossGap
+            case inactive, unknownClass, rateExceeded, resetOrJump
+        }
+
+        public let sample: StepSample
+        public let delta: Int
+        public let reason: Reason
+        public var steps: Int {
+            switch reason {
+            case .counted, .delayedBatch, .acrossGap: return delta
+            default: return 0
             }
         }
+    }
+
+    public static func trace(_ samples: [StepSample]) -> [Decision] {
+        let sorted = samples.sorted { $0.ts < $1.ts }
+        guard let first = sorted.first else { return [] }
+        var decisions = [Decision(sample: first, delta: 0, reason: .baseline)]
+        _ = tally(sorted: sorted) { decisions.append($0) }
+        return decisions
+    }
+
+    static func tally(sorted: [StepSample], observe: ((Decision) -> Void)? = nil) -> Tally {
+        let hasClasses = hasActivityClasses(sorted)
+        var result = Tally()
+        var batchCredit = delayedBatch.lowerBound
+        for (previous, current) in zip(sorted, sorted.dropFirst()) {
+            let delta = (current.counter - previous.counter) & 0xffff
+            let reason: Decision.Reason
+            if current.ts - previous.ts == 1, delta < maxStepDelta, isClassed(previous), isClassed(current) {
+                // The instantaneous label can already be "still" when the counter advances.
+                // Allow one batch above the normal rate, with the same budget per export minute.
+                if current.ts / 60 != previous.ts / 60 { batchCredit = delayedBatch.lowerBound }
+                let available = batchCredit + maxTicksPerSecond
+                if delta <= maxTicksPerSecond {
+                    reason = .counted
+                } else {
+                    reason = delayedBatch.contains(delta) && delta <= available ? .delayedBatch : .rateExceeded
+                }
+                // Rejected spikes aren't idle seconds that can fund another batch.
+                batchCredit = min(delayedBatch.lowerBound, max(0, available - delta))
+            } else {
+                batchCredit = delayedBatch.lowerBound
+                if delta >= maxStepDelta {
+                    reason = .resetOrJump
+                } else if !shouldCountDelta(activityClass: current.activityClass, hasActivityClasses: hasClasses) {
+                    reason = current.activityClass == nil ? .unknownClass : .inactive
+                } else if !isPlausibleDelta(previousTs: previous.ts, currentTs: current.ts, delta: delta) {
+                    reason = .rateExceeded
+                } else {
+                    reason = current.ts - previous.ts == 1 ? .counted : .acrossGap
+                }
+            }
+            let decision = Decision(sample: current, delta: delta, reason: delta == 0 ? .unchanged : reason)
+            observe?(decision)
+            guard delta > 0 else { continue }
+            guard decision.steps > 0 else {
+                result.dropped += 1
+                continue
+            }
+            result.ticks += delta
+            result.kept += 1
+            result.smallest = min(result.smallest, delta)
+            result.largest = max(result.largest, delta)
+        }
+        return result
+    }
+
+    /// Raw ticks before user calibration. No baseline or no movement yields nil.
+    public static func stepsInWindow(_ samples: [StepSample]) -> Int? {
+        let total = tally(sorted: samples.sorted { $0.ts < $1.ts }).ticks
         return total > 0 ? total : nil
     }
 }

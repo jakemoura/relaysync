@@ -12,9 +12,7 @@ import WhoopProtocol
 //     "Need N more days" reason), the same status the tile renders.
 //
 //  2. rawCounterTrace(...) - the WHOOP 5/MG raw path. Reports the cumulative step_motion_counter series and
-//     its WRAP-AWARE deltas (cur - prev) & 0xFFFF, the dropped deltas (>= 512, a sync-gap / reboot boundary,
-//     not real steps), and the same total AnalyticsEngine.analyzeDay sums, with the SAME maxStepDelta gate
-//     and the SAME ticks-per-step scaling, so the trace and the daily steps_est value can never diverge.
+//     its wrap-aware deltas, the dropped changes, and the same total AnalyticsEngine.analyzeDay sums.
 //
 // No clock, no I/O, no PII (counts and ratios only). A fixture pins the exact lines. The Steps test mode
 // gates each call behind TestCentre.active(.steps) at the call site (IntelligenceEngine); when the mode is
@@ -76,7 +74,7 @@ extension StepsEstimateEngine {
     /// The WHOOP 5/MG raw-counter trace for one day. Recomputes the SAME wrap-aware sum
     /// `AnalyticsEngine.analyzeDay` runs over the cumulative `step_motion_counter` series: the time-ordered
     /// records filtered to the LOCAL day, each consecutive `(cur - prev) & 0xFFFF` increment, the dropped
-    /// deltas (>= `maxStepDelta`, a sync-gap / reboot boundary), and the `ticksPerStep` scaling. Reports the
+    /// deltas (resets, implausible changes and non-walking gaps), and the `ticksPerStep` scaling. Reports the
     /// counter series length, the kept/dropped delta counts, the raw tick total and the scaled steps - the
     /// SAME value the daily `steps_est` carries (byte-identical math), so the trace can never diverge.
     ///
@@ -87,13 +85,8 @@ extension StepsEstimateEngine {
                                        dayKey: String,
                                        tzOffsetSeconds: Int,
                                        ticksPerStep: Double) -> [String] {
-        // The SAME maxStepDelta gate AnalyticsEngine.analyzeDay uses for the daily steps total.
-        let maxStepDelta = 512
-
-        // The SAME filter + sort: keep only this LOCAL day's samples, time-ordered.
-        let sorted = daySteps
-            .filter { AnalyticsEngine.dayString($0.ts, offsetSec: tzOffsetSeconds) == dayKey }
-            .sorted { $0.ts < $1.ts }
+        let start = AnalyticsEngine.dayStartUtcSeconds(dayKey) - tzOffsetSeconds
+        let sorted = StepsCounter.daySamples(daySteps, startingAt: start).sorted { $0.ts < $1.ts }
 
         var lines: [String] = []
         // #810: a WHOOP 4.0 sends NO raw step counter over BLE at all, so `daySteps` is empty for it; its
@@ -119,32 +112,17 @@ extension StepsEstimateEngine {
             return lines
         }
 
-        // Walk the wrap-aware deltas exactly as the production sum does.
-        var rawTotal = 0
-        var keptDeltas = 0
-        var droppedDeltas = 0
-        var minDelta = Int.max
-        var maxDelta = Int.min
-        for i in 1..<sorted.count {
-            let delta = (sorted[i].counter - sorted[i - 1].counter) & 0xFFFF  // wrap-aware u16 increment
-            if delta >= 1 && delta < maxStepDelta {
-                rawTotal += delta
-                keptDeltas += 1
-                minDelta = Swift.min(minDelta, delta)
-                maxDelta = Swift.max(maxDelta, delta)
-            } else if delta >= maxStepDelta {
-                droppedDeltas += 1   // a sync-gap / reboot boundary, not real steps (>= 512)
-            }
-        }
+        let tally = StepsCounter.tally(sorted: sorted)
+        let rawTotal = tally.ticks
 
         let firstCounter = sorted.first!.counter
         let lastCounter = sorted.last!.counter
         lines.append("stepsRaw day=\(dayKey) counterSamples=\(sorted.count) "
             + "firstCounter=\(firstCounter) lastCounter=\(lastCounter) (cumulative u16 @57)")
-        lines.append("stepsRaw deltas kept=\(keptDeltas) dropped=\(droppedDeltas) "
-            + "(dropped = delta>=\(maxStepDelta), a sync-gap/reboot boundary)")
-        if keptDeltas > 0 {
-            lines.append("stepsRaw keptRange min=\(minDelta) max=\(maxDelta) "
+        lines.append("stepsRaw deltas kept=\(tally.kept) dropped=\(tally.dropped) "
+            + "(dropped = reset, implausible change or non-walking gap)")
+        if tally.kept > 0 {
+            lines.append("stepsRaw keptRange min=\(tally.smallest) max=\(tally.largest) "
                 + "(each = (cur-prev)&0xFFFF, wrap-aware)")
         }
 

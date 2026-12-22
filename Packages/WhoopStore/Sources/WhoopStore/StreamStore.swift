@@ -7,6 +7,42 @@ private struct RRBatchSecond: Hashable {
     let transport: Int
 }
 
+// The transfer cursor advances only for verified chunks, but a partial save can
+// already have banked beats. Record their ranges in the same transaction.
+private struct StoredSummaries: Codable, FetchableRecord, PersistableRecord {
+    static let databaseTableName = "strapHistorySummaries"
+    let deviceId: String
+    let peripheralId: String
+    var indices = IndexSet()
+    var seconds = IndexSet()
+
+    // Before v49 the database knew the device family, not the physical strap.
+    // Snapshot those rows once, before the first scoped write in this transaction.
+    // Even an empty snapshot matters: later straps can reuse new record numbers.
+    static func legacy(_ db: Database, deviceId: String) throws -> Self {
+        if let existing = try fetchOne(db, key: ["deviceId": deviceId, "peripheralId": ""]) {
+            return existing
+        }
+        var legacy = Self(deviceId: deviceId, peripheralId: "")
+        let rows = try Row.fetchCursor(db, sql: """
+            SELECT ts, fields FROM v18AuxSample WHERE deviceId = ? ORDER BY ts
+            """, arguments: [deviceId])
+        while let row = try rows.next() {
+            let ts: Int = row["ts"]
+            guard let index = V18AuxCodec.unpack(row["fields"], ts: ts).recordIndex else { continue }
+            legacy.indices.insert(index)
+            if UInt32(exactly: ts) != nil { legacy.seconds.insert(ts) }
+        }
+        try legacy.insert(db)
+        return legacy
+    }
+
+    func permits(index: Int, at ts: Int, hasRow: Bool) -> Bool {
+        let seen = indices.contains(index)
+        return seen == seconds.contains(ts) && (!seen || hasRow)
+    }
+}
+
 extension WhoopStore {
     /// Deterministic JSON for an event payload (sorted keys so the same payload always
     /// serializes byte-identically, important for the natural-key dedupe and parity).
@@ -206,7 +242,93 @@ extension WhoopStore {
                          v18AuxRetentionRows: WhoopStore.v18AuxRetentionRows,
                          v18AuxPruneEveryRows: WhoopStore.v18AuxPruneEveryRows,
                          ppgWaveformRetentionRows: WhoopStore.ppgWaveformRetentionRows,
-                         ppgWaveformPruneEveryRows: WhoopStore.ppgWaveformPruneEveryRows)
+                         ppgWaveformPruneEveryRows: WhoopStore.ppgWaveformPruneEveryRows).counts
+    }
+
+    /// Only the 5/MG historical path delivers a complete beat array per v18 record.
+    public func insertHistory(_ streams: Streams, deviceId: String, peripheralId: String) async throws -> Bool {
+        let beats = Dictionary(grouping: streams.rr, by: \.ts)
+        guard !peripheralId.isEmpty, !streams.isEmpty,
+              Self.completeBeatArrays(streams.v18Aux, beats: beats) else { return false }
+        let result = try await insert(streams, deviceId: deviceId,
+                                      v18AuxRetentionRows: Self.v18AuxRetentionRows,
+                                      v18AuxPruneEveryRows: Self.v18AuxPruneEveryRows,
+                                      history: (peripheralId, beats))
+        guard !result.historyConflict else { return false }
+        return try containsHistoryRecords(streams, deviceId: deviceId)
+    }
+
+    private static func completeBeatArrays(_ records: [V18AuxSample], beats: [Int: [RRInterval]]) -> Bool {
+        var indices = Set<Int>()
+        var seconds = Set<Int>()
+        for record in records {
+            let intervals = beats[record.ts] ?? []
+            guard let index = record.recordIndex, UInt32(exactly: index) != nil, UInt32(exactly: record.ts) != nil,
+                  indices.insert(index).inserted, seconds.insert(record.ts).inserted,
+                  record.rrCount == intervals.count, intervals.count <= 4,
+                  intervals.allSatisfy({ $0.srcChannel == .whoop5Historical }) else { return false }
+        }
+        return seconds.isSuperset(of: beats.keys)
+    }
+
+    private static let historyBeatSQL = """
+        SELECT rrMs, ord FROM rrInterval WHERE deviceId = ? AND ts = ? AND srcChannel = ? ORDER BY ord
+        """
+
+    private static func sameBeats(_ rows: [Row], _ beats: [RRInterval],
+                                  source: RRSourceChannel = .whoop5Historical) -> Bool {
+        guard rows.count == beats.count else { return false }
+        for (order, beat) in beats.enumerated() {
+            guard beat.srcChannel == source, rows[order]["rrMs"] == beat.rrMs,
+                  (rows[order]["ord"] as Int?) == order else { return false }
+        }
+        return true
+    }
+
+    // The beat key includes the interval value, so ON CONFLICT alone would append a
+    // changed beat. Check inside the write transaction, before inserts or promotions.
+    private static func excludingHistoryConflicts(_ input: Streams, deviceId: String, peripheralId: String,
+                                                  beats: [Int: [RRInterval]], db: Database) throws -> Streams {
+        guard !input.v18Aux.isEmpty else { return input }
+        let legacy = try StoredSummaries.legacy(db, deviceId: deviceId)
+        var stored = try StoredSummaries.fetchOne(db, key: ["deviceId": deviceId, "peripheralId": peripheralId])
+            ?? StoredSummaries(deviceId: deviceId, peripheralId: peripheralId)
+        let initialCount = stored.indices.count
+        let fields = try db.cachedStatement(sql: "SELECT fields FROM v18AuxSample WHERE deviceId = ? AND ts = ?")
+        let intervals = try db.cachedStatement(sql: historyBeatSQL)
+        var conflicts = Set<Int>()
+        for record in input.v18Aux {
+            let prior = try Data.fetchOne(fields, arguments: [deviceId, record.ts])
+            // A replay needs both original coordinates and the row tying them together.
+            guard let index = record.recordIndex,
+                  legacy.permits(index: index, at: record.ts, hasRow: prior != nil),
+                  stored.permits(index: index, at: record.ts, hasRow: prior != nil),
+                  prior == nil || prior == V18AuxCodec.pack(record) else {
+                conflicts.insert(record.ts)
+                continue
+            }
+            let rows = try Row.fetchAll(intervals, arguments: [deviceId, record.ts, RRSourceChannel.whoop5Historical.rawValue])
+            guard rows.isEmpty || sameBeats(rows, beats[record.ts] ?? []) else {
+                conflicts.insert(record.ts)
+                continue
+            }
+            stored.indices.insert(index)
+            stored.seconds.insert(record.ts)
+        }
+        if stored.indices.count != initialCount { try stored.upsert(db) }
+        guard !conflicts.isEmpty else { return input }
+        // Keep independent seconds and optical/ECG records without clearing the chunk.
+        var accepted = input
+        accepted.v18Aux.removeAll { conflicts.contains($0.ts) }
+        accepted.hr.removeAll { conflicts.contains($0.ts) }
+        accepted.rr.removeAll { conflicts.contains($0.ts) }
+        accepted.steps.removeAll { conflicts.contains($0.ts) }
+        accepted.sleepState.removeAll { conflicts.contains($0.ts) }
+        accepted.gravity.removeAll { conflicts.contains($0.ts) }
+        accepted.skinTemp.removeAll { conflicts.contains($0.ts) }
+        accepted.spo2.removeAll { conflicts.contains($0.ts) }
+        accepted.resp.removeAll { conflicts.contains($0.ts) }
+        return accepted
     }
 
     /// `insert(_:deviceId:)` with the v31 aux-table cap made explicit. Internal and a SEPARATE overload
@@ -220,19 +342,24 @@ extension WhoopStore {
     /// A default is fine on this overload (unlike the public entry point, per the note above) because
     /// nothing witnesses it against a protocol requirement.
     @discardableResult
-    func insert(_ streams: Streams, deviceId: String, v18AuxRetentionRows: Int,
+    func insert(_ input: Streams, deviceId: String, v18AuxRetentionRows: Int,
                 v18AuxPruneEveryRows: Int,
                 ppgWaveformRetentionRows: Int = WhoopStore.ppgWaveformRetentionRows,
                 ppgWaveformPruneEveryRows: Int = WhoopStore.ppgWaveformPruneEveryRows,
                 ecgWaveformRetentionRows: Int = WhoopStore.ecgWaveformRetentionRows,
-                ecgWaveformPruneEveryRows: Int = WhoopStore.ecgWaveformPruneEveryRows) async throws
-        -> (hr: Int, rr: Int, events: Int, battery: Int,
-            spo2: Int, skinTemp: Int, resp: Int, gravity: Int) {
+                ecgWaveformPruneEveryRows: Int = WhoopStore.ecgWaveformPruneEveryRows,
+                history: (peripheralId: String, beats: [Int: [RRInterval]])? = nil) async throws
+        -> (counts: (hr: Int, rr: Int, events: Int, battery: Int, spo2: Int, skinTemp: Int, resp: Int, gravity: Int),
+            historyConflict: Bool) {
         // Banked rows, accumulated across batches so the sweep does not run on every one.
         var v18Written = 0
         var ppgWaveformWritten = 0
         var ecgWaveformWritten = 0
-        let result: (Int, Int, Int, Int, Int, Int, Int, Int) = try syncWrite { db in
+        let result: ((Int, Int, Int, Int, Int, Int, Int, Int), Bool) = try syncWrite { db in
+            let streams = try history.map {
+                try Self.excludingHistoryConflicts(input, deviceId: deviceId, peripheralId: $0.peripheralId,
+                                                   beats: $0.beats, db: db)
+            } ?? input
             var hr = 0, rr = 0, ev = 0, bat = 0
             var spo2 = 0, skin = 0, resp = 0, grav = 0
             // Reuse one prepared statement per table instead of recompiling the same SQL on every
@@ -445,19 +572,21 @@ extension WhoopStore {
                 }
             }
             // RAW v26 optical PPG waveform (#156 follow-up) — the samples `ppgHr` above is derived FROM.
-            // Persist-only, same as steps/sleepState/ppgHr: not added to the 8-field return tuple. ON
-            // CONFLICT DO NOTHING keeps the FIRST-seen waveform for a second, matching every other
-            // per-second stream's dedupe rule. Packed into one compact BLOB per row (see
-            // `packPpgSamples`) rather than 24 scalar rows, so this insert is O(records), not O(samples).
+            // Only extend a known, matching prefix. A legacy row without a record number,
+            // a different burst or a complete waveform must never be overwritten by a retry.
             if !streams.ppgWaveform.isEmpty {
                 let stmt = try db.cachedStatement(sql: """
-                    INSERT INTO ppgWaveformSample (deviceId, ts, samples, burstIndex, baseCode)
-                    VALUES (?, ?, ?, ?, ?)
-                    ON CONFLICT(deviceId, ts) DO NOTHING
+                    INSERT INTO ppgWaveformSample (deviceId, ts, samples, burstIndex, baseCode, recordIndex)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(deviceId, ts) DO UPDATE SET samples = excluded.samples
+                    WHERE recordIndex = excluded.recordIndex AND burstIndex IS excluded.burstIndex
+                      AND baseCode = excluded.baseCode AND length(excluded.samples) = \(2 * PpgHr.sampleRateHz)
+                      AND length(samples) < length(excluded.samples) AND length(samples) % 2 = 0
+                      AND samples = substr(excluded.samples, 1, length(samples))
                     """)
                 for s in streams.ppgWaveform {
                     try stmt.execute(arguments: [deviceId, s.ts, WhoopStore.packPpgSamples(s.samples),
-                                                 s.burstIndex, s.baseCode])
+                                                 s.burstIndex, s.baseCode, s.recordIndex])
                     ppgWaveformWritten += 1
                 }
             }
@@ -498,7 +627,7 @@ extension WhoopStore {
                     v18Written += 1
                 }
             }
-            return (hr, rr, ev, bat, spo2, skin, resp, grav)
+            return ((hr, rr, ev, bat, spo2, skin, resp, grav), streams.v18Aux.count != input.v18Aux.count)
         }
 
         // Rolling retention is amortised. The delete finds the Nth-newest row by rank, so it walks up to
@@ -809,6 +938,75 @@ extension WhoopStore {
         }
     }
 
+    /// A successful INSERT ... ON CONFLICT DO NOTHING may have kept a different record at the same second.
+    public func containsHistoryRecords(_ streams: Streams, deviceId: String, family: DeviceFamily = .whoop5) throws -> Bool {
+        try syncRead { db in
+            func matches<Sample>(_ samples: [Sample], _ query: String,
+                                 _ arguments: (Sample) -> StatementArguments) throws -> Bool {
+                guard !samples.isEmpty else { return true }
+                let lookup = try db.cachedStatement(sql: query)
+                return try samples.allSatisfy { try Int.fetchOne(lookup, arguments: arguments($0)) != nil }
+            }
+            guard try matches(streams.v18Aux, "SELECT 1 FROM v18AuxSample WHERE deviceId = ? AND ts = ? AND fields = ?",
+                              { [deviceId, $0.ts, V18AuxCodec.pack($0)] }),
+                  try matches(streams.steps, """
+                      SELECT 1 FROM stepSample WHERE deviceId = ? AND ts = ? AND counter = ? AND activityClass IS ?
+                      """, { [deviceId, $0.ts, $0.counter, $0.activityClass] }),
+                  try matches(streams.sleepState, """
+                      SELECT 1 FROM sleepStateSample WHERE deviceId = ? AND ts = ? AND state = ? AND rawByte IS ?
+                      """, { [deviceId, $0.ts, $0.state, $0.rawByte] }),
+                  try matches(streams.hr, "SELECT 1 FROM hrSample WHERE deviceId = ? AND ts = ? AND bpm = ?",
+                              { [deviceId, $0.ts, $0.bpm] }),
+                  try matches(streams.skinTemp, """
+                      SELECT 1 FROM skinTempSample WHERE deviceId = ? AND ts = ? AND raw = ? AND aux1Raw IS ? AND aux2Raw IS ?
+                      """, { [deviceId, $0.ts, $0.raw, $0.aux1Raw, $0.aux2Raw] }),
+                  try matches(streams.gravity, """
+                      SELECT 1 FROM gravitySample WHERE deviceId = ? AND ts = ? AND x = ? AND y = ? AND z = ? AND dynAccel IS ?
+                      """, { [deviceId, $0.ts, $0.x, $0.y, $0.z, $0.dynAccel] }),
+                  try matches(streams.spo2, "SELECT 1 FROM spo2Sample WHERE deviceId = ? AND ts = ? AND red = ? AND ir = ?",
+                              { [deviceId, $0.ts, $0.red, $0.ir] }),
+                  try matches(streams.resp, "SELECT 1 FROM respSample WHERE deviceId = ? AND ts = ? AND raw = ?",
+                              { [deviceId, $0.ts, $0.raw] })
+            else { return false }
+
+            // A v18 second is atomic. Count repeated intervals and check their original order,
+            // without treating unrelated live Bluetooth observations as stored history.
+            if !streams.v18Aux.isEmpty || !streams.rr.isEmpty {
+                let bySecond = Dictionary(grouping: streams.rr, by: \.ts)
+                guard streams.v18Aux.isEmpty || Self.completeBeatArrays(streams.v18Aux, beats: bySecond) else { return false }
+                let source: RRSourceChannel = family == .whoop4 ? .whoop4Historical : .whoop5Historical
+                let lookup = try db.cachedStatement(sql: Self.historyBeatSQL)
+                for ts in Set(streams.v18Aux.map(\.ts)).union(bySecond.keys) {
+                    let rows = try Row.fetchAll(lookup, arguments: [deviceId, ts, source.rawValue])
+                    guard Self.sameBeats(rows, bySecond[ts] ?? [], source: source) else { return false }
+                }
+            }
+            if !streams.ppgWaveform.isEmpty {
+                let lookup = try db.cachedStatement(sql: """
+                    SELECT 1 FROM ppgWaveformSample WHERE deviceId = ? AND ts = ? AND recordIndex = ?
+                    AND samples = ? AND burstIndex IS ? AND baseCode IS ?
+                    """)
+                for sample in streams.ppgWaveform {
+                    guard let index = sample.recordIndex, sample.baseCode != nil, sample.samples.count == PpgHr.sampleRateHz,
+                          try Int.fetchOne(lookup, arguments: [deviceId, sample.ts, index,
+                              WhoopStore.packPpgSamples(sample.samples), sample.burstIndex, sample.baseCode]) != nil
+                    else { return false }
+                }
+            }
+            if !streams.ecgWaveform.isEmpty {
+                let lookup = try db.cachedStatement(sql: """
+                    SELECT record FROM ecgWaveformSample WHERE deviceId = ? AND ts = ? AND sequence = ?
+                    """)
+                for sample in streams.ecgWaveform {
+                    guard sample.record.count == Whoop5Ecg.r16InnerLength,
+                          try Data.fetchOne(lookup, arguments: [deviceId, sample.ts, sample.sequence]) == Data(sample.record)
+                    else { return false }
+                }
+            }
+            return true
+        }
+    }
+
     public func v18AuxCountForTest() async throws -> Int {
         try syncRead { db in try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM v18AuxSample") ?? 0 }
     }
@@ -825,7 +1023,7 @@ extension WhoopStore {
         -> [PpgWaveformSample] {
         try syncRead { db in
             try Row.fetchAll(db, sql: """
-                SELECT ts, samples, burstIndex, baseCode FROM ppgWaveformSample
+                SELECT ts, samples, burstIndex, baseCode, recordIndex FROM ppgWaveformSample
                 WHERE deviceId = ? AND ts >= ? AND ts <= ?
                 ORDER BY ts LIMIT ?
                 """, arguments: [deviceId, from, to, limit])
@@ -836,7 +1034,8 @@ extension WhoopStore {
                 .map { PpgWaveformSample(ts: $0["ts"],
                                          samples: WhoopStore.unpackPpgSamples($0["samples"]),
                                          burstIndex: $0["burstIndex"],
-                                         baseCode: $0["baseCode"]) }
+                                         baseCode: $0["baseCode"],
+                                         recordIndex: $0["recordIndex"]) }
         }
     }
 

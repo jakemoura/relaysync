@@ -7,11 +7,14 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		072699D8E63E00C5641663DD /* StepExportPlanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F938007B7EBA220A434B289 /* StepExportPlanner.swift */; };
 		077F13DE26B5C9F49D0BF17E /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B89515C832E7F944FAA79223 /* ContentView.swift */; };
 		0C3EE61F50ECC8D1D84D887A /* StandardHeartRate.swift in Sources */ = {isa = PBXBuildFile; fileRef = F72BD9BA761001C53E80C6CD /* StandardHeartRate.swift */; };
 		0E034820CC387DC54CF4453B /* SmartAlarmPlannerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 22DFBD01C79D5375374067AC /* SmartAlarmPlannerTests.swift */; };
 		14F2202FFF6A6A8905E9D4AA /* HRVExportPlanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 21FE9BF33D228069EA4E0397 /* HRVExportPlanner.swift */; };
 		150EBC0656377A65A9B33791 /* StrandAnalytics in Frameworks */ = {isa = PBXBuildFile; productRef = CA878D21A898AB6BD2030204 /* StrandAnalytics */; };
+		204DA5EC1A7B990C5C00145E /* HealthAccessView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1152F7B019C740C78EDDB1DB /* HealthAccessView.swift */; };
+		24BC7166D60627720929AF78 /* StepExportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB527E79CBE9F8EFD2466853 /* StepExportTests.swift */; };
 		2C1B404CDC22A78639419A55 /* HRVExportPlannerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ADC5A8DCA33F8F677F36E09B /* HRVExportPlannerTests.swift */; };
 		2DD31D5A29D2D64D24C4BCAE /* WhoopBevelSyncApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 55C6DD8FBA6478AE6C49B13D /* WhoopBevelSyncApp.swift */; };
 		3253B521E8B1AEDB2C068342 /* RelaySyncAppIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 111056145B1D39A4C9CECB16 /* RelaySyncAppIntents.swift */; };
@@ -23,16 +26,18 @@
 		5A6C307DFA6CB6DC7A6E7D7E /* SmartAlarmView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C5E38F3BE9ED67F5BD68558 /* SmartAlarmView.swift */; };
 		5C7A7056B347C7DB59DE6CC3 /* HealthSyncRouteTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2B749F83E061B53D2D861FB /* HealthSyncRouteTests.swift */; };
 		5C9DDAACDC8820704DDEEEE0 /* WhoopProtocol in Frameworks */ = {isa = PBXBuildFile; productRef = 03D0B35700025A330B0CCF45 /* WhoopProtocol */; };
+		5D167DC91FBD9109AB684190 /* EnergyExport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2939DE5C38940CB84F715BD7 /* EnergyExport.swift */; };
 		660202274EE875B50F45200F /* RelaySyncWidget.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = C9DC02000E9A376F9E541071 /* RelaySyncWidget.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		6D3BE9848CA8BA2BF76F4D2C /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = D13D13FF28C099D7D61B0CCB /* PrivacyInfo.xcprivacy */; };
 		6E81F3B5B8C4B924E090F8F7 /* WhoopStore in Frameworks */ = {isa = PBXBuildFile; productRef = AE8BC0954942550A1146C42A /* WhoopStore */; };
+		7178EA432501012159088775 /* EnergySetup.swift in Sources */ = {isa = PBXBuildFile; fileRef = F14714D534338E087746CD64 /* EnergySetup.swift */; };
 		89499E3708452D6BA7100DE1 /* DesignTokens.swift in Sources */ = {isa = PBXBuildFile; fileRef = FAD0FC5D3466640F3AB89591 /* DesignTokens.swift */; };
 		8CC0621AF140B60989E03EDB /* SyncCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18E4EF3AF300B3D0EEA22497 /* SyncCoordinator.swift */; };
-		946095C48A262A326B5A9978 /* BevelHealthKitWriter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 42A13A56A157122C12416087 /* BevelHealthKitWriter.swift */; };
 		95F942AAB26A9B9262C9B61C /* ShortcutHealthExporterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0FAAF7B8C3D813174062A04E /* ShortcutHealthExporterTests.swift */; };
 		9C892E1C03E1661D22B4E770 /* SmartAlarmPlanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = F522EB37CDAF40ED3E59A449 /* SmartAlarmPlanner.swift */; };
 		9E09C8612F442AF4D18F9E67 /* Spo2ScoringTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 60B93B6C2D1862311F6D0FE8 /* Spo2ScoringTests.swift */; };
 		9E465E1C6106623F9847B442 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 734621D0EB638A303E52ACA1 /* Assets.xcassets */; };
+		9FD022369918E74D93151B7B /* EnergySetupView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 451D00C801A27AAD80A13B23 /* EnergySetupView.swift */; };
 		A096BF0B019F6D2D876C2970 /* ShortcutsTutorialView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E4F029675E9029DBA3FBE4F /* ShortcutsTutorialView.swift */; };
 		AC606FD596908BC0E1309224 /* Whoop5BLEClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1736E3041896E3EDF8AA7FC /* Whoop5BLEClient.swift */; };
 		B314632F3CAA172F4D3D363C /* SmartAlarmController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0C595F2DA997BA96462FE53E /* SmartAlarmController.swift */; };
@@ -44,8 +49,14 @@
 		C12663A73EA36D4261D08EE1 /* DiagnosticExporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F6CCC53BCC2529D08CDB961 /* DiagnosticExporter.swift */; };
 		C563501FA797EC40FC528C35 /* RelaySyncImport.shortcut in Resources */ = {isa = PBXBuildFile; fileRef = CF2954527EC3CE6C28783628 /* RelaySyncImport.shortcut */; };
 		C697B3B4BECF508D0F8AF6B2 /* SharedWidgetState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9993C5D48F68660C9796201B /* SharedWidgetState.swift */; };
+		C86DD91893F70190A50E9948 /* PrivacyPolicy.txt in Resources */ = {isa = PBXBuildFile; fileRef = 6750F85678E7CD643B78EBF6 /* PrivacyPolicy.txt */; };
+		CDDDD71C86E9B453B959521B /* NOTICE in Resources */ = {isa = PBXBuildFile; fileRef = F498D7BD5629B7079F00A75B /* NOTICE */; };
+		D963A6C86BE0A646225DD683 /* ZIPFoundation in Frameworks */ = {isa = PBXBuildFile; productRef = EA7A6DBB6AF4BBAAE3D0F036 /* ZIPFoundation */; };
+		D9B79FC93DF76987C9C715E4 /* HealthKitWriter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 89CA6A0A3956992092989A49 /* HealthKitWriter.swift */; };
 		D9C15BAFA62B068E742CAE93 /* Spo2Scoring.swift in Sources */ = {isa = PBXBuildFile; fileRef = 203C049455B9C957CABCEE7B /* Spo2Scoring.swift */; };
 		DBEBCE3488CFCBD8596BE049 /* CardiacTelemetryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E96F29D26847778BBD82C5E5 /* CardiacTelemetryView.swift */; };
+		E1F28B57D8CC4A061D467BB9 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 829EA32C02F389AD470D3955 /* PrivacyInfo.xcprivacy */; };
+		E781311A12D06D079E62D188 /* EnergyExportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B97161363166DB2C3F6E5139 /* EnergyExportTests.swift */; };
 		EB7A40F866F194957117F0CA /* LiveHRGraphTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74942C681F85B437F601B293 /* LiveHRGraphTests.swift */; };
 		F0D6EAE153E15887D0422CA9 /* RelaySyncWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CED8BAD40950ACA67513100 /* RelaySyncWidget.swift */; };
 		F2E08C9193B517234EF86358 /* WhoopStore in Frameworks */ = {isa = PBXBuildFile; productRef = 11859FED25ADDADF6C00D0C0 /* WhoopStore */; };
@@ -90,23 +101,29 @@
 		0CDF7FBB822EF0251CB9037B /* ShortcutHealthExporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShortcutHealthExporter.swift; sourceTree = "<group>"; };
 		0FAAF7B8C3D813174062A04E /* ShortcutHealthExporterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShortcutHealthExporterTests.swift; sourceTree = "<group>"; };
 		111056145B1D39A4C9CECB16 /* RelaySyncAppIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelaySyncAppIntents.swift; sourceTree = "<group>"; };
+		1152F7B019C740C78EDDB1DB /* HealthAccessView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthAccessView.swift; sourceTree = "<group>"; };
 		18E4EF3AF300B3D0EEA22497 /* SyncCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncCoordinator.swift; sourceTree = "<group>"; };
 		203C049455B9C957CABCEE7B /* Spo2Scoring.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Spo2Scoring.swift; sourceTree = "<group>"; };
 		21FE9BF33D228069EA4E0397 /* HRVExportPlanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HRVExportPlanner.swift; sourceTree = "<group>"; };
 		22DFBD01C79D5375374067AC /* SmartAlarmPlannerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SmartAlarmPlannerTests.swift; sourceTree = "<group>"; };
+		2939DE5C38940CB84F715BD7 /* EnergyExport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EnergyExport.swift; sourceTree = "<group>"; };
 		3CED8BAD40950ACA67513100 /* RelaySyncWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelaySyncWidget.swift; sourceTree = "<group>"; };
 		3FE566DE920A513E7624B812 /* BundleId.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = BundleId.xcconfig; sourceTree = "<group>"; };
-		42A13A56A157122C12416087 /* BevelHealthKitWriter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BevelHealthKitWriter.swift; sourceTree = "<group>"; };
+		451D00C801A27AAD80A13B23 /* EnergySetupView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EnergySetupView.swift; sourceTree = "<group>"; };
 		4BF423D4174A880CBB1D59FE /* StrapMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StrapMonitor.swift; sourceTree = "<group>"; };
 		55C6DD8FBA6478AE6C49B13D /* WhoopBevelSyncApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WhoopBevelSyncApp.swift; sourceTree = "<group>"; };
 		564E809528B3D0B65DF068B2 /* WhoopStore */ = {isa = PBXFileReference; lastKnownFileType = folder; name = WhoopStore; path = Packages/WhoopStore; sourceTree = SOURCE_ROOT; };
 		60B93B6C2D1862311F6D0FE8 /* Spo2ScoringTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Spo2ScoringTests.swift; sourceTree = "<group>"; };
+		6750F85678E7CD643B78EBF6 /* PrivacyPolicy.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = PrivacyPolicy.txt; sourceTree = "<group>"; };
 		6CCC79004CFC003C84BC5EB1 /* StrapProtocolAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StrapProtocolAdapter.swift; sourceTree = "<group>"; };
 		6E4F029675E9029DBA3FBE4F /* ShortcutsTutorialView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShortcutsTutorialView.swift; sourceTree = "<group>"; };
 		6F3B35B0B65F7D6FC6E0C279 /* RelaySync.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = RelaySync.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		734621D0EB638A303E52ACA1 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		74942C681F85B437F601B293 /* LiveHRGraphTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveHRGraphTests.swift; sourceTree = "<group>"; };
 		77D3A8F0499CCEC095BA0770 /* StrandAnalytics */ = {isa = PBXFileReference; lastKnownFileType = folder; name = StrandAnalytics; path = Packages/StrandAnalytics; sourceTree = SOURCE_ROOT; };
+		7F938007B7EBA220A434B289 /* StepExportPlanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StepExportPlanner.swift; sourceTree = "<group>"; };
+		829EA32C02F389AD470D3955 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		89CA6A0A3956992092989A49 /* HealthKitWriter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthKitWriter.swift; sourceTree = "<group>"; };
 		997CBDA9BADBD8FDB1106E4A /* OnboardingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingView.swift; sourceTree = "<group>"; };
 		9993C5D48F68660C9796201B /* SharedWidgetState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedWidgetState.swift; sourceTree = "<group>"; };
 		9C5E38F3BE9ED67F5BD68558 /* SmartAlarmView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SmartAlarmView.swift; sourceTree = "<group>"; };
@@ -116,6 +133,7 @@
 		ADC5A8DCA33F8F677F36E09B /* HRVExportPlannerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HRVExportPlannerTests.swift; sourceTree = "<group>"; };
 		B1736E3041896E3EDF8AA7FC /* Whoop5BLEClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Whoop5BLEClient.swift; sourceTree = "<group>"; };
 		B89515C832E7F944FAA79223 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+		B97161363166DB2C3F6E5139 /* EnergyExportTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EnergyExportTests.swift; sourceTree = "<group>"; };
 		BCC1CB6BEF127E6080D6CCC8 /* HealthSyncRoute.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthSyncRoute.swift; sourceTree = "<group>"; };
 		C7496B933C402D7240DD49A0 /* StrandImport */ = {isa = PBXFileReference; lastKnownFileType = folder; name = StrandImport; path = Packages/StrandImport; sourceTree = SOURCE_ROOT; };
 		C9DC02000E9A376F9E541071 /* RelaySyncWidget.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = RelaySyncWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -124,6 +142,9 @@
 		D2B749F83E061B53D2D861FB /* HealthSyncRouteTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthSyncRouteTests.swift; sourceTree = "<group>"; };
 		D5B435DBDA0D5D276E32B086 /* OuraProtocol */ = {isa = PBXFileReference; lastKnownFileType = folder; name = OuraProtocol; path = Packages/OuraProtocol; sourceTree = SOURCE_ROOT; };
 		E96F29D26847778BBD82C5E5 /* CardiacTelemetryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CardiacTelemetryView.swift; sourceTree = "<group>"; };
+		EB527E79CBE9F8EFD2466853 /* StepExportTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StepExportTests.swift; sourceTree = "<group>"; };
+		F14714D534338E087746CD64 /* EnergySetup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EnergySetup.swift; sourceTree = "<group>"; };
+		F498D7BD5629B7079F00A75B /* NOTICE */ = {isa = PBXFileReference; path = NOTICE; sourceTree = "<group>"; };
 		F522EB37CDAF40ED3E59A449 /* SmartAlarmPlanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SmartAlarmPlanner.swift; sourceTree = "<group>"; };
 		F72BD9BA761001C53E80C6CD /* StandardHeartRate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StandardHeartRate.swift; sourceTree = "<group>"; };
 		FAD0FC5D3466640F3AB89591 /* DesignTokens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesignTokens.swift; sourceTree = "<group>"; };
@@ -148,6 +169,7 @@
 				5C9DDAACDC8820704DDEEEE0 /* WhoopProtocol in Frameworks */,
 				F2E08C9193B517234EF86358 /* WhoopStore in Frameworks */,
 				FA45C4387AE2FD30F90FEF24 /* StrandAnalytics in Frameworks */,
+				D963A6C86BE0A646225DD683 /* ZIPFoundation in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -167,12 +189,14 @@
 		116241B8C8FF719487898E25 /* RelaySyncTests */ = {
 			isa = PBXGroup;
 			children = (
+				B97161363166DB2C3F6E5139 /* EnergyExportTests.swift */,
 				D2B749F83E061B53D2D861FB /* HealthSyncRouteTests.swift */,
 				ADC5A8DCA33F8F677F36E09B /* HRVExportPlannerTests.swift */,
 				74942C681F85B437F601B293 /* LiveHRGraphTests.swift */,
 				0FAAF7B8C3D813174062A04E /* ShortcutHealthExporterTests.swift */,
 				22DFBD01C79D5375374067AC /* SmartAlarmPlannerTests.swift */,
 				60B93B6C2D1862311F6D0FE8 /* Spo2ScoringTests.swift */,
+				EB527E79CBE9F8EFD2466853 /* StepExportTests.swift */,
 				9D1F619327EAC3A235DAD298 /* StrapDetectionAndOnboardingTests.swift */,
 			);
 			path = RelaySyncTests;
@@ -181,6 +205,7 @@
 		324BC2E4B377C23FC6F7E68C /* RelaySyncWidget */ = {
 			isa = PBXGroup;
 			children = (
+				829EA32C02F389AD470D3955 /* PrivacyInfo.xcprivacy */,
 				3CED8BAD40950ACA67513100 /* RelaySyncWidget.swift */,
 			);
 			path = RelaySyncWidget;
@@ -202,7 +227,9 @@
 			isa = PBXGroup;
 			children = (
 				734621D0EB638A303E52ACA1 /* Assets.xcassets */,
+				F498D7BD5629B7079F00A75B /* NOTICE */,
 				D13D13FF28C099D7D61B0CCB /* PrivacyInfo.xcprivacy */,
+				6750F85678E7CD643B78EBF6 /* PrivacyPolicy.txt */,
 				CF2954527EC3CE6C28783628 /* RelaySyncImport.shortcut */,
 			);
 			path = Resources;
@@ -212,11 +239,15 @@
 			isa = PBXGroup;
 			children = (
 				80628A51343B0954297B813C /* Resources */,
-				42A13A56A157122C12416087 /* BevelHealthKitWriter.swift */,
 				E96F29D26847778BBD82C5E5 /* CardiacTelemetryView.swift */,
 				B89515C832E7F944FAA79223 /* ContentView.swift */,
 				FAD0FC5D3466640F3AB89591 /* DesignTokens.swift */,
 				9F6CCC53BCC2529D08CDB961 /* DiagnosticExporter.swift */,
+				2939DE5C38940CB84F715BD7 /* EnergyExport.swift */,
+				F14714D534338E087746CD64 /* EnergySetup.swift */,
+				451D00C801A27AAD80A13B23 /* EnergySetupView.swift */,
+				1152F7B019C740C78EDDB1DB /* HealthAccessView.swift */,
+				89CA6A0A3956992092989A49 /* HealthKitWriter.swift */,
 				BCC1CB6BEF127E6080D6CCC8 /* HealthSyncRoute.swift */,
 				21FE9BF33D228069EA4E0397 /* HRVExportPlanner.swift */,
 				997CBDA9BADBD8FDB1106E4A /* OnboardingView.swift */,
@@ -230,6 +261,7 @@
 				9C5E38F3BE9ED67F5BD68558 /* SmartAlarmView.swift */,
 				203C049455B9C957CABCEE7B /* Spo2Scoring.swift */,
 				F72BD9BA761001C53E80C6CD /* StandardHeartRate.swift */,
+				7F938007B7EBA220A434B289 /* StepExportPlanner.swift */,
 				4BF423D4174A880CBB1D59FE /* StrapMonitor.swift */,
 				6CCC79004CFC003C84BC5EB1 /* StrapProtocolAdapter.swift */,
 				18E4EF3AF300B3D0EEA22497 /* SyncCoordinator.swift */,
@@ -279,6 +311,7 @@
 				03D0B35700025A330B0CCF45 /* WhoopProtocol */,
 				11859FED25ADDADF6C00D0C0 /* WhoopStore */,
 				5FF625F3B69C12B26C143588 /* StrandAnalytics */,
+				EA7A6DBB6AF4BBAAE3D0F036 /* ZIPFoundation */,
 			);
 			productName = RelaySyncTests;
 			productReference = 05A90C88A0B0F20510983FD6 /* RelaySyncTests.xctest */;
@@ -289,6 +322,7 @@
 			buildConfigurationList = C53B8096CCBD550FEE670CBD /* Build configuration list for PBXNativeTarget "RelaySyncWidget" */;
 			buildPhases = (
 				320D539873BC29180D92092F /* Sources */,
+				A6E8613FE360D2EDD3658409 /* Resources */,
 			);
 			buildRules = (
 			);
@@ -359,6 +393,7 @@
 			mainGroup = 665032752584701A3711669B;
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
+				23A339D3EDA0205D9C2124C6 /* XCRemoteSwiftPackageReference "ZIPFoundation" */,
 				3CA7B609DC84385049209926 /* XCLocalSwiftPackageReference "Packages/OuraProtocol" */,
 				9879A4AD111C2F577355A760 /* XCLocalSwiftPackageReference "Packages/StrandAnalytics" */,
 				554E986E99A06C655C5D26CD /* XCLocalSwiftPackageReference "Packages/StrandImport" */,
@@ -383,8 +418,18 @@
 			buildActionMask = 2147483647;
 			files = (
 				9E465E1C6106623F9847B442 /* Assets.xcassets in Resources */,
+				CDDDD71C86E9B453B959521B /* NOTICE in Resources */,
 				6D3BE9848CA8BA2BF76F4D2C /* PrivacyInfo.xcprivacy in Resources */,
+				C86DD91893F70190A50E9948 /* PrivacyPolicy.txt in Resources */,
 				C563501FA797EC40FC528C35 /* RelaySyncImport.shortcut in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A6E8613FE360D2EDD3658409 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				E1F28B57D8CC4A061D467BB9 /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -404,12 +449,16 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				946095C48A262A326B5A9978 /* BevelHealthKitWriter.swift in Sources */,
 				DBEBCE3488CFCBD8596BE049 /* CardiacTelemetryView.swift in Sources */,
 				077F13DE26B5C9F49D0BF17E /* ContentView.swift in Sources */,
 				89499E3708452D6BA7100DE1 /* DesignTokens.swift in Sources */,
 				C12663A73EA36D4261D08EE1 /* DiagnosticExporter.swift in Sources */,
+				5D167DC91FBD9109AB684190 /* EnergyExport.swift in Sources */,
+				7178EA432501012159088775 /* EnergySetup.swift in Sources */,
+				9FD022369918E74D93151B7B /* EnergySetupView.swift in Sources */,
 				14F2202FFF6A6A8905E9D4AA /* HRVExportPlanner.swift in Sources */,
+				204DA5EC1A7B990C5C00145E /* HealthAccessView.swift in Sources */,
+				D9B79FC93DF76987C9C715E4 /* HealthKitWriter.swift in Sources */,
 				456987CAC041EECB91933073 /* HealthSyncRoute.swift in Sources */,
 				44779D54BAC9494D1385CC54 /* OnboardingView.swift in Sources */,
 				3253B521E8B1AEDB2C068342 /* RelaySyncAppIntents.swift in Sources */,
@@ -422,6 +471,7 @@
 				5A6C307DFA6CB6DC7A6E7D7E /* SmartAlarmView.swift in Sources */,
 				D9C15BAFA62B068E742CAE93 /* Spo2Scoring.swift in Sources */,
 				0C3EE61F50ECC8D1D84D887A /* StandardHeartRate.swift in Sources */,
+				072699D8E63E00C5641663DD /* StepExportPlanner.swift in Sources */,
 				C05A8F850BEEBA1BB751190D /* StrapMonitor.swift in Sources */,
 				C056FB7AF11C50E9EB259D3C /* StrapProtocolAdapter.swift in Sources */,
 				8CC0621AF140B60989E03EDB /* SyncCoordinator.swift in Sources */,
@@ -434,12 +484,14 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				E781311A12D06D079E62D188 /* EnergyExportTests.swift in Sources */,
 				2C1B404CDC22A78639419A55 /* HRVExportPlannerTests.swift in Sources */,
 				5C7A7056B347C7DB59DE6CC3 /* HealthSyncRouteTests.swift in Sources */,
 				EB7A40F866F194957117F0CA /* LiveHRGraphTests.swift in Sources */,
 				95F942AAB26A9B9262C9B61C /* ShortcutHealthExporterTests.swift in Sources */,
 				0E034820CC387DC54CF4453B /* SmartAlarmPlannerTests.swift in Sources */,
 				9E09C8612F442AF4D18F9E67 /* Spo2ScoringTests.swift in Sources */,
+				24BC7166D60627720929AF78 /* StepExportTests.swift in Sources */,
 				B8C72CA42DE33F03709C537D /* StrapDetectionAndOnboardingTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -496,7 +548,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 38;
+				CURRENT_PROJECT_VERSION = 84;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -515,11 +567,12 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				MARKETING_VERSION = 1.4.5;
+				MARKETING_VERSION = 1.5.13;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";
+				RELAYSYNC_NAME = "RelaySync-Dev";
 				SDKROOT = iphoneos;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
@@ -564,7 +617,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 38;
+				CURRENT_PROJECT_VERSION = 84;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -577,10 +630,11 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				MARKETING_VERSION = 1.4.5;
+				MARKETING_VERSION = 1.5.13;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";
+				RELAYSYNC_NAME = RelaySync;
 				SDKROOT = iphoneos;
 				SWIFT_COMPILATION_MODE = wholemodule;
 				SWIFT_OPTIMIZATION_LEVEL = "-O";
@@ -606,7 +660,7 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = "$(BUNDLE_ID_PREFIX).app";
 				PRODUCT_MODULE_NAME = RelaySync;
-				PRODUCT_NAME = RelaySync;
+				PRODUCT_NAME = "$(RELAYSYNC_NAME)";
 				SDKROOT = iphoneos;
 				STRIP_SWIFT_SYMBOLS = YES;
 				TARGETED_DEVICE_FAMILY = 1;
@@ -628,7 +682,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = "$(BUNDLE_ID_PREFIX).tests";
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
-				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/RelaySync.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/RelaySync";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/$(RELAYSYNC_NAME).app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/$(RELAYSYNC_NAME)";
 			};
 			name = Release;
 		};
@@ -649,7 +703,7 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = "$(BUNDLE_ID_PREFIX).app";
 				PRODUCT_MODULE_NAME = RelaySync;
-				PRODUCT_NAME = RelaySync;
+				PRODUCT_NAME = "$(RELAYSYNC_NAME)";
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = 1;
 			};
@@ -714,7 +768,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = "$(BUNDLE_ID_PREFIX).tests";
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
-				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/RelaySync.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/RelaySync";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/$(RELAYSYNC_NAME).app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/$(RELAYSYNC_NAME)";
 			};
 			name = Debug;
 		};
@@ -782,6 +836,17 @@
 		};
 /* End XCLocalSwiftPackageReference section */
 
+/* Begin XCRemoteSwiftPackageReference section */
+		23A339D3EDA0205D9C2124C6 /* XCRemoteSwiftPackageReference "ZIPFoundation" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/weichsel/ZIPFoundation.git";
+			requirement = {
+				kind = exactVersion;
+				version = 0.9.20;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
 /* Begin XCSwiftPackageProductDependency section */
 		03D0B35700025A330B0CCF45 /* WhoopProtocol */ = {
 			isa = XCSwiftPackageProductDependency;
@@ -810,6 +875,11 @@
 		CA878D21A898AB6BD2030204 /* StrandAnalytics */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = StrandAnalytics;
+		};
+		EA7A6DBB6AF4BBAAE3D0F036 /* ZIPFoundation */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 23A339D3EDA0205D9C2124C6 /* XCRemoteSwiftPackageReference "ZIPFoundation" */;
+			productName = ZIPFoundation;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

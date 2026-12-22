@@ -470,55 +470,78 @@ extension WhoopStore {
     /// alias has no confirmed identity; a known WHOOP 4 or another brand retains its own read policy.
     public func rrIntervals(deviceId: String, from: Int, to: Int, limit: Int,
                             unlabelledAliasOfWhoop5: Bool) async throws -> [RRInterval] {
+        try readRRIntervals(deviceId: deviceId, from: from, to: to, limit: limit,
+                            unlabelledAliasOfWhoop5: unlabelledAliasOfWhoop5, recoveryWindowSeconds: nil)
+    }
+
+    /// Each Recovery HRV sample is independent. History takes precedence over standard BLE
+    /// only in the windows where it was recorded, never across the entire backfill.
+    /// A flagged rest fill occupies its original position with an invalid interval (0 ms)
+    /// so the gap-aware analyzer rejects and counts it without joining the adjacent beats.
+    public func recoveryRRIntervals(deviceId: String, from: Int, to: Int, windowSeconds: Int) async throws -> [RRInterval] {
+        precondition(windowSeconds > 0)
+        return try readRRIntervals(deviceId: deviceId, from: from, to: to, limit: .max,
+                                   unlabelledAliasOfWhoop5: false, recoveryWindowSeconds: windowSeconds)
+    }
+
+    private func readRRIntervals(deviceId: String, from: Int, to: Int, limit: Int,
+                                 unlabelledAliasOfWhoop5: Bool, recoveryWindowSeconds: Int?) throws -> [RRInterval] {
         try syncRead { db in
             let strictWhoop5 = try Self.isWhoop5RRSource(db: db, deviceId: deviceId,
                 unlabelledAliasOfWhoop5: unlabelledAliasOfWhoop5)
-            // One transport for the complete requested interval. Legacy WHOOP 5 rows mix units and
+            // One transport per scoring window. Legacy WHOOP 5 rows mix units and
             // origins, so they remain stored but cannot be converted or spliced into a scored beat train.
             // This subquery uses the SAME time/suspect predicates as the outer read, before LIMIT.
             // A WHOOP 4 has labelled type-47 history, type-40 realtime, standard-BLE, and legacy
-            // unlabelled rows. Choose one source per UTC hour in provenance order, so overlapping live
+            // unlabelled rows. Choose one source per window in provenance order, so overlapping live
             // transports are never merged and partial history takes precedence only where it exists.
             // Every other source takes the Oura branch: one beat channel per UTC hour, the fuller one
             // (see the doc comment on `rrIntervals`), with NULL and non-Oura codes passing untouched.
-            let strictWhoop4History: Bool
-            if strictWhoop5 { strictWhoop4History = false }
-            else {
-                if try Self.isWhoop4RRSource(db: db, deviceId: deviceId) { strictWhoop4History = true }
-                else {
-                    strictWhoop4History = try Bool.fetchOne(db,
-                        sql: "SELECT EXISTS(SELECT 1 FROM rrInterval WHERE deviceId = ? AND srcChannel = ?)",
-                        arguments: [deviceId, RRSourceChannel.whoop4Historical.rawValue]) ?? false
-                }
+            let strictWhoop4: Bool
+            if strictWhoop5 {
+                strictWhoop4 = false
+            } else if try Self.isWhoop4RRSource(db: db, deviceId: deviceId) {
+                strictWhoop4 = true
+            } else if recoveryWindowSeconds != nil {
+                // A live-only night can precede both registration and the first history download.
+                strictWhoop4 = try Bool.fetchOne(db, sql: """
+                    SELECT EXISTS(SELECT 1 FROM rrInterval
+                        WHERE deviceId = ? AND ts >= ? AND ts <= ? AND srcChannel IN (?, ?, ?))
+                    """, arguments: [deviceId, from, to, RRSourceChannel.whoop4Historical.rawValue,
+                                     RRSourceChannel.whoop4Realtime.rawValue, RRSourceChannel.whoop4Standard.rawValue]) ?? false
+            } else {
+                strictWhoop4 = try Bool.fetchOne(db,
+                    sql: "SELECT EXISTS(SELECT 1 FROM rrInterval WHERE deviceId = ? AND srcChannel = ?)",
+                    arguments: [deviceId, RRSourceChannel.whoop4Historical.rawValue]) ?? false
             }
             let whoop5SourcePredicate = """
                 srcChannel = (SELECT MIN(srcChannel) FROM rrInterval
                     WHERE deviceId = :d AND ts >= :f AND ts <= :t AND srcChannel IN \(Self.scorableWhoop5Channels)
                     AND (tsSuspect IS NULL OR tsSuspect <> 1))
                 """
-            // The WHOOP 4 source decision is per UTC hour. Materialize one choice per hour, then join
-            // that small result to the requested beats. Counting the same hour from every beat made
-            // wide HRV reads quadratic in the number of rows per hour and could stall metric screens.
             let sql: String
-            if strictWhoop4History {
+            if strictWhoop4 {
+                // Ordinary scores choose across whole UTC hours. Recovery chooses only among
+                // in-sleep beats, once per sample rather than once for every beat.
+                let sourceRange = recoveryWindowSeconds == nil
+                    ? "ts >= (:f / 3600) * 3600 AND ts < ((:t / 3600) + 1) * 3600"
+                    : "ts >= :f AND ts <= :t"
                 sql = """
-                    WITH whoop4HourChoice AS MATERIALIZED (
-                        SELECT ts / 3600 AS hour,
+                    WITH whoop4Choice AS MATERIALIZED (
+                        SELECT ts / :window AS bucket,
                                MIN(CASE WHEN srcChannel = :whoop4Historical THEN 1
                                         WHEN srcChannel = :whoop4Realtime THEN 2
                                         WHEN srcChannel = :whoop4Standard THEN 3
                                         WHEN srcChannel IS NULL THEN 4 END) AS sourceChoice
                         FROM rrInterval
-                        WHERE deviceId = :d
-                          AND ts >= (:f / 3600) * 3600
-                          AND ts < ((:t / 3600) + 1) * 3600
+                        WHERE deviceId = :d AND \(sourceRange)
                           AND (tsSuspect IS NULL OR tsSuspect <> 1)
                           AND (srcChannel IS NULL OR srcChannel IN
                                (:whoop4Historical, :whoop4Realtime, :whoop4Standard))
-                        GROUP BY ts / 3600
+                        GROUP BY ts / :window
                     )
                     SELECT r.ts, r.rrMs, r.srcChannel, r.ord, r.seq FROM rrInterval r
-                    JOIN whoop4HourChoice h ON h.hour = r.ts / 3600
+                    JOIN whoop4Choice h ON h.bucket = r.ts / :window
                     WHERE r.deviceId = :d AND r.ts >= :f AND r.ts <= :t
                       AND (r.srcChannel IS NULL OR r.srcChannel <> :rrx)
                       AND ((r.srcChannel = :whoop4Historical AND h.sourceChoice = 1)
@@ -527,6 +550,25 @@ extension WhoopStore {
                            OR (r.srcChannel IS NULL AND h.sourceChoice = 4))
                       AND (r.tsSuspect IS NULL OR r.tsSuspect <> 1)
                     ORDER BY r.ts ASC, r.ord ASC, r.rrMs ASC, r.seq ASC LIMIT :lim
+                    """
+            } else if strictWhoop5 && recoveryWindowSeconds != nil {
+                // Fills cannot select a transport. Other quarantined timestamps stay excluded.
+                sql = """
+                    WITH recovery AS (
+                        SELECT ts, rrMs, srcChannel, ord, seq, tsSuspect,
+                               MIN(CASE WHEN tsSuspect IS NOT 1 THEN srcChannel END)
+                                   OVER (PARTITION BY ts / :window) AS chosen
+                        FROM rrInterval
+                        WHERE deviceId = :d AND ts >= :f AND ts <= :t
+                          AND srcChannel IN \(Self.scorableWhoop5Channels)
+                          AND (tsSuspect IS NOT 1 OR (rrMs = 500 AND EXISTS (
+                              SELECT 1 FROM hrSample h WHERE h.deviceId = rrInterval.deviceId
+                                AND h.ts = rrInterval.ts AND h.bpm < 100
+                          )))
+                    )
+                    SELECT ts, CASE WHEN tsSuspect = 1 THEN 0 ELSE rrMs END AS rrMs, srcChannel, ord, seq
+                    FROM recovery WHERE srcChannel = chosen
+                    ORDER BY ts ASC, ord ASC, recovery.rrMs ASC, seq ASC LIMIT :lim
                     """
             } else if strictWhoop5 {
                 sql = """
@@ -560,13 +602,14 @@ extension WhoopStore {
                     ORDER BY ts ASC, ord ASC, rrMs ASC, seq ASC LIMIT :lim
                     """
             }
-            let rows = try Row.fetchAll(db, sql: sql,
-                                        arguments: ["d": deviceId, "f": from, "t": to,
-                                                    "rrx": RRSourceChannel.spo2Ibi.rawValue,
-                                                    "whoop4Historical": RRSourceChannel.whoop4Historical.rawValue,
-                                                    "whoop4Realtime": RRSourceChannel.whoop4Realtime.rawValue,
-                                                    "whoop4Standard": RRSourceChannel.whoop4Standard.rawValue,
-                                                    "lim": limit])
+            // Decode as SQLite advances so a multi-day read doesn't retain a second array of GRDB rows.
+            let beats = try Row.fetchCursor(db, sql: sql,
+                                           arguments: ["d": deviceId, "f": from, "t": to,
+                                                       "rrx": RRSourceChannel.spo2Ibi.rawValue,
+                                                       "whoop4Historical": RRSourceChannel.whoop4Historical.rawValue,
+                                                       "whoop4Realtime": RRSourceChannel.whoop4Realtime.rawValue,
+                                                       "whoop4Standard": RRSourceChannel.whoop4Standard.rawValue,
+                                                       "window": recoveryWindowSeconds ?? 3600, "lim": limit])
                 .map { row in
                     RRInterval(ts: row["ts"], rrMs: row["rrMs"],
                                srcChannel: (row["srcChannel"] as Int?).flatMap(RRSourceChannel.init(rawValue:)),
@@ -581,7 +624,7 @@ extension WhoopStore {
             // The raw diagnostic export deliberately does NOT come through here and still shows both
             // copies. That is the point of a raw export, and it is the evidence the duplication was
             // diagnosed from, so a strap log and the app can legitimately disagree on beat counts.
-            return OuraRedrainCollapse.withoutRedrainedRuns(rows)
+            return OuraRedrainCollapse.withoutRedrainedRuns(try Array(beats))
         }
     }
 

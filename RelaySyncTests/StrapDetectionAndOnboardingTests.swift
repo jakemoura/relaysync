@@ -1,8 +1,38 @@
+import CoreBluetooth
 import XCTest
 import WhoopProtocol
 @testable import RelaySync
 
 final class StrapDetectionAndOnboardingTests: XCTestCase {
+
+    @MainActor
+    func testLinkLossHandsRetryToBluetoothBeforeAppCanBeSuspended() {
+        let ble = Whoop5BLEClient(forTesting: true)
+        ble.configureForTesting(family: .whoop5) { _ in XCTFail("No strap command during reconnect") }
+        defer { ble.disconnect() }
+
+        var requests: [[String: Any]] = []
+        ble.handleLinkLoss(isReconnecting: false) { requests.append($0) }
+
+        // No yield or timer: the app may not get another turn after this callback.
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertEqual(requests.first?[CBConnectPeripheralOptionEnableAutoReconnect] as? Bool, true)
+        XCTAssertEqual(ble.state, .connecting)
+        XCTAssertFalse(ble.isReadyForCommands)
+    }
+
+    @MainActor
+    func testSystemReconnectAndManualDisconnectDoNotQueueAnotherRequest() {
+        let ble = Whoop5BLEClient(forTesting: true)
+        ble.configureForTesting(family: .whoop4) { _ in XCTFail("No strap command during reconnect") }
+        ble.handleLinkLoss(isReconnecting: true) { _ in XCTFail("iOS already owns the reconnect") }
+        XCTAssertEqual(ble.state, .connecting)
+        XCTAssertFalse(ble.isReadyForCommands)
+
+        ble.disconnect()
+        ble.handleLinkLoss(isReconnecting: false) { _ in XCTFail("Respect manual disconnect") }
+        XCTAssertEqual(ble.state, .disconnected)
+    }
 
     // MARK: - WHOOP 4.0 vs 5.0 / MG Auto-Detection
 
@@ -153,6 +183,59 @@ final class StrapDetectionAndOnboardingTests: XCTestCase {
 
     // MARK: - Onboarding Flow State & Generation Copy
 
+    func testFreshInstallShowsCalorieReviewOnceEvenIfWalkthroughIsInterrupted() throws {
+        let suite = "setup.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let setup = try XCTUnwrap(LaunchSetup.pending(in: defaults, build: "60"))
+        XCTAssertEqual(setup, .walkthrough(showCalorieReview: true))
+        XCTAssertEqual(LaunchSetup.pending(in: defaults, build: "60"), setup)
+        XCTAssertEqual(setup.reviewPresented(in: defaults, build: "60"), .walkthrough(showCalorieReview: false))
+
+        let relaunched = try XCTUnwrap(UserDefaults(suiteName: suite))
+        XCTAssertEqual(LaunchSetup.pending(in: relaunched, build: "60"), .walkthrough(showCalorieReview: false))
+        LaunchSetup.completeWalkthrough(in: relaunched)
+        XCTAssertNil(LaunchSetup.pending(in: relaunched, build: "60"))
+        XCTAssertEqual(LaunchSetup.pending(in: relaunched, build: "61"), .calorieReview)
+    }
+
+    func testUpgradeReoffersCalorieReviewOnceWithoutResettingSetup() throws {
+        let suite = "setup.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: "wbs.hasCompletedOnboarding.v1")
+        defaults.set(true, forKey: "wbs.hasSeenCalorieSetup.v1")
+        defaults.set(DeviceFamily.whoop4.rawValue, forKey: "wbs.lastDetectedFamily")
+        defaults.set(300, forKey: "wbs.liveCadence")
+        defaults.set(true, forKey: "wbs.includeWorkouts")
+
+        let setup = try XCTUnwrap(LaunchSetup.pending(in: defaults))
+        XCTAssertEqual(setup, .calorieReview)
+        XCTAssertEqual(LaunchSetup.pending(in: defaults), setup, "Checking at launch must not consume the review")
+        XCTAssertNil(setup.reviewPresented(in: defaults))
+
+        let relaunched = try XCTUnwrap(UserDefaults(suiteName: suite))
+        XCTAssertNil(LaunchSetup.pending(in: relaunched))
+        XCTAssertTrue(relaunched.bool(forKey: "wbs.hasCompletedOnboarding.v1"))
+        XCTAssertEqual(relaunched.string(forKey: "wbs.lastDetectedFamily"), DeviceFamily.whoop4.rawValue)
+        XCTAssertEqual(relaunched.integer(forKey: "wbs.liveCadence"), 300)
+        XCTAssertTrue(relaunched.bool(forKey: "wbs.includeWorkouts"))
+    }
+
+    func testSkippingWalkthroughDoesNotConsumeAnUnseenInvitation() throws {
+        let suite = "setup.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        LaunchSetup.completeWalkthrough(in: defaults)
+        let review = try XCTUnwrap(LaunchSetup.pending(in: defaults, build: "58"))
+        XCTAssertEqual(review, .calorieReview)
+        XCTAssertNil(review.reviewPresented(in: defaults, build: "58"))
+        XCTAssertNil(LaunchSetup.pending(in: defaults, build: "58"))
+        XCTAssertEqual(LaunchSetup.pending(in: defaults, build: "60"), .calorieReview)
+    }
+
     func testOnboardingFlowStepNavigationCompletionAndSkip() {
         var flow = OnboardingFlowState()
         XCTAssertEqual(flow.step, 0)
@@ -188,32 +271,36 @@ final class StrapDetectionAndOnboardingTests: XCTestCase {
         XCTAssertFalse(skipped.shouldTriggerInitialSync)
     }
 
-    func testOnboardingPairingStatusReflectsDetectedWhoop4VsWhoop5() {
+    func testPairingExplainsCapabilitiesOnlyAfterConfirmingTheModel() {
         let scanning = OnboardingFlowState.pairingStatusSummary(
             isConnected: false,
             hasConfirmedFamily: false,
-            family: .whoop5,
-            strapName: nil
+            family: .whoop5
         )
         XCTAssertTrue(scanning.badge.contains("4.0"))
         XCTAssertTrue(scanning.badge.contains("5.0"))
 
+        let pending = OnboardingFlowState.pairingStatusSummary(
+            isConnected: true,
+            hasConfirmedFamily: false,
+            family: .whoop5
+        )
+        XCTAssertEqual(pending.badge, "Strap connected")
+
         let w4 = OnboardingFlowState.pairingStatusSummary(
             isConnected: true,
             hasConfirmedFamily: true,
-            family: .whoop4,
-            strapName: "WHOOP 4.0"
+            family: .whoop4
         )
-        XCTAssertEqual(w4.badge, "WHOOP 4.0 detected")
+        XCTAssertEqual(w4.badge, "4.0 strap detected")
         XCTAssertTrue(w4.footnote.contains("step counts"), "WHOOP 4.0 onboarding note should mention no step counter")
 
         let w5 = OnboardingFlowState.pairingStatusSummary(
             isConnected: true,
             hasConfirmedFamily: true,
-            family: .whoop5,
-            strapName: "Jakes Whoop"
+            family: .whoop5
         )
-        XCTAssertEqual(w5.badge, "WHOOP 5.0 / MG detected")
+        XCTAssertEqual(w5.badge, "5.0 / MG strap detected")
         XCTAssertTrue(w5.footnote.contains("steps"))
     }
 

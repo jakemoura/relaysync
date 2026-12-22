@@ -1,7 +1,7 @@
 import SwiftUI
 
 @main
-struct WhoopBevelSyncApp: App {
+struct RelaySyncApp: App {
     @StateObject private var coordinator: SyncCoordinator
     @Environment(\.scenePhase) private var scenePhase
 
@@ -22,15 +22,10 @@ struct WhoopBevelSyncApp: App {
                 .onChange(of: scenePhase) { _, newPhase in
                     switch newPhase {
                     case .active:
-                        coordinator.health.refreshAuthStatus()
-                        Task {
-                            await coordinator.flushLiveToHealth()
-                            let lastFull = coordinator.health.lastFullWriteAt
-                            if lastFull == nil || Date().timeIntervalSince(lastFull!) > 15 * 60 {
-                                await coordinator.rescoreAndSyncFull(days: 3)
-                            }
-                        }
+                        coordinator.ble.recordAppState(active: true)
+                        Task { await coordinator.resumeSync() }
                     case .background:
+                        coordinator.ble.recordAppState(active: false)
                         coordinator.scheduleBackgroundTasks()
                         Task { await coordinator.flushLiveToHealth() }
                     default:

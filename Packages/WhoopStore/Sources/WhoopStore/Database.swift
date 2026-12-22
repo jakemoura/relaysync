@@ -1153,6 +1153,30 @@ extension WhoopStore {
                 t.primaryKey(["deviceId", "ts", "sequence"])
             }
         }
+        migrator.registerMigration("v49-strap-history-cursor") { db in
+            // A pre-upgrade waveform cannot prove which record occupied its second.
+            try db.alter(table: "ppgWaveformSample") { t in
+                t.add(column: "recordIndex", .integer)
+            }
+            try db.create(table: "strapHistoryCursor") { t in
+                t.column("deviceId", .text).notNull()
+                t.column("peripheralId", .text).notNull()
+                t.column("confirmed", .text).notNull()
+                t.column("expectedUnix", .integer)
+                t.column("pendingByVersion", .text).notNull()
+                t.column("damagedRecords", .text).notNull()
+                t.column("unidentifiedLoss", .boolean).notNull()
+                t.column("unsupportedVersion", .integer)
+                t.primaryKey(["deviceId", "peripheralId"])
+            }
+            try db.create(table: "strapHistorySummaries") { t in
+                t.column("deviceId", .text).notNull()
+                t.column("peripheralId", .text).notNull()
+                t.column("indices", .text).notNull()
+                t.column("seconds", .text).notNull()
+                t.primaryKey(["deviceId", "peripheralId"])
+            }
+        }
         return migrator
     }
 }

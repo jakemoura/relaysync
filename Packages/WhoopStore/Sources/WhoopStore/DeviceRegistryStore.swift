@@ -150,7 +150,7 @@ public struct DeviceRegistryStore: Sendable {
         // deviceId-keyed exactly like every other per-second stream above — must be cleared too, or a
         // "delete all of this device's data" leaves the raw waveform behind (the same privacy defect
         // this list exists to close).
-        "ppgWaveformSample",
+        "ppgWaveformSample", "strapHistoryCursor", "strapHistorySummaries",
         // v48-ecg-waveform (#2847): the banked MG ECG records are deviceId-keyed per-second rows like
         // every stream above, and they are the most personal of them, so "delete all of this device's
         // data" must clear them or a user's ECG readings survive the delete.

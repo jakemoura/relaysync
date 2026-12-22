@@ -155,14 +155,64 @@ final class Spo2ScoringTests: XCTestCase {
             steps: 45
         )
 
-        let resolved = Spo2Scoring.resolveDashboardDaily(days: [yesterday, afterMidnightToday])
-        XCTAssertEqual(resolved?.day, "2026-04-07")
-        XCTAssertEqual(resolved?.steps, 45, "Today's live step count stays current")
-        XCTAssertEqual(resolved?.totalSleepMin, 445)
-        XCTAssertEqual(resolved?.restingHr, 54)
-        XCTAssertEqual(resolved?.spo2Pct, 97.2)
-        XCTAssertEqual(resolved?.respRateBpm, 13.9)
-        XCTAssertEqual(resolved?.skinTempC, 36.4)
+        let resolved = Spo2Scoring.resolveDashboardDaily(days: [yesterday, afterMidnightToday], today: "2026-04-07")
+        XCTAssertEqual(resolved.today, afterMidnightToday)
+        XCTAssertEqual(resolved.overnight, yesterday)
+    }
+
+    func testDashboardDoesNotFillAPartialNightWithOlderReadings() {
+        let previous = makeDaily(
+            day: "2026-04-06", totalSleepMin: 415, restingHr: 56,
+            spo2Pct: 97, respRateBpm: 13, skinTempC: 33
+        )
+        let partial = makeDaily(day: "2026-04-07", totalSleepMin: 95, steps: 30)
+
+        let resolved = Spo2Scoring.resolveDashboardDaily(days: [previous, partial], today: partial.day)
+
+        XCTAssertEqual(resolved.today, partial)
+        XCTAssertEqual(resolved.overnight, partial)
+    }
+
+    @MainActor
+    func testSkippedRecordsDuringSleepKeepTheAffectedWakeDateEvenWithoutAScore() async throws {
+        let store = try await WhoopStore.inMemory()
+        let yesterday = makeDaily(day: "2026-04-06", totalSleepMin: 420, spo2Pct: 97)
+        let today = makeDaily(day: "2026-04-07", steps: 35)
+        let midnight = Int(try XCTUnwrap(HealthKitWriter.date(from: today.day)).timeIntervalSince1970)
+        let before = midnight + 1_610
+        let after = before + 18_618
+        _ = try await store.insert(Streams(
+            sleepState: [.init(ts: before, state: 2), .init(ts: after, state: 2)],
+            v18Aux: [.init(ts: before, recordIndex: 100), .init(ts: after, recordIndex: 18_717)]
+        ), deviceId: "whoop-5")
+
+        let days = [yesterday, today]
+        let gap = try await Spo2Scoring.incompleteNight(days: days, today: today.day, store: store, deviceId: "whoop-5")
+        let resolved = Spo2Scoring.resolveDashboardDaily(days: days, today: today.day, incompleteNight: gap)
+        XCTAssertTrue(resolved.incomplete)
+        XCTAssertEqual(resolved.overnight?.day, today.day)
+        XCTAssertNil(resolved.overnight?.spo2Pct)
+        XCTAssertEqual(resolved.today?.steps, 35)
+    }
+
+    func testMidnightCarryUsesOneNightEvenWhenThatNightIsIncomplete() {
+        let older = makeDaily(day: "2026-04-05", spo2Pct: 97, respRateBpm: 13, skinTempC: 33)
+        let yesterday = makeDaily(day: "2026-04-06", totalSleepMin: 395, restingHr: 58)
+        let today = makeDaily(day: "2026-04-07", steps: 30)
+
+        let resolved = Spo2Scoring.resolveDashboardDaily(days: [older, yesterday, today], today: today.day)
+
+        XCTAssertEqual(resolved.today, today)
+        XCTAssertEqual(resolved.overnight, yesterday)
+    }
+
+    func testCachedNightDoesNotSupplyStepsToday() {
+        let yesterday = makeDaily(day: "2026-04-06", totalSleepMin: 405, steps: 7500)
+
+        let resolved = Spo2Scoring.resolveDashboardDaily(days: [yesterday], today: "2026-04-07")
+
+        XCTAssertEqual(resolved.overnight, yesterday)
+        XCTAssertNil(resolved.today)
     }
 
     func testSleepEndedGateHoldsOpenNightAndStampsStrictlyBeforeSleepEnd() {
@@ -212,17 +262,18 @@ final class Spo2ScoringTests: XCTestCase {
         }
         XCTAssertGreaterThanOrEqual(sampleTs, sleepStart)
         XCTAssertLessThan(sampleTs, sleepEnd)
-        let formatted = ShortcutHealthExporter.formatLocalTimestamp(sampleTs, timeZone: utc)
-        XCTAssertTrue(formatted.hasPrefix("2026-12-13 "), "Overnight SpO2 must stay on the AM wake date, got \(formatted)")
-        XCTAssertLessThan(formatted, "2026-12-13 07:37", "Bevel requires sample time strictly before 07:37 sleep end")
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = utc
+        let wakeDay = calendar.startOfDay(for: Date(timeIntervalSince1970: TimeInterval(sleepEnd)))
+        XCTAssertGreaterThanOrEqual(sampleTs, Int(wakeDay.timeIntervalSince1970))
+        XCTAssertLessThan(sampleTs / 60, sleepEnd / 60)
 
         // Even an early sleeper (20:00 -> 02:00) stays on the 02:00 wake morning strictly before 02:00
         let earlyWake = 1_797_127_200 // 2026-12-13 02:00:00 UTC
         let earlyStart = earlyWake - 6 * 3_600 // 2026-12-12 20:00:00 UTC
         if let earlyTs = Spo2Scoring.sleepCycleSampleTimestamp(sessionStartTs: earlyStart, sessionEndTs: earlyWake, timeZone: utc) {
-            let earlyFormatted = ShortcutHealthExporter.formatLocalTimestamp(earlyTs, timeZone: utc)
-            XCTAssertTrue(earlyFormatted.hasPrefix("2026-12-13 "), "Expected AM wake date, got \(earlyFormatted)")
-            XCTAssertLessThan(earlyFormatted, "2026-12-13 02:00")
+            XCTAssertGreaterThanOrEqual(earlyTs, Int(wakeDay.timeIntervalSince1970))
+            XCTAssertLessThan(earlyTs / 60, earlyWake / 60)
         } else {
             XCTFail("Expected valid early-wake timestamp")
         }

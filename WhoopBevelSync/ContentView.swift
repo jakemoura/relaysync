@@ -4,11 +4,17 @@ import WhoopStore
 
 struct ContentView: View {
     @EnvironmentObject var coordinator: SyncCoordinator
-    @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
     @State private var openCustomAlarmSheet = false
     @State private var showOnboarding = false
+    @Environment(\.openURL) private var openURL
     @State private var showShortcutsTutorial = false
     @State private var isRunningShortcut = false
+
+    @State private var showCalorieReview = false
+    #if DEBUG && targetEnvironment(simulator)
+    @State private var showProfilePreview = EnergySetupView.previewInvalidProfile
+    #endif
 
     var body: some View {
         NavigationStack {
@@ -16,18 +22,20 @@ struct ContentView: View {
                 VStack(spacing: DesignTokens.sectionGap) {
                     if coordinator.health.syncRoute == .shortcuts {
                         shortcutsBridgeBanner
-                    } else if coordinator.health.authState != .authorized {
-                        healthAuthorizationBanner
+                    } else if coordinator.health.showsHealthAccessCard {
+                        HealthAccessView()
+                            .padding(DesignTokens.panelPadding)
+                            .instrumentPanel(glowTint: DesignTokens.signalWarn)
                     }
                     if coordinator.ble.state == .scanning || coordinator.ble.state == .disconnected {
                         pairingHintBanner
                     }
 
                     liveTelemetryInstrument
-                    bevelOvernightPanel
+                    overnightPanel
                     smartAlarmCard
 
-                    if let err = coordinator.health.lastError {
+                    if let err = coordinator.syncError {
                         errorBanner(err)
                     } else if let hint = coordinator.ble.bondingHint {
                         errorBanner(hint)
@@ -58,19 +66,28 @@ struct ContentView: View {
             }
         }
         .tint(DesignTokens.signalTeal)
-        .onAppear {
-            if !coordinator.hasCompletedOnboarding {
-                showOnboarding = true
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            guard phase == .active else { return }
+            switch coordinator.launchSetup {
+            case .walkthrough: showOnboarding = true
+            case .calorieReview: showCalorieReview = coordinator.health.syncRoute == .direct
+            case nil: break
             }
         }
         .fullScreenCover(isPresented: $showOnboarding) {
-            OnboardingView()
+            OnboardingView(showCalorieReview: coordinator.health.syncRoute == .direct &&
+                           coordinator.launchSetup == .walkthrough(showCalorieReview: true))
                 .environmentObject(coordinator)
         }
         .sheet(isPresented: $showShortcutsTutorial) {
             ShortcutsTutorialView()
-                .environmentObject(coordinator)
         }
+        .sheet(isPresented: $showCalorieReview) {
+            CalorieSetupReview()
+        }
+        #if DEBUG && targetEnvironment(simulator)
+        .sheet(isPresented: $showProfilePreview) { EnergySetupView() }
+        #endif
     }
 
     // MARK: - Hero Live Telemetry Instrument
@@ -168,39 +185,8 @@ struct ContentView: View {
                 .fill(DesignTokens.hairline)
                 .frame(height: 1)
 
-            // Bottom Apple Health sync bar
-            HStack(alignment: .center, spacing: 12) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(lastSyncHeadline)
-                        .font(DesignTokens.captionFont.monospacedDigit())
-                        .foregroundStyle(DesignTokens.inkPrimary)
-                    Text(coordinator.health.syncRoute == .shortcuts
-                         ? "\(coordinator.liveCadence.label) live · Shortcuts export"
-                         : "\(coordinator.liveCadence.label) live · \(coordinator.health.liveSamplesWrittenToday.formatted()) synced")
-                        .font(DesignTokens.microFont.monospacedDigit())
-                        .foregroundStyle(DesignTokens.inkTertiary)
-                }
-                Spacer(minLength: 8)
-                Button {
-                    if coordinator.ble.state.isActive {
-                        Task { await coordinator.syncNow() }
-                    } else {
-                        coordinator.ble.startConnecting()
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        if coordinator.isSyncing {
-                            ProgressView()
-                                .controlSize(.mini)
-                                .tint(DesignTokens.canvas)
-                        }
-                        Text(primaryActionTitle)
-                    }
-                }
-                .buttonStyle(IvoryActionButtonStyle(isDisabled: coordinator.isSyncing))
-                .disabled(coordinator.isSyncing)
-            }
-            .padding(.top, 14)
+            DashboardSyncBar()
+                .padding(.top, 14)
         }
         .padding(DesignTokens.panelPadding)
         .instrumentPanel(glowTint: isLive ? DesignTokens.signalTeal : nil)
@@ -238,43 +224,54 @@ struct ContentView: View {
         }
     }
 
-    private var primaryActionTitle: String {
-        if coordinator.isSyncing { return "Syncing" }
-        if !coordinator.ble.state.isActive { return "Connect" }
-        return "Sync Now"
-    }
+    // MARK: - Overnight Instrument Panel
 
-    private var lastSyncHeadline: String {
-        if coordinator.health.syncRoute == .shortcuts {
-            if let ts = coordinator.lastShortcutExportAt {
-                return "Shortcuts drop · \(ts.formatted(date: .omitted, time: .shortened))"
-            }
-            return "Ready for Shortcuts export"
-        }
-        if let ts = coordinator.health.lastLiveWriteAt ?? coordinator.health.lastFullWriteAt {
-            return "Apple Health · \(ts.formatted(date: .omitted, time: .shortened))"
-        }
-        return "Waiting for first Health push"
-    }
-
-    // MARK: - Bevel Overnight Instrument Panel
-
-    private var bevelOvernightPanel: some View {
-        let daily = coordinator.latestDaily
+    private var overnightPanel: some View {
+        let dashboard = coordinator.dashboardDaily
+        let daily = dashboard.overnight
 
         return VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline) {
-                Text("Bevel overnight")
+                Text("Overnight vitals")
                     .font(DesignTokens.sectionTitle)
                     .foregroundStyle(DesignTokens.inkPrimary)
                 Spacer()
-                if let full = coordinator.health.lastFullWriteAt {
-                    Text("Scored \(full.formatted(date: .omitted, time: .shortened))")
+                if let day = daily?.day, let wakeDate = HealthKitWriter.date(from: day) {
+                    Text(wakeDate, format: .dateTime.weekday(.abbreviated).month(.abbreviated).day())
                         .font(DesignTokens.microFont.monospacedDigit())
                         .foregroundStyle(DesignTokens.inkTertiary)
                 }
             }
             .padding(.bottom, 14)
+
+            if dashboard.incomplete {
+                Text("Incomplete night: some strap readings are missing.")
+                    .font(DesignTokens.captionFont)
+                    .foregroundStyle(DesignTokens.signalWarn)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.bottom, 12)
+            }
+
+            Rectangle().fill(DesignTokens.hairline).frame(height: 1)
+
+            HStack(spacing: 6) {
+                Circle().fill(DesignTokens.signalTeal).frame(width: 5.5, height: 5.5)
+                Text("Recovery HRV · RMSSD")
+                    .font(DesignTokens.microFont)
+                    .foregroundStyle(DesignTokens.inkSecondary)
+                Spacer(minLength: 4)
+                Text(coordinator.overnightRMSSDMs.map { String(format: "%.1f", $0) } ?? "—")
+                    .font(DesignTokens.tileMetric)
+                    .foregroundStyle(coordinator.overnightRMSSDMs == nil ? DesignTokens.inkTertiary : DesignTokens.inkPrimary)
+                if coordinator.overnightRMSSDMs != nil {
+                    Text("ms")
+                        .font(DesignTokens.microFont)
+                        .foregroundStyle(DesignTokens.inkTertiary)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .accessibilityElement(children: .combine)
 
             Rectangle().fill(DesignTokens.hairline).frame(height: 1)
 
@@ -329,7 +326,7 @@ struct ContentView: View {
                 Rectangle().fill(DesignTokens.hairline).frame(width: 1)
                 overnightCell(
                     label: "Steps today",
-                    value: daily?.steps.map { $0.formatted() } ?? "—",
+                    value: dashboard.today?.steps.map { $0.formatted() } ?? "—",
                     unit: nil,
                     accent: DesignTokens.inkSecondary
                 )
@@ -455,7 +452,7 @@ struct ContentView: View {
 
             Rectangle().fill(DesignTokens.hairline).frame(height: 1)
 
-            // Quick 1-tap one-time timers & custom alarm shortcut
+            // Quick timers and custom alarm
             HStack(spacing: 8) {
                 quickTimerButton(title: "20m Nap", icon: "moon.zzz", tint: DesignTokens.signalMoon) {
                     coordinator.alarm.addQuickAdHocAlarm(minutes: 20, label: "20m Nap")
@@ -585,37 +582,17 @@ struct ContentView: View {
         .instrumentPanel(glowTint: DesignTokens.signalTeal)
     }
 
-    private var healthAuthorizationBanner: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Apple Health access needed")
-                    .font(DesignTokens.bodyMedium)
-                    .foregroundStyle(DesignTokens.inkPrimary)
-                Text("Allow RelaySync to write HR, HRV, sleep, and vitals for Bevel.")
-                    .font(DesignTokens.captionFont)
-                    .foregroundStyle(DesignTokens.inkSecondary)
-            }
-            Spacer()
-            Button("Allow") {
-                Task { await coordinator.health.requestAuthorization() }
-            }
-            .buttonStyle(IvoryActionButtonStyle())
-        }
-        .padding(DesignTokens.panelPadding)
-        .instrumentPanel(glowTint: DesignTokens.signalWarn)
-    }
-
     private var pairingHintBanner: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Image(systemName: "wave.3.right")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(DesignTokens.signalWarn)
-                Text("Searching for WHOOP 4.0 / 5.0")
+                Text("Searching for your strap")
                     .font(DesignTokens.bodyMedium)
                     .foregroundStyle(DesignTokens.inkPrimary)
             }
-            Text("If the strap is not found within 10 seconds, enter Pairing Mode (double-tap firmly while off-wrist until blue LED flashes) or disable the official WHOOP app's Bluetooth permission briefly.")
+            Text("If your strap doesn't appear, take it off and tap it firmly until the blue light flashes. Keep it close to your iPhone while pairing.")
                 .font(DesignTokens.captionFont)
                 .foregroundStyle(DesignTokens.inkSecondary)
         }
@@ -631,8 +608,9 @@ struct ContentView: View {
                 .foregroundStyle(DesignTokens.signalError)
                 .padding(.top, 1)
             Text(message)
-                .font(DesignTokens.captionFont)
+                .font(.footnote)
                 .foregroundStyle(DesignTokens.signalError)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
@@ -644,5 +622,76 @@ struct ContentView: View {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .strokeBorder(DesignTokens.signalError.opacity(0.32), lineWidth: 1)
         )
+    }
+}
+
+struct DashboardSyncBar: View {
+    @EnvironmentObject private var coordinator: SyncCoordinator
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        let stacked = dynamicTypeSize.isAccessibilitySize
+        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
+                             : AnyLayout(HStackLayout(spacing: 12))
+        layout {
+            if coordinator.health.syncRoute == .shortcuts {
+                Text("\(coordinator.liveCadence.label) live · Shortcuts export")
+                    .font(.footnote)
+                    .foregroundStyle(DesignTokens.inkSecondary)
+            } else if let warning = coordinator.health.syncWarning {
+                Text(warning)
+                    .font(.footnote)
+                    .foregroundStyle(DesignTokens.signalWarn)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(lastSyncHeadline)
+                        .font(.footnote.monospacedDigit())
+                        .foregroundStyle(DesignTokens.inkPrimary)
+                    Text(coordinator.health.authState == .authorized
+                         ? "\(coordinator.liveCadence.label) live · \(coordinator.health.liveSamplesWrittenToday.formatted()) synced"
+                         : "Apple Health sync is off")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(DesignTokens.inkTertiary)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            if !stacked { Spacer(minLength: 8) }
+            Button {
+                if coordinator.ble.state.isActive {
+                    Task { await coordinator.syncNow() }
+                } else {
+                    coordinator.ble.startConnecting()
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    if coordinator.isSyncing {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .tint(DesignTokens.canvas)
+                    }
+                    Text(primaryActionTitle)
+                        .font(.subheadline.weight(.medium))
+                }
+                .fixedSize(horizontal: !stacked, vertical: true)
+                .frame(maxWidth: stacked ? .infinity : nil, minHeight: 24)
+            }
+            .buttonStyle(IvoryActionButtonStyle(isDisabled: coordinator.isSyncing))
+            .disabled(coordinator.isSyncing)
+        }
+    }
+
+    private var primaryActionTitle: String {
+        if coordinator.isSyncing { return "Syncing" }
+        if !coordinator.ble.state.isActive { return "Connect" }
+        return coordinator.health.authState == .authorized ? "Sync Now" : "Refresh"
+    }
+
+    private var lastSyncHeadline: String {
+        guard coordinator.health.authState == .authorized else { return "On this iPhone only" }
+        if let ts = coordinator.health.lastSyncAt {
+            return "Apple Health · \(ts.formatted(date: .omitted, time: .shortened))"
+        }
+        return "Waiting for first sync"
     }
 }

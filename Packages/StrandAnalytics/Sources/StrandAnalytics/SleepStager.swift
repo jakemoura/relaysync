@@ -416,12 +416,14 @@ public enum SleepStager {
     }
 
     /// True when HR stays in the sleep band (≤ baseline × hrSleepBandMult) across (a, b], used to
-    /// decide whether a pure gravity gap is a real wake or just a dropout. With no baseline or no
-    /// HR in the interval, the answer is false (cannot vouch for the gap → treat as a real break).
+    /// decide whether a pure gravity gap is a real wake or just a dropout. HR is time-ordered.
     static func hrSleepBandAcross(_ a: Int, _ b: Int, hr: [HRSample], baseline: Double?) -> Bool {
         guard let baseline = baseline else { return false }
         let seg = hr.filter { $0.ts > a && $0.ts <= b }
-        if seg.isEmpty { return false }
+        // Edge readings alone cannot vouch for missing hours. Joining across such a gap
+        // can then make the off-wrist check reject both recorded parts of the night.
+        guard !seg.isEmpty,
+              largestGapS([a] + seg.map(\.ts) + [b]) < Double(offWristHRGapMin * 60) else { return false }
         // MEDIAN, not mean (#1657). `confirmSleepWithHR` below already documents why the mean is the
         // wrong statistic here — "a real sleep night carries brief arousal / wake HR spikes (observed to
         // ~190 bpm)" that drag it above the band — and uses the median for exactly that reason. This gate
@@ -727,7 +729,7 @@ public enum SleepStager {
         return out
     }
 
-    /// Absorb runs shorter than mergeMin minutes into their neighbours.
+    /// Absorb short runs only into adjacent observations, never across a data break.
     static func mergePeriods(_ periods: [Period], mergeMinutes: Int = mergeMin) -> [Period] {
         if periods.isEmpty { return [] }
         var pending = periods
@@ -739,9 +741,9 @@ public enum SleepStager {
             let tooShort = (current.end - current.start) < thresholdS
             if !tooShort { merged.append(current); i += 1; continue }
 
-            let hasPrev = i > 0 && !merged.isEmpty
-            let hasNext = i + 1 < pending.count
-            let bridgesSame = hasPrev && hasNext && pending[i - 1].stage == pending[i + 1].stage
+            let hasPrev = merged.last.map { current.start - $0.end <= maxGapMin * 60 } ?? false
+            let hasNext = i + 1 < pending.count && pending[i + 1].start - current.end <= maxGapMin * 60
+            let bridgesSame = hasPrev && hasNext && merged.last?.stage == pending[i + 1].stage
 
             if bridgesSame {
                 let prev = merged.removeLast()

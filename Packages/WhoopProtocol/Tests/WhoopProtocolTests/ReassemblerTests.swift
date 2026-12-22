@@ -114,6 +114,34 @@ final class ReassemblerTests: XCTestCase {
         XCTAssertEqual(r.headerChecksumDrops, 0, "a real frame must never be counted as a false SOF")
     }
 
+    func testLossesAreOrderedBetweenFramesAndExcludeBufferedFragments() {
+        let r = Reassembler(family: .whoop5)
+        let start = puffinCommandFrame(cmd: 1, seq: 0, type: 49)
+        let data = puffinCommandFrame(cmd: 0x80, seq: 18, type: 47)
+        var corrupt = data
+        corrupt[6] ^= 1
+        let noise: [UInt8] = [0xaa, 1, 0, 0, 0xaa, 1, 255, 255]
+        let first = start + corrupt + Array(data.prefix(7))
+        XCTAssertEqual(r.feedReportingLoss(first), [.frame(start), .discarded(corrupt)])
+        let second = Array(data.dropFirst(7)) + noise + start
+        XCTAssertEqual(r.feedReportingLoss(second), [.frame(data), .discarded(noise), .frame(start)])
+    }
+
+    func testPartialHeadersDoNotInventHistoryFieldsOrConsumeTheNextFragment() {
+        for type: UInt8 in [40, 47, 52] {
+            let frame = puffinCommandFrame(cmd: 0x80, seq: 18, payload: [41, 0, 0, 0, 1, 2, 3, 4], type: type)
+            let r = Reassembler(family: .whoop5)
+            for offset in 0..<(frame.count - 1) {
+                XCTAssertTrue(r.feed([frame[offset]]).isEmpty)
+                XCTAssertEqual(r.pendingHistory != nil, offset < 8 || type != 40)
+                XCTAssertEqual(r.pendingHistory?.index, type == 47 && offset >= 14 ? 41 : nil)
+                XCTAssertEqual(r.pendingHistory?.unix, type == 47 && offset >= 18 ? 0x04030201 : nil)
+            }
+            XCTAssertEqual(r.feed(Array(frame.suffix(1))), [frame])
+            XCTAssertNil(r.pendingHistory)
+        }
+    }
+
     /// A 5/MG false SOF is rejected by its CRC-16 header for the same reason, on the family whose
     /// length lives at a different offset — so a gate written for one family cannot silently pass here.
     func testFalseSOFIsRejectedOnWhoop5Too() {

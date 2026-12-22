@@ -2,8 +2,7 @@ import XCTest
 @testable import StrandAnalytics
 import WhoopProtocol
 
-/// #2522: the daily RHR takes the primary night's five-minute floor, while the #2358 nap
-/// selection and #804 provided-value precedence remain intact. Kotlin has the same fixtures.
+/// Daily RHR is distinct from the session floor and the whole-session sample mean.
 final class PrimaryNightRestingHRDailyTests: XCTestCase {
     private let day = "2026-07-27"
     private var nightStart: Int { AnalyticsEngine.dayStartUtcSeconds(day) - 4 * 3600 }
@@ -31,13 +30,26 @@ final class PrimaryNightRestingHRDailyTests: XCTestCase {
         return night + nap
     }
 
-    func testMainNightFloorWinsOverItsMeanAndALowerNap() {
+    func testDailyPulseIgnoresAnOutlyingFiveMinuteFloorAndALowerNap() {
         let hr = heartRate()
         XCTAssertEqual(SleepStager.sessionRestingHR(start: nightStart, end: nightStart + 600 * 60, hr: hr), 55)
         XCTAssertGreaterThan(AnalyticsEngine.primarySessionRestingHR(sessions: sessions(), hr: hr) ?? 0, 69)
         let result = AnalyticsEngine.analyzeDay(day: day, hr: hr, rr: [], profile: profile,
                                                 providedSleep: sessions())
-        XCTAssertEqual(result.daily.restingHr, 55)
+        XCTAssertEqual(result.daily.restingHr, 70)
+    }
+
+    func testDailyPulseRequiresSeveralWornSleepWindows() {
+        let start = nightStart
+        let session = SleepSession(start: start, end: start + 3600, efficiency: 0.5, stages: [
+            StageSegment(start: start, end: start + 1800, stage: "light"),
+            StageSegment(start: start + 1800, end: start + 3600, stage: "wake")
+        ], restingHR: nil, avgHRV: nil)
+        let hr = stride(from: 0, to: 3600, by: 30).map { offset in
+            HRSample(ts: start + offset, bpm: offset < 300 ? 63 : (offset < 1200 ? 73 : 110))
+        }
+        XCTAssertEqual(AnalyticsEngine.restingPulse(in: session, hr: hr, wristOff: [(start + 1200, start + 1800)]), 73)
+        XCTAssertNil(AnalyticsEngine.restingPulse(in: session, hr: hr, wristOff: [(start + 600, start + 1800)]))
     }
 
     func testProvidedPrimaryValueStillWins() {

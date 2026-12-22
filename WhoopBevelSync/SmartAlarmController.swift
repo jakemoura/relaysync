@@ -216,14 +216,18 @@ final class SmartAlarmController: ObservableObject {
             return
         }
 
+        #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("-PREVIEW_MOCK") {
+            strapArmedFor = next.latestWake
+            return
+        }
+        #endif
         requestNotificationPermissionIfNeeded()
 
         if ble.isReadyForCommands {
             if ble.armStrapAlarm(wakeDate: next.latestWake, alarmId: 1) {
                 strapArmedFor = next.latestWake
             }
-        } else if ProcessInfo.processInfo.arguments.contains("-PREVIEW_MOCK") {
-            strapArmedFor = next.latestWake
         } else {
             strapArmedFor = nil
         }
@@ -467,13 +471,14 @@ final class SmartAlarmController: ObservableObject {
         UNUserNotificationCenter.current().add(req)
     }
 
-    /// Arms a sample weekend wake in simulator `-PREVIEW_MOCK` mode without touching real strap BLE commands.
+    #if DEBUG && targetEnvironment(simulator)
     func applyPreviewMock() {
         if !weekdayAlarm.enabled && !weekendAlarm.enabled {
             weekendAlarm = AlarmSchedule(enabled: true, hour: 7, minute: 0, smartWindowMinutes: 30)
         }
         strapArmedFor = nextWake()?.latestWake ?? clockNow().addingTimeInterval(36_000)
     }
+    #endif
 
     // MARK: - Persistence
 

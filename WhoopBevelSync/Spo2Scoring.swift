@@ -147,8 +147,7 @@ enum Spo2Scoring {
     }
 
     /// Computes a deterministic timestamp strictly inside `[sessionStartTs, sessionEndTs)` on the local
-    /// wake morning so Bevel's `"Entire Sleep"` filter always accepts the overnight `SpO₂` sample
-    /// (including when formatted to `"yyyy-MM-dd HH:mm"` or coexisting with official WHOOP sleep).
+    /// wake morning, even at minute resolution.
     static func sleepCycleSampleTimestamp(
         sessionStartTs: Int,
         sessionEndTs: Int,
@@ -156,8 +155,7 @@ enum Spo2Scoring {
     ) -> Int? {
         guard sessionEndTs > sessionStartTs else { return nil }
 
-        // Shortcuts formats timestamps at minute resolution (`yyyy-MM-dd HH:mm`), so step at least
-        // one full minute back from the end-minute boundary whenever the sleep window spans >= 1 minute.
+        // Keep the sample inside sleep even for readers that display only whole minutes.
         let endMinuteTs = (sessionEndTs / 60) * 60
         let latestInsideTs: Int
         if endMinuteTs - 60 >= sessionStartTs {
@@ -201,53 +199,46 @@ enum Spo2Scoring {
         return copyDaily(daily, spo2Pct: summary.meanPct)
     }
 
-    /// Resolves the dashboard `DailyMetric` so overnight vitals stay visible right after local midnight
-    /// (before tonight's sleep finishes), while preserving today's live `steps`, `strain`, and `day`.
-    /// Never persisted to SQLite — HealthKit and Shortcuts always read per-day database rows directly.
-    static func resolveDashboardDaily(days: [DailyMetric]) -> DailyMetric? {
-        guard let latest = days.last else { return nil }
-        guard days.count > 1 else { return latest }
+    struct DashboardDaily {
+        let today: DailyMetric?
+        let overnight: DailyMetric?
+        let incomplete: Bool
+    }
 
-        let priorDays = Array(days.dropLast().reversed())
-        let sleepFallback = priorDays.first { $0.totalSleepMin != nil || $0.restingHr != nil }
-        let spo2Fallback = priorDays.first { $0.spo2Pct != nil }
-        let respFallback = priorDays.first { $0.respRateBpm != nil }
-        let tempFallback = priorDays.first { $0.skinTempC != nil }
-
-        let needsSleep = latest.totalSleepMin == nil && sleepFallback != nil
-        let needsRhr = latest.restingHr == nil && sleepFallback?.restingHr != nil
-        let needsSpo2 = latest.spo2Pct == nil && spo2Fallback != nil
-        let needsResp = latest.respRateBpm == nil && respFallback != nil
-        let needsTemp = latest.skinTempC == nil && tempFallback != nil
-
-        guard needsSleep || needsRhr || needsSpo2 || needsResp || needsTemp else {
-            return latest
+    /// Rows are oldest first. Keep a single wake date even when today's only data is activity.
+    static func resolveDashboardDaily(days: [DailyMetric], today: String, incompleteNight: String? = nil) -> DashboardDaily {
+        let overnight = days.last {
+            $0.day <= today && ($0.day == incompleteNight || $0.totalSleepMin != nil || $0.restingHr != nil ||
+                $0.spo2Pct != nil || $0.respRateBpm != nil || $0.skinTempC != nil)
         }
+        return DashboardDaily(today: days.last { $0.day == today }, overnight: overnight,
+                              incomplete: incompleteNight != nil && overnight?.day == incompleteNight)
+    }
 
-        return DailyMetric(
-            day: latest.day,
-            totalSleepMin: latest.totalSleepMin ?? sleepFallback?.totalSleepMin,
-            efficiency: latest.efficiency ?? sleepFallback?.efficiency,
-            deepMin: latest.deepMin ?? sleepFallback?.deepMin,
-            remMin: latest.remMin ?? sleepFallback?.remMin,
-            lightMin: latest.lightMin ?? sleepFallback?.lightMin,
-            disturbances: latest.disturbances ?? sleepFallback?.disturbances,
-            restingHr: latest.restingHr ?? sleepFallback?.restingHr,
-            avgHrv: latest.avgHrv ?? sleepFallback?.avgHrv,
-            recovery: latest.recovery ?? sleepFallback?.recovery,
-            strain: latest.strain,
-            exerciseCount: latest.exerciseCount,
-            spo2Pct: latest.spo2Pct ?? spo2Fallback?.spo2Pct,
-            skinTempDevC: latest.skinTempDevC ?? tempFallback?.skinTempDevC,
-            respRateBpm: latest.respRateBpm ?? respFallback?.respRateBpm,
-            steps: latest.steps,
-            activeKcalEst: latest.activeKcalEst,
-            spo2Red: latest.spo2Red ?? spo2Fallback?.spo2Red,
-            spo2Ir: latest.spo2Ir ?? spo2Fallback?.spo2Ir,
-            avgSdnn: latest.avgSdnn ?? sleepFallback?.avgSdnn,
-            skinTempC: latest.skinTempC ?? tempFallback?.skinTempC,
-            sleepHrOnly: latest.sleepHrOnly
-        )
+    /// A clock gap alone is not evidence of missing records. Check the strap's own sleep
+    /// flags and record numbers even if the gap prevented the sleep detector scoring a night.
+    @MainActor
+    static func incompleteNight(days: [DailyMetric], today: String, store: WhoopStore, deviceId: String) async throws -> String? {
+        let lastScored = resolveDashboardDaily(days: days, today: today).overnight?.day
+        let calendar = Calendar.current
+        for row in days.reversed() where row.day <= today {
+            guard let date = HealthKitWriter.date(from: row.day),
+                  let evening = calendar.date(byAdding: .day, value: -1, to: date),
+                  let start = calendar.date(bySettingHour: SleepStageTotals.overnightStartHour, minute: 0, second: 0, of: evening),
+                  let end = calendar.date(bySettingHour: SleepStageTotals.overnightEndHour, minute: 0, second: 0, of: date) else { continue }
+            let states = try await store.sleepStateSamples(
+                deviceId: deviceId, from: Int(start.timeIntervalSince1970), to: Int(end.timeIntervalSince1970) - 1
+            )
+            for (left, right) in zip(states, states.dropFirst())
+            where left.state == 2 && right.state == 2 && right.ts - left.ts >= SleepStager.offWristHRGapMin * 60 {
+                let edges = try await store.v18AuxSamples(deviceId: deviceId, from: left.ts, to: right.ts, limit: 2)
+                guard edges.count == 2, edges[0].ts == left.ts, edges[1].ts == right.ts,
+                      let first = edges[0].recordIndex, let last = edges[1].recordIndex else { continue }
+                if last - first > 1 { return row.day }
+            }
+            if row.day == lastScored { break }
+        }
+        return nil
     }
 
     private static func copyDaily(_ d: DailyMetric, spo2Pct: Double?) -> DailyMetric {

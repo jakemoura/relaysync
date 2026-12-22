@@ -33,6 +33,65 @@ final class LiveHRGraphTests: XCTestCase {
         super.tearDown()
     }
 
+    func testRestoredHistoryArrivingAtLaunchWaitsForDurableStorage() async throws {
+        let ble = Whoop5BLEClient(forTesting: true)
+        let deviceId = StrapProtocolAdapter.storeDeviceId(for: .whoop5)
+        let coordinator = SyncCoordinator(ble: ble, health: HealthKitWriter(deviceId: deviceId), store: nil)
+        let reading = HRSample(ts: 1_780_915_982, bpm: 96)
+
+        // A restored subscription can deliver the companion's first chunk on the launch turn.
+        let saved = await coordinator.ble.onHistoricalChunk?(Streams(hr: [reading]), (.whoop5, reading.ts + 1, "restored"))
+        XCTAssertEqual(saved, true)
+        let store = try await WhoopStore(path: dbURL.path)
+        let rows = try await store.hrSamples(deviceId: deviceId, from: reading.ts, to: reading.ts, limit: 1)
+        XCTAssertEqual(rows, [reading])
+    }
+
+    func testFailedLiveInsertRetriesBothTransportsWithTheirOriginalStrap() async throws {
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let path = folder.appending(path: "live.sqlite").path
+        let store = try await WhoopStore(path: path)
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open_v2(path, &db, SQLITE_OPEN_READWRITE, nil), SQLITE_OK)
+        defer { sqlite3_close(db) }
+        XCTAssertEqual(sqlite3_exec(db, """
+            CREATE TRIGGER unavailable BEFORE INSERT ON rrInterval
+            BEGIN SELECT RAISE(ABORT, 'Storage temporarily unavailable'); END;
+            """, nil, nil, nil), SQLITE_OK)
+        let ble = Whoop5BLEClient(forTesting: true)
+        ble.configureForTesting(family: .whoop5) { _ in XCTFail("Must stay passive") }
+        let id = StrapProtocolAdapter.storeDeviceId(for: .whoop5)
+        let writer = HealthKitWriter(deviceId: id, healthStore: TestHealthStore(allow: .height), energyDirectory: folder)
+        let coordinator = SyncCoordinator(ble: ble, health: writer, store: store)
+        let start = 1_776_085_200
+        ble.onStandardHR?(start, 86, [700, 700], .supportedDetected)
+        ble.onLiveStreams?(Streams(hr: [HRSample(ts: start + 1, bpm: 89)],
+                                   rr: [RRInterval(ts: start + 1, rrMs: 675, srcChannel: .whoop5Realtime)]))
+        await coordinator.flushLiveToHealth()
+        let failed = try await store.hrSamples(deviceId: id, from: start, to: start + 2, limit: 10)
+        XCTAssertTrue(failed.isEmpty)
+        XCTAssertTrue(coordinator.logs.contains { $0.contains("Could not save") })
+        XCTAssertNotNil(coordinator.syncError)
+
+        XCTAssertEqual(sqlite3_exec(db, "DROP TRIGGER unavailable", nil, nil, nil), SQLITE_OK)
+        ble.configureForTesting(family: .whoop4) { _ in XCTFail("Must stay passive") }
+        ble.onFamilyDetected?(.whoop4)
+        ble.onStandardHR?(start + 2, 90, [670], .supportedDetected)
+        await coordinator.flushLiveToHealth()
+        await coordinator.flushLiveToHealth()
+        let recovered = try await store.hrSamples(deviceId: id, from: start, to: start + 2, limit: 10)
+        // The scoring reader deliberately selects just one transport per window.
+        let beats = try await store.rawRrIntervals(deviceId: id, from: start, to: start + 2, limit: 10)
+        let other = try await store.hrSamples(deviceId: coordinator.activeDeviceId, from: start, to: start + 2, limit: 10)
+        XCTAssertNil(coordinator.syncError)
+        XCTAssertEqual(recovered.map(\.bpm), [86, 89])
+        XCTAssertEqual(beats.map(\.rrMs), [700, 700, 675])
+        XCTAssertEqual(beats.map(\.srcChannel), [.whoop5Standard, .whoop5Standard, .whoop5Realtime])
+        XCTAssertEqual(other.map(\.bpm), [90])
+    }
+
     func testRealtimeDataLiveStreamsPopulateLiveHRHistoryWithoutStandardBroadcast() async throws {
         let coordinator = SyncCoordinator()
         XCTAssertEqual(coordinator.liveHRHistory, [])

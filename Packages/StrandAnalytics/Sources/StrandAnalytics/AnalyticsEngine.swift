@@ -734,7 +734,6 @@ public enum AnalyticsEngine {
         // widen the change's blast radius into the recovery score right at a release boundary for a
         // negligible shift. The Rest/sleep-quality term is main-night; the recovery physiology is
         // day-best-resting, night-dominated. Keep these two definitions distinct on purpose.
-        // Daily resting HR = lowest per-session resting HR across matched sessions.
         // #1801/#1884: the sessions whose PHYSIOLOGY is folded into the day's aggregates. Motion-backed
         // sessions are PREFERRED; an HR-only night is used only when the day has no other kind.
         //
@@ -753,13 +752,13 @@ public enum AnalyticsEngine {
         // call site" a scattered filter invites.
         let physiologyOnly = matched.filter { !$0.hrOnly }
         let physiologySessions = physiologyOnly.isEmpty ? matched : physiologyOnly
-        // #2522: use the gated lowest five-minute bin from the primary session, not its whole-session
-        // mean. Choosing the session first preserves #2358's nap protection; a shorter nap must not
-        // supply the daily RHR when the main night has no HR. #804's device-provided value still wins.
+        // Select the night before measuring it: a lower nap cannot fill an unmeasured night.
         let primarySession = physiologySessions.max(by: { ($0.end - $0.start) < ($1.end - $1.start) })
         let providedPrimaryRHR = primarySession
             .flatMap { p in providedSleep.first(where: { $0.start == p.start && $0.end == p.end })?.restingHR }
-        let restingHRDaily: Int? = providedPrimaryRHR ?? primarySession?.restingHR
+        let restingHRDaily = providedPrimaryRHR ?? primarySession.flatMap {
+            restingPulse(in: $0, hr: hr, wristOff: wristOff)
+        }
         // Daily avg HRV = in-bed-weighted mean of per-session avg HRV.
         let avgHRVDaily: Double? = {
             if deepHrvWindow {
@@ -1031,12 +1030,7 @@ public enum AnalyticsEngine {
         // ~10M/day. Decoding the full u16 and summing wrap-aware DELTAS yields a sane ~14k. ESTIMATE
         // only — not cloud/clinical parity.
         let stepsTotal: Int? = {
-            // Prefer the full-calendar-day stream for the additive total; fall back to the
-            // night-window stream when the caller didn't supply one (pure-function callers/tests). The
-            // day's read window may include adjacent-day samples, so filter to the LOCAL-day key first
-            // (#277); the wrap-aware tick math itself lives in the shared StepsCounter kernel so the daily
-            // and per-workout (#398) totals can never disagree.
-            let inDay = (daySteps ?? steps).filter { tsInDay($0.ts) }
+            let inDay = StepsCounter.daySamples(daySteps ?? steps, startingAt: dayStartUtc - tzOffsetSeconds)
             guard let ticks = StepsCounter.stepsInWindow(inDay) else { return nil }
             // @57 counts motion ticks, not validated steps — the 5/MG counter overcounts. Divide
             // by the user-calibrated ticks-per-step (default 1.0 = raw pass-through; floor 0.5 so
@@ -1476,12 +1470,31 @@ public enum AnalyticsEngine {
         return (mean: Int((Double(sum) / Double(kept)).rounded()), samples: kept)
     }
 
-    /// #1169 SHADOW METRIC: the primary-session MEAN resting HR — window each detected sleep session's HR
-    /// samples to `[start, end)` and delegate to the #1174-defined `PrimarySessionRestingHR.meanHR` (that
-    /// definition is UNCHANGED). `IntelligenceEngine` stores the result beside the shipped nightly HR FLOOR
-    /// (`daily.restingHr`) as "rhr_primary_session" — instrumentation only, never shown, never scored — so
-    /// the mean-vs-floor comparison #1169 asks for can be evaluated from exports without a headline switch.
-    /// Byte-parity twin of the Kotlin `primarySessionRestingHR`.
+    /// Give each supported five-minute sleep window one vote. A single deep dip, a dense
+    /// burst during a dropout, or a wake interval must not set the entire day's baseline.
+    static func restingPulse(in session: SleepSession, hr: [HRSample],
+                             wristOff: [(start: Int, end: Int)]) -> Int? {
+        var asleep = IndexSet()
+        for stage in session.stages where stage.stage != "wake" && stage.stage != "awake" {
+            let start = max(session.start, stage.start)
+            let end = min(session.end, stage.end)
+            if start < end { asleep.insert(integersIn: start..<end) }
+        }
+        for gap in wristOff where gap.start < gap.end {
+            asleep.remove(integersIn: gap.start..<gap.end)
+        }
+        let valid = hr.filter { asleep.contains($0.ts) && PrimarySessionRestingHR.defaultValidBpm.contains($0.bpm) }
+        let bins = Dictionary(grouping: valid, by: { ($0.ts - session.start) / 300 })
+        let means = bins.values.compactMap { samples -> Int? in
+            guard samples.count >= SleepStager.rhrMinBinSamples,
+                  Set(samples.map { ($0.ts - session.start) / 60 }).count >= 3 else { return nil }
+            let mean = Double(samples.reduce(0) { $0 + $1.bpm }) / Double(samples.count)
+            return Int(mean.rounded())
+        }
+        return means.count >= 3 ? medianBpm(means) : nil
+    }
+
+    /// #1169 shadow metric: the primary-session sample mean, separate from the daily window median.
     public static func primarySessionRestingHR(
         sessions: [SleepSession], hr: [HRSample],
         validBpm: ClosedRange<Int> = PrimarySessionRestingHR.defaultValidBpm,

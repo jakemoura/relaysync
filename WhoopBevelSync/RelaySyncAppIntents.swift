@@ -11,7 +11,11 @@ import WhoopStore
 /// action (`Get Dictionary from Input`) can log every new sample into Apple Health with
 /// zero duplicates.
 struct ExportRelaySyncDataIntent: AppIntent {
+    #if DEBUG
+    static var title: LocalizedStringResource = "Export Latest RelaySync-Dev Data"
+    #else
     static var title: LocalizedStringResource = "Export Latest RelaySync Data"
+    #endif
     static var description = IntentDescription(
         "Exports newly collected heart rate, HRV, sleep, steps, and overnight vitals from RelaySync as JSON for Health sync."
     )

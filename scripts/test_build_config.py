@@ -7,15 +7,25 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 
 class ProductionBuildConfigTests(unittest.TestCase):
+    def test_about_shows_version_and_legal_links_without_signing_identity(self):
+        settings = (ROOT / "WhoopBevelSync/SettingsView.swift").read_text()
+        for surface in (settings, (ROOT / "preview/relaysync-preview.html").read_text()):
+            self.assertNotRegex(surface, r"Bundle ID|bundleIdLabel|bundleIdentifier")
+        for label in ('infoRow("Version", appVersionLabel', 'NavigationLink("Privacy Policy")',
+                      'NavigationLink("Licenses and Notices")'):
+            self.assertIn(label, settings)
+
     def test_project_yml_uses_production_relaysync_name_and_version(self):
         text = (ROOT / "project.yml").read_text(encoding="utf-8")
-        self.assertIn('MARKETING_VERSION: "1.4.5"', text)
-        self.assertIn('CURRENT_PROJECT_VERSION: "38"', text)
+        self.assertIn('MARKETING_VERSION: "1.5.13"', text)
+        self.assertIn('CURRENT_PROJECT_VERSION: "84"', text)
+        self.assertIn("RELAYSYNC_NAME: RelaySync\n", text)
+        self.assertRegex(text, r"Debug:\s+RELAYSYNC_NAME: RelaySync-Dev\n")
 
         app_section = text.split("  RelaySync:\n", 1)[1].split("  RelaySyncWidget:\n", 1)[0]
-        self.assertIn("CFBundleName: RelaySync\n", app_section)
-        self.assertIn("CFBundleDisplayName: RelaySync\n", app_section)
-        self.assertIn("PRODUCT_NAME: RelaySync\n", app_section)
+        self.assertIn('CFBundleName: "$(RELAYSYNC_NAME)"', app_section)
+        self.assertIn('CFBundleDisplayName: "$(RELAYSYNC_NAME)"', app_section)
+        self.assertIn("PRODUCT_NAME: $(RELAYSYNC_NAME)\n", app_section)
         self.assertIn("PRODUCT_MODULE_NAME: RelaySync\n", app_section)
         self.assertIn("PRODUCT_BUNDLE_IDENTIFIER: $(BUNDLE_ID_PREFIX).app", app_section)
         self.assertIn("CFBundleURLTypes:", app_section)
@@ -23,12 +33,12 @@ class ProductionBuildConfigTests(unittest.TestCase):
         self.assertNotIn("relaysync-dev", app_section)
 
         widget_section = text.split("  RelaySyncWidget:\n", 1)[1].split("  RelaySyncTests:\n", 1)[0]
-        self.assertIn("CFBundleName: RelaySync\n", widget_section)
-        self.assertIn("CFBundleDisplayName: RelaySync\n", widget_section)
+        self.assertIn('CFBundleName: "$(RELAYSYNC_NAME)"', widget_section)
+        self.assertIn('CFBundleDisplayName: "$(RELAYSYNC_NAME)"', widget_section)
 
         tests_section = text.split("  RelaySyncTests:\n", 1)[1]
         self.assertIn(
-            'TEST_HOST: "$(BUILT_PRODUCTS_DIR)/RelaySync.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/RelaySync"',
+            'TEST_HOST: "$(BUILT_PRODUCTS_DIR)/$(RELAYSYNC_NAME).app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/$(RELAYSYNC_NAME)"',
             tests_section,
         )
 
@@ -49,6 +59,12 @@ class ProductionBuildConfigTests(unittest.TestCase):
         ]
         for path in paths_to_check:
             text = path.read_text(encoding="utf-8")
+            if path.name == "project.yml":
+                text = re.sub(r"Debug:\s+RELAYSYNC_NAME: RelaySync-Dev\n", "", text)
+            if path.name == "preview-sim.sh":
+                continue
+            if path.name == "RelaySyncAppIntents.swift":
+                text = re.sub(r"#if DEBUG\b.*?#else", "", text, flags=re.S)
             self.assertNotIn("RelaySync-Dev", text, f"Unexpected -Dev branding found in {path.relative_to(ROOT)}")
 
         shortcut_bytes = (ROOT / "Shortcuts/RelaySyncImport.unsigned.shortcut").read_bytes()
@@ -69,7 +85,7 @@ class ProductionBuildConfigTests(unittest.TestCase):
         self.assertIn('.navigationTitle("RelaySync")', content_view)
 
         settings_view = (ROOT / "WhoopBevelSync/SettingsView.swift").read_text(encoding="utf-8")
-        self.assertIn('infoRow("App", "RelaySync")', settings_view)
+        self.assertIn('infoRow("App", Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName")', settings_view)
 
         tutorial = (ROOT / "WhoopBevelSync/ShortcutsTutorialView.swift").read_text(encoding="utf-8")
         self.assertIn("On My iPhone → RelaySync", tutorial)
@@ -92,7 +108,7 @@ class ProductionBuildConfigTests(unittest.TestCase):
         self.assertIn("grep -v 'Duo'", qa_script)
 
         sim_script = (ROOT / "scripts/preview-sim.sh").read_text(encoding="utf-8")
-        self.assertIn('APP_NAME="RelaySync.app"', sim_script)
+        self.assertIn('APP_NAME="RelaySync-Dev.app"', sim_script)
 
         workflow_text = (ROOT / ".github/workflows/ios-build.yml").read_text(encoding="utf-8")
         self.assertNotIn('branches: ["dev"]', workflow_text)
@@ -138,7 +154,7 @@ class ProductionBuildConfigTests(unittest.TestCase):
         self.assertIn("Spo2Scoring.sleepCycleSampleTimestamp(", exporter_text)
         self.assertIn("mergeSingleDailyMetricSamples(", exporter_text)
 
-        writer_text = (ROOT / "WhoopBevelSync/BevelHealthKitWriter.swift").read_text(encoding="utf-8")
+        writer_text = (ROOT / "WhoopBevelSync/HealthKitWriter.swift").read_text(encoding="utf-8")
         self.assertIn("includeSpo2: Bool = true", writer_text)
         self.assertIn("Spo2Scoring.isSleepEnded(", writer_text)
         self.assertIn("Spo2Scoring.sleepCycleSampleTimestamp(", writer_text)
@@ -198,6 +214,10 @@ class ProductionBuildConfigTests(unittest.TestCase):
         self.assertIn("seedInitialFileIfNeeded(", coord_text)
         self.assertIn("func handleIncomingURL(", coord_text)
         self.assertIn("clearPendingFile(", coord_text)
+        self.assertIn("await exportForShortcuts(trigger: .liveSync)", coord_text)
+        self.assertIn("await exportForShortcuts(trigger: .fullSync)", coord_text)
+        self.assertIn("await health.writeLiveEnergy(", coord_text)
+        self.assertIn("await health.writeFullBackfill(", coord_text)
 
         app_text = (ROOT / "WhoopBevelSync/WhoopBevelSyncApp.swift").read_text(encoding="utf-8")
         self.assertIn(".onOpenURL", app_text)

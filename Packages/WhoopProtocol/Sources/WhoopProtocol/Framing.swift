@@ -323,6 +323,32 @@ public func puffinCommandFrame(cmd: UInt8, seq: UInt8, payload: [UInt8] = [0x00]
     return frame
 }
 
+/// Evidence for matching a replay, not a decoded or verified reading. The type
+/// byte and the trailer can both be damaged. Never retain the raw payload.
+public struct Whoop5HistoryHint: Codable, Hashable, Sendable {
+    public static let lengths = [16: Whoop5Ecg.r16RecordLength, 18: 124, 26: 88]
+    public let version: Int
+    public let index: Int
+    public let unix: Int
+    public let bodyChecksum: UInt32
+    public let trailer: UInt32
+
+    public static func resemblesHistory(_ bytes: [UInt8]) -> Bool {
+        if bytes.count > 8 && (bytes[8] == 47 || bytes[8] == 52) { return true }
+        // A missing or damaged type can leave only the envelope length.
+        return bytes.count >= 4 && bytes[0] == 0xaa && lengths.values.contains(8 + u16le(bytes, 2))
+    }
+
+    public init?(_ bytes: [UInt8]) {
+        guard bytes.count >= 23, bytes[8] != 52, Self.lengths[Int(bytes[9])] == bytes.count else { return nil }
+        version = Int(bytes[9])
+        index = Int(u32le(bytes, 11))
+        unix = Int(u32le(bytes, 15))
+        bodyChecksum = crc32(bytes, 19, bytes.count - 4)
+        trailer = u32le(bytes, bytes.count - 4)
+    }
+}
+
 /// Accumulate BLE notification fragments into complete frames.
 /// A complete frame is `length + 4` bytes where length = u16 LE at buf[1..3], and never smaller than
 /// the family minimum in `FrameLimits` — a start-of-frame declaring less is dropped and the stream
@@ -342,7 +368,7 @@ public final class Reassembler {
     /// corrupt or misaligned length (a bit-flip, or a spurious 0xAA injected mid-frame), not a real
     /// frame — so drop that SOF and resync rather than wait forever for bytes that can't arrive.
     /// Mirrors the Android `Framing.kt` cap. (Reimplemented from @vulnix0x4's PR #374.)
-    static let maxFrameBytes = 8192
+    public static let maxFrameBytes = 8192
 
     /// How many start-of-frame bytes were dropped because the total length they declared was below
     /// the family minimum. Such a byte run never reaches a parser, so without this counter it would
@@ -368,14 +394,47 @@ public final class Reassembler {
         self.family = family
     }
 
+    public typealias HistoryPrefix = (type: UInt8?, version: Int?, index: Int?, unix: Int?, indexMask: Int?)
+    private var splitIndexMask: Int?
+
+    public var hasPendingWhoop4History: Bool {
+        family == .whoop4 && !buf.isEmpty && (buf.count <= 4 || buf[4] == 47)
+    }
+
+    /// Until the type byte arrives a partial header cannot rule out history.
+    /// A type-52 motion record must never inherit a type-47 record identity.
+    public var pendingHistory: HistoryPrefix? {
+        guard family == .whoop5, !buf.isEmpty else { return nil }
+        guard buf.count > 8 else { return (nil, nil, nil, nil, nil) }
+        guard Whoop5HistoryHint.resemblesHistory(buf) else { return nil }
+        guard buf[8] == 47 else { return (buf[8], nil, nil, nil, nil) }
+        let limit = min(buf.count, 4 + u16le(buf, 2))
+        return (buf[8], limit > 9 ? Int(buf[9]) : nil,
+                limit >= 15 ? Int(u32le(buf, 11)) : nil,
+                limit >= 19 ? Int(u32le(buf, 15)) : nil, splitIndexMask)
+    }
+
     public func feed(_ fragment: [UInt8]) -> [[UInt8]] {
+        feedReportingLoss(fragment).compactMap {
+            if case .frame(let frame) = $0 { return frame }
+            return nil
+        }
+    }
+
+    public enum Output: Equatable {
+        case frame([UInt8])
+        case discarded([UInt8])
+    }
+
+    /// Preserve wire order: one notification can contain START, a discarded
+    /// record, END and the next START. A per-notification drop count is ambiguous.
+    public func feedReportingLoss(_ fragment: [UInt8]) -> [Output] {
         buf.append(contentsOf: fragment)
-        var out: [[UInt8]] = []
+        var out: [Output] = []
+        var consumed = head
         while true {
             guard let sof = indexOfSOF() else {
-                // No SOF left in the window: nothing here is salvageable, so drop it all.
-                buf.removeAll(keepingCapacity: true)
-                head = 0
+                head = buf.count
                 break
             }
             // Skip any leading bytes ahead of the SOF instead of physically removing them.
@@ -441,10 +500,19 @@ public final class Reassembler {
             if avail < total {
                 break
             }
-            out.append(Array(buf[head..<(head + total)]))
+            if consumed < head { out.append(.discarded(Array(buf[consumed..<head]))) }
+            out.append(.frame(Array(buf[head..<(head + total)])))
             head += total
+            consumed = head
         }
+        if consumed < head { out.append(.discarded(Array(buf[consumed..<head]))) }
+        if head > 0 { splitIndexMask = nil }
         compact()
+        // If notifications split the identity, only these low bytes of the
+        // little-endian index preceded the first possible splice.
+        if family == .whoop5, splitIndexMask == nil, (12..<19).contains(buf.count), buf[8] == 47 {
+            splitIndexMask = (1 << (8 * min(4, buf.count - 11))) - 1
+        }
         return out
     }
 

@@ -68,15 +68,15 @@ enum StrapProtocolAdapter {
 
     static func displayName(for family: DeviceFamily) -> String {
         switch family {
-        case .whoop4: return "WHOOP 4.0"
-        case .whoop5: return "WHOOP 5.0 / MG"
+        case .whoop4: return "4.0 strap"
+        case .whoop5: return "5.0 / MG strap"
         }
     }
 
     static func shortModelLabel(for family: DeviceFamily) -> String {
         switch family {
-        case .whoop4: return "WHOOP 4.0"
-        case .whoop5: return "WHOOP 5.0"
+        case .whoop4: return "4.0 strap"
+        case .whoop5: return "5.0 strap"
         }
     }
 
@@ -312,8 +312,7 @@ struct OnboardingFlowState: Equatable {
     static func pairingStatusSummary(
         isConnected: Bool,
         hasConfirmedFamily: Bool,
-        family: DeviceFamily,
-        strapName: String?
+        family: DeviceFamily
     ) -> (badge: String, footnote: String) {
         if isConnected && hasConfirmedFamily {
             let gen = StrapProtocolAdapter.displayName(for: family)
@@ -321,24 +320,24 @@ struct OnboardingFlowState: Equatable {
             case .whoop4:
                 return (
                     badge: "\(gen) detected",
-                    footnote: "Streaming live over Bluetooth (CRC8 · standard BLE R-R). Note: WHOOP 4.0 hardware does not report step counts."
+                    footnote: "Streaming heart rate and heartbeat intervals. This model does not report step counts."
                 )
             case .whoop5:
                 return (
                     badge: "\(gen) detected",
-                    footnote: "Streaming live over Bluetooth (1 Hz HR, R-R, steps & vitals)."
+                    footnote: "Streaming heart rate and heartbeat intervals. This model also records steps."
                 )
             }
         }
         if isConnected {
             return (
-                badge: strapName ?? "WHOOP Connected",
-                footnote: "Streaming live over Bluetooth."
+                badge: "Strap connected",
+                footnote: "Checking the strap model."
             )
         }
         return (
-            badge: "Supports WHOOP 4.0 & 5.0 / MG",
-            footnote: "Tap Pair if iOS shows a Bluetooth pairing prompt. RelaySync auto-detects 4.0 vs. 5.0 when connected."
+            badge: "Compatible models: 4.0, 5.0 and MG",
+            footnote: "Tap Pair if prompted. RelaySync detects the model when it connects."
         )
     }
 }

@@ -34,7 +34,32 @@ final class PpgWaveformSampleTests: XCTestCase {
         // #2019: `baseCode` is the absolute optical code `samples` are deltas from. Nullable and
         // additive, so an existing row keeps its deltas and reads null, which is the true statement
         // about it: a delta series cannot be inverted without its starting point.
-        XCTAssertEqual(Set(cols), ["deviceId", "ts", "samples", "burstIndex", "baseCode"])
+        XCTAssertEqual(Set(cols), ["deviceId", "ts", "samples", "burstIndex", "baseCode", "recordIndex"])
+    }
+
+    func testLegacyWaveformSurvivesUpgradeWithoutClaimingAReplayedRecordNumber() async throws {
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let path = folder.appending(path: "history.sqlite").path
+        let queue = try DatabaseQueue(path: path)
+        try WhoopStore.makeMigrator().migrate(queue, upTo: "v48-ecg-waveform")
+        let blob = WhoopStore.packPpgSamples(realSamples)
+        try await queue.write { db in
+            try db.execute(sql: """
+                INSERT INTO ppgWaveformSample (deviceId, ts, samples, burstIndex, baseCode)
+                VALUES ('strap', 100, ?, 7, 378307)
+                """, arguments: [blob])
+        }
+        try queue.close()
+        let store = try await WhoopStore(path: path)
+        let replay = Streams(ppgWaveform: [PpgWaveformSample(ts: 100, samples: realSamples,
+                                                              burstIndex: 7, baseCode: 378_307, recordIndex: 42)])
+        try await store.insert(replay, deviceId: "strap")
+        let rows = try await store.ppgWaveformSamples(deviceId: "strap", from: 100, to: 100)
+        XCTAssertEqual(rows, [PpgWaveformSample(ts: 100, samples: realSamples, burstIndex: 7, baseCode: 378_307)])
+        let confirmed = try await store.containsHistoryRecords(replay, deviceId: "strap")
+        XCTAssertFalse(confirmed)
     }
 
     func testPpgWaveformInsertRoundTripAndDedup() async throws {
@@ -43,14 +68,14 @@ final class PpgWaveformSampleTests: XCTestCase {
         // named projection, so a new column is invisible to it until it is listed, and a base that banked
         // but never came back would read as nil, which is exactly what a legacy row reads as.
         let streams = Streams(ppgWaveform: [PpgWaveformSample(ts: 1_780_917_232, samples: realSamples,
-                                                              burstIndex: 7, baseCode: 378_307)])
+                                                              burstIndex: 7, baseCode: 378_307, recordIndex: 25444781)])
         _ = try await store.insert(streams, deviceId: "my-whoop")
         let n1 = try await store.ppgWaveformCountForTest()
         XCTAssertEqual(n1, 1)
         let read = try await store.ppgWaveformSamples(deviceId: "my-whoop",
                                                        from: 1_780_917_232, to: 1_780_917_232)
         XCTAssertEqual(read, [PpgWaveformSample(ts: 1_780_917_232, samples: realSamples, burstIndex: 7,
-                                                baseCode: 378_307)])
+                                                baseCode: 378_307, recordIndex: 25444781)])
         XCTAssertEqual(read.first?.baseCode, 378_307, "the absolute base must survive the round trip")
         // Re-inserting the same (deviceId, ts) is idempotent, ON CONFLICT DO NOTHING (mirrors every
         // other per-second stream's dedupe rule).
@@ -88,6 +113,31 @@ final class PpgWaveformSampleTests: XCTestCase {
         let read = try await store.ppgWaveformSamples(deviceId: "my-whoop",
                                                        from: 1_780_000_500, to: 1_780_000_500)
         XCTAssertEqual(read, [PpgWaveformSample(ts: 1_780_000_500, samples: [7, -8])])
+    }
+
+    func testWaveformRepairRequiresSameRecordAndEveryRetainedSample() async throws {
+        let store = try await WhoopStore.inMemory()
+        func replay(_ samples: [Int], index: Int = 44, burst: Int = 7, base: Int = 378307) async throws -> Bool {
+            let sample = PpgWaveformSample(ts: 100, samples: samples, burstIndex: burst, baseCode: base, recordIndex: index)
+            let streams = Streams(ppgWaveform: [sample])
+            try await store.insert(streams, deviceId: "strap")
+            return try await store.containsHistoryRecords(streams, deviceId: "strap")
+        }
+        let short = try await replay(Array(realSamples.prefix(2)))
+        let wrongRecord = try await replay(realSamples, index: 45)
+        let wrongBurst = try await replay(realSamples, burst: 8)
+        let wrongBase = try await replay(realSamples, base: 378308)
+        var changed = realSamples
+        changed[1] += 1
+        let wrongPrefix = try await replay(changed)
+        let repaired = try await replay(realSamples)
+        changed = realSamples
+        changed[23] += 1
+        let overwrite = try await replay(changed)
+        XCTAssertEqual([short, wrongRecord, wrongBurst, wrongBase, wrongPrefix, repaired, overwrite],
+                       [false, false, false, false, false, true, false])
+        let rows = try await store.ppgWaveformSamples(deviceId: "strap", from: 100, to: 100)
+        XCTAssertEqual(rows.map(\.samples), [realSamples])
     }
 
     /// An empty-sample record is never inserted (mirrors HistoricalStreams' `!samples.isEmpty` guard

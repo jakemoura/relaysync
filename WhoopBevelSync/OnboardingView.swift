@@ -1,20 +1,19 @@
+import HealthKit
 import SwiftUI
 import UIKit
 
-/// First-launch setup flow for RelaySync (Nocturnal Obsidian instrument aesthetic).
-/// Walks new users through:
-///   1. Coexist vs. Standalone (no WHOOP subscription) mode
-///   2. Apple Health permissions & HRV export format (RMSSD vs. SDNN)
-///   3. Live WHOOP 4.0 & 5.0 / MG Bluetooth pairing (auto-detected)
-///   4. Bevel quick-setup checklist + optional skin temperature export
 struct OnboardingView: View {
     @EnvironmentObject var coordinator: SyncCoordinator
     @Environment(\.dismiss) private var dismiss
 
     @State private var flow = OnboardingFlowState()
-    @State private var isRequestingHealth = false
+    @State private var showCalorieReview: Bool
     @State private var showShortcutsTutorial = false
     private let totalSteps = OnboardingFlowState.totalSteps
+
+    init(showCalorieReview: Bool = false) {
+        _showCalorieReview = State(initialValue: showCalorieReview)
+    }
 
     var body: some View {
         ZStack {
@@ -36,7 +35,7 @@ struct OnboardingView: View {
                         case 2:
                             strapStep
                         default:
-                            bevelStep
+                            syncReviewStep
                         }
                     }
                     .padding(.horizontal, DesignTokens.pagePadding)
@@ -53,9 +52,11 @@ struct OnboardingView: View {
         }
         .preferredColorScheme(.dark)
         .tint(DesignTokens.signalTeal)
+        .sheet(isPresented: $showCalorieReview) {
+            CalorieSetupReview()
+        }
         .sheet(isPresented: $showShortcutsTutorial) {
             ShortcutsTutorialView()
-                .environmentObject(coordinator)
         }
     }
 
@@ -117,111 +118,31 @@ struct OnboardingView: View {
                     .tracking(-0.5)
                     .foregroundStyle(DesignTokens.inkPrimary)
 
-                Text("Choose how you wear your WHOOP 4.0 or 5.0 / MG strap. Everything stays 100% on-device with zero cloud accounts.")
+                Text("RelaySync connects to compatible 4.0, 5.0 and MG straps over Bluetooth.")
                     .font(DesignTokens.bodyFont)
                     .foregroundStyle(DesignTokens.inkSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            VStack(spacing: 12) {
-                modeOptionCard(
-                    title: "With official WHOOP app",
-                    badge: "Coexist · Default",
-                    subtitle: "Passively captures live & overnight data without clearing the strap's memory, so both apps stay fully populated.",
-                    selected: coordinator.coexistWithWhoopApp
-                ) {
-                    tapHaptic()
-                    coordinator.coexistWithWhoopApp = true
-                }
-
-                modeOptionCard(
-                    title: "Standalone (No WHOOP subscription)",
-                    badge: "Direct Offload",
-                    subtitle: "RelaySync pulls full historical flash records directly from your strap — works indefinitely without a membership.",
-                    selected: !coordinator.coexistWithWhoopApp
-                ) {
-                    tapHaptic()
-                    coordinator.coexistWithWhoopApp = false
-                }
+            VStack(alignment: .leading, spacing: 6) {
+                Text(coordinator.preserveStrapHistory ? "Companion App Mode is on" : "Companion App Mode is off")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(DesignTokens.inkPrimary)
+                Text(coordinator.historyInstructions)
+                    .font(.footnote)
+                    .foregroundStyle(DesignTokens.inkSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-
-            Text("You can change this anytime in Settings.")
-                .font(DesignTokens.microFont)
-                .foregroundStyle(DesignTokens.inkTertiary)
-                .frame(maxWidth: .infinity, alignment: .center)
-                .padding(.top, 2)
+                .padding(DesignTokens.panelPadding)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .instrumentPanel(glowTint: DesignTokens.signalLive)
         }
     }
 
-    private func modeOptionCard(
-        title: String,
-        badge: String,
-        subtitle: String,
-        selected: Bool,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            HStack(alignment: .top, spacing: 12) {
-                ZStack {
-                    Circle()
-                        .strokeBorder(
-                            selected ? DesignTokens.signalLive : DesignTokens.hairlineStrong,
-                            lineWidth: 1.5
-                        )
-                        .frame(width: 20, height: 20)
-                    if selected {
-                        Circle()
-                            .fill(DesignTokens.signalLive)
-                            .frame(width: 10, height: 10)
-                    }
-                }
-                .padding(.top, 2)
-
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 8) {
-                        Text(title)
-                            .font(DesignTokens.bodyMedium)
-                            .foregroundStyle(DesignTokens.inkPrimary)
-                            .multilineTextAlignment(.leading)
-                        Spacer(minLength: 4)
-                    }
-
-                    Text(badge)
-                        .font(DesignTokens.microFont)
-                        .foregroundStyle(selected ? DesignTokens.signalLive : DesignTokens.inkTertiary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(
-                            Capsule().fill(selected ? DesignTokens.signalLiveSoft : Color.white.opacity(0.05))
-                        )
-
-                    Text(subtitle)
-                        .font(DesignTokens.captionFont)
-                        .foregroundStyle(DesignTokens.inkSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .multilineTextAlignment(.leading)
-                }
-            }
-            .padding(DesignTokens.panelPadding)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .instrumentPanel(glowTint: selected ? DesignTokens.signalLive : nil)
-            .overlay(
-                RoundedRectangle(cornerRadius: DesignTokens.cornerRadius, style: .continuous)
-                    .strokeBorder(
-                        selected ? DesignTokens.signalLive.opacity(0.45) : Color.clear,
-                        lineWidth: 1.25
-                    )
-            )
-        }
-        .buttonStyle(.plain)
-    }
-
-    // MARK: - Step 1: Apple Health & HRV Format
+    // MARK: - Step 1: Apple Health & Overnight HRV
 
     private var healthStep: some View {
-        let authorized = coordinator.health.authState == .authorized
-
-        return VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: 18) {
             if coordinator.health.syncRoute == .shortcuts {
                 stepHeader(
                     eyebrow: "STEP 2 OF \(totalSteps) · APPLE SHORTCUTS",
@@ -264,88 +185,26 @@ struct OnboardingView: View {
             } else {
                 stepHeader(
                     eyebrow: "STEP 2 OF \(totalSteps) · APPLE HEALTH",
-                    title: "Connect Apple Health",
-                    subtitle: "RelaySync streams 1-minute heart rate, HRV, sleep stages, steps, and overnight vitals directly into Apple Health."
+                    title: "Choose what to share",
+                    subtitle: "With your permission, RelaySync saves heart rate, HRV, sleep stages, steps and overnight vitals directly to Apple Health."
                 )
 
                 VStack(alignment: .leading, spacing: 14) {
-                    HStack(spacing: 10) {
-                        Image(systemName: authorized ? "checkmark.seal.fill" : "heart.text.square.fill")
-                            .font(.system(size: 20, weight: .medium))
-                            .foregroundStyle(authorized ? DesignTokens.signalLive : DesignTokens.signalTeal)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(authorized ? "Apple Health Connected" : "Permissions Required")
-                                .font(DesignTokens.bodyMedium)
-                                .foregroundStyle(DesignTokens.inkPrimary)
-                            Text(
-                                authorized
-                                    ? "Ready to sync live HR, HRV, sleep, steps & vitals."
-                                    : "Tap \"Turn On All\" on the Apple Health sheet so every metric syncs."
-                            )
-                            .font(DesignTokens.captionFont)
-                            .foregroundStyle(DesignTokens.inkSecondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Spacer(minLength: 0)
-                    }
-
-                    if !authorized {
-                        Button {
-                            guard !isRequestingHealth else { return }
-                            tapHaptic()
-                            isRequestingHealth = true
-                            Task {
-                                await coordinator.health.requestAuthorization()
-                                isRequestingHealth = false
-                            }
-                        } label: {
-                            HStack(spacing: 8) {
-                                if isRequestingHealth {
-                                    ProgressView()
-                                        .controlSize(.small)
-                                        .tint(DesignTokens.canvas)
-                                }
-                                Text(isRequestingHealth ? "Requesting…" : "Grant Apple Health Access")
-                            }
-                            .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(IvoryActionButtonStyle(isDisabled: isRequestingHealth))
-                        .disabled(isRequestingHealth)
-                    }
+                    BodyTemperatureToggle(health: coordinator.health)
+                    Rectangle().fill(DesignTokens.hairline).frame(height: 1)
+                    HealthAccessView()
                 }
                 .padding(DesignTokens.panelPadding)
-                .instrumentPanel(glowTint: authorized ? DesignTokens.signalLive : DesignTokens.signalTeal)
+                .instrumentPanel(glowTint: DesignTokens.signalTeal)
+
+                CalorieProfileRow()
+                    .padding(DesignTokens.panelPadding)
+                    .instrumentPanel()
+
+                OvernightHRVPicker(deepSleepOnly: $coordinator.deepSleepHrvOnly)
+                    .padding(DesignTokens.panelPadding)
+                    .instrumentPanel()
             }
-
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text("Apple Health HRV format")
-                        .font(DesignTokens.sectionTitle)
-                        .foregroundStyle(DesignTokens.inkPrimary)
-                    Spacer()
-                    Text(coordinator.hrvExportMode.shortLabel)
-                        .font(DesignTokens.microFont.monospacedDigit())
-                        .foregroundStyle(DesignTokens.signalTeal)
-                }
-
-                Picker("Apple Health HRV format", selection: $coordinator.hrvExportMode) {
-                    ForEach(SyncCoordinator.HRVExportMode.allCases) { mode in
-                        Text(mode.label).tag(mode)
-                    }
-                }
-                .pickerStyle(.segmented)
-
-                Text(
-                    coordinator.hrvExportMode == .rmssd
-                        ? "Recommended for Bevel & WHOOP parity. Writes clean, Malik-filtered RMSSD directly into Apple Health HRV (matching WHOOP, Oura & Garmin)."
-                        : "Writes 60-second SDNN anchored to slow-wave Deep Sleep overnight to avoid REM heart-rate drift."
-                )
-                .font(DesignTokens.captionFont)
-                .foregroundStyle(DesignTokens.inkSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(DesignTokens.panelPadding)
-            .instrumentPanel()
         }
     }
 
@@ -356,15 +215,14 @@ struct OnboardingView: View {
         let summary = OnboardingFlowState.pairingStatusSummary(
             isConnected: isLive,
             hasConfirmedFamily: coordinator.ble.hasConfirmedFamily,
-            family: coordinator.ble.detectedFamily,
-            strapName: coordinator.ble.strapName
+            family: coordinator.ble.detectedFamily
         )
 
         return VStack(alignment: .leading, spacing: 18) {
             stepHeader(
                 eyebrow: "STEP 3 OF \(totalSteps) · BLUETOOTH",
-                title: "Pair your WHOOP strap",
-                subtitle: "Supports WHOOP 4.0 and 5.0 / MG automatically. Keep your strap on your wrist nearby — already-paired straps connect right away."
+                title: "Pair your strap",
+                subtitle: "Turn on Bluetooth and keep your strap close to your iPhone. RelaySync looks for a previously paired strap first."
             )
 
             VStack(alignment: .leading, spacing: 14) {
@@ -396,15 +254,10 @@ struct OnboardingView: View {
                     Rectangle().fill(DesignTokens.hairline).frame(height: 1)
 
                     HStack(alignment: .firstTextBaseline) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(coordinator.ble.strapName ?? StrapProtocolAdapter.shortModelLabel(for: coordinator.ble.detectedFamily))
-                                .font(DesignTokens.captionFont.weight(.medium))
-                                .foregroundStyle(DesignTokens.inkSecondary)
-                            Text(summary.footnote)
-                                .font(DesignTokens.microFont)
-                                .foregroundStyle(DesignTokens.inkTertiary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
+                        Text(summary.footnote)
+                            .font(DesignTokens.captionFont)
+                            .foregroundStyle(DesignTokens.inkSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 8)
                         HStack(alignment: .firstTextBaseline, spacing: 4) {
                             Text(coordinator.ble.liveHeartRate.map { "\($0)" } ?? "—")
@@ -441,41 +294,37 @@ struct OnboardingView: View {
         }
     }
 
-    // MARK: - Step 3: Bevel Quick Setup
+    // MARK: - Step 3: Review sync settings
 
-    private var bevelStep: some View {
+    private var syncReviewStep: some View {
         VStack(alignment: .leading, spacing: 18) {
             stepHeader(
-                eyebrow: "STEP 4 OF \(totalSteps) · BEVEL SETUP",
-                title: "Ready for Bevel",
-                subtitle: "Check these three settings inside Bevel so your Recovery, Sleep, and Health Monitor read cleanly from RelaySync."
+                eyebrow: "STEP 4 OF \(totalSteps) · SYNC SETTINGS",
+                title: "Before your first sync",
+                subtitle: "You can change these choices in Settings at any time."
             )
 
             VStack(alignment: .leading, spacing: 12) {
-                checklistRow("1", "HRV", "Bevel → Data Sources → Heart Rate Variability → Apple Health → HRV Method → RMSSD, and keep RelaySync visible (eye icon ON).")
+                checklistRow("1", "Apple Health", coordinator.health.syncRoute == .shortcuts
+                             ? "Run the import shortcut to save new measurements to Apple Health."
+                             : coordinator.health.authState == .authorized
+                             ? "Only the measurements you allowed will sync."
+                             : "Sync is off. You can still use RelaySync on this iPhone.")
                 Rectangle().fill(DesignTokens.hairline).frame(height: 1)
-                checklistRow("2", "Sleep", "Bevel → Data Sources → Sleep → drag RelaySync to #1 for SleepStagerV2 stages.")
+                checklistRow("2", "History", coordinator.historyInstructions)
                 Rectangle().fill(DesignTokens.hairline).frame(height: 1)
-                checklistRow("3", "Skin Temp", "Bevel → Settings → Calculation → Temperature Method → Body (with the toggle below ON).")
+                if coordinator.health.syncRoute == .shortcuts {
+                    checklistRow("3", "Shortcuts", "Review your HRV formula and optional measurements in Settings.")
+                } else {
+                    checklistRow("3", "Workouts", "If another app records your workouts, leave automatic workout export off to avoid duplicates.")
+                    Rectangle().fill(DesignTokens.hairline).frame(height: 1)
+                    checklistRow("4", "Skin temperature", coordinator.health.bodyTemperatureAccess == .sharingAuthorized
+                                 ? "Apple Health gets one overnight skin reading as Body Temperature. This is not core body temperature."
+                                 : "Not shared. Export requires a 5.0 or MG strap, Export Body Temperature and permission in Apple Health.")
+                }
             }
             .padding(DesignTokens.panelPadding)
             .instrumentPanel(glowTint: DesignTokens.signalTeal)
-
-            VStack(alignment: .leading, spacing: 8) {
-                Toggle(isOn: $coordinator.includeBodyTemp) {
-                    Text("Export overnight skin temperature")
-                        .font(DesignTokens.bodyMedium)
-                        .foregroundStyle(DesignTokens.inkPrimary)
-                }
-                .tint(DesignTokens.signalLive)
-
-                Text("Writes overnight skin temperature as Body Temperature in Apple Health for Bevel's Health Monitor. Auto-detected workouts stay OFF by default so Apple Watch owns workouts.")
-                    .font(DesignTokens.microFont)
-                    .foregroundStyle(DesignTokens.inkTertiary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(DesignTokens.panelPadding)
-            .instrumentPanel()
         }
     }
 
@@ -550,7 +399,7 @@ struct OnboardingView: View {
                 }
             } label: {
                 HStack(spacing: 6) {
-                    Text(flow.primaryButtonTitle)
+                    Text(flow.isLastStep && coordinator.health.authState != .authorized ? "Finish" : flow.primaryButtonTitle)
                     if !flow.isLastStep {
                         Image(systemName: "arrow.right")
                             .font(.system(size: 13, weight: .semibold))
@@ -562,7 +411,7 @@ struct OnboardingView: View {
     }
 
     private func finishOnboarding(triggerSync: Bool) {
-        coordinator.completeOnboarding()
+        coordinator.completeLaunchSetup()
         if triggerSync {
             Task { await coordinator.syncNow() }
         }
@@ -571,5 +420,54 @@ struct OnboardingView: View {
 
     private func tapHaptic() {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+}
+
+struct CalorieSetupReview: View {
+    @EnvironmentObject private var coordinator: SyncCoordinator
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var reviewing = false
+
+    var body: some View {
+        if reviewing {
+            EnergySetupView()
+        } else {
+            ScrollView {
+                VStack(alignment: .leading, spacing: DesignTokens.sectionGap) {
+                    Text("Calorie estimates")
+                        .font(.title2.weight(.semibold))
+                        .foregroundStyle(DesignTokens.inkPrimary)
+                        .accessibilityAddTraits(.isHeader)
+                    Text("**Resting Energy** estimates calories at rest. **Active Energy** estimates calories above rest. Share either, both or neither with Apple Health.")
+                    Text("**Not now** keeps your sharing settings. If Active Energy is on, syncing can revise RelaySync's earlier estimates for times you allowed.")
+                    Text("Health may ask for access when you review your profile. Changes start when you save.")
+                        .font(.subheadline)
+                    Button {
+                        reviewing = true
+                    } label: {
+                        Text("Review calorie profile")
+                            .font(.body.weight(.medium))
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: .infinity, minHeight: 26)
+                    }
+                    .buttonStyle(IvoryActionButtonStyle())
+                    Button {
+                        dismiss()
+                    } label: {
+                        Text("Not now")
+                            .foregroundStyle(DesignTokens.inkPrimary)
+                            .frame(maxWidth: .infinity, minHeight: 46)
+                            .contentShape(Rectangle())
+                    }
+                }
+                .foregroundStyle(DesignTokens.inkSecondary)
+                .padding(24)
+            }
+            .background(AmbientGlassCanvas())
+            .presentationDetents(dynamicTypeSize.isAccessibilitySize ? [.large] : [.height(470), .large])
+            .presentationDragIndicator(.visible)
+            .onAppear { coordinator.calorieReviewPresented() }
+        }
     }
 }

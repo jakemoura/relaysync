@@ -16,7 +16,7 @@ cd "$ROOT_DIR"
 
 SCHEME="RelaySync"
 BUNDLE_ID="com.relaysync.app"
-APP_NAME="RelaySync.app"
+APP_NAME="RelaySync-Dev.app"
 LAUNCH_ARGS=(-PREVIEW_MOCK)
 
 for arg in "$@"; do

@@ -179,6 +179,30 @@ final class SleepStagerActiveBridgeTests: XCTestCase {
         XCTAssertGreaterThan(spanMin, 5 * 60, "the whole night should survive, got \(spanMin) min")
     }
 
+    func testMissingMotionAndHeartRateKeepBothRecordedSleepFragments() {
+        let bedtime = at(0) - 70 * 60
+        let first = stillG(bedtime, at(0, 27))
+        let second = stillG(at(5, 37), at(7, 11))
+        // Live HR outlasts the history stream by a few minutes, then both disappear.
+        let hr = hr1Hz(bedtime, at(0, 34), 50) + hr1Hz(at(5, 37), at(7, 11), 50)
+        var trace: [String] = []
+        let sessions = SleepStager.detectSleep(
+            hr: hr, gravity: first + second, useSleepStagerV2: true, traceSink: { trace.append($0) }
+        )
+
+        XCTAssertEqual(sessions.map(\.start), [bedtime, at(5, 37)], trace.joined(separator: "\n"))
+        XCTAssertEqual(sessions.map(\.end), [at(0, 26), at(7, 10)])
+    }
+
+    func testShortReadingsOnEitherSideOfADataGapCannotExtendSleep() {
+        let grav = stillG(at(0), at(0, 10)) + stillG(at(1), at(4)) + stillG(at(5), at(5, 10))
+        let hr = grav.map { HRSample(ts: $0.ts, bpm: 50) }
+        let sessions = SleepStager.detectSleep(hr: hr, gravity: grav)
+
+        XCTAssertEqual(sessions.map(\.start), [at(1)])
+        XCTAssertEqual(sessions.map(\.end), [at(3, 59)])
+    }
+
     /// The same night with the wearer genuinely up — HR elevated for the whole quarter hour. Absorbing
     /// that would score wakefulness as sleep: wrong in a new direction and harder to notice than the
     /// truncation being fixed.

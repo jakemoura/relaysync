@@ -2,7 +2,9 @@
 
 RelaySync uses Apple Shortcuts when your installation cannot access HealthKit directly. The same unsigned IPA is used for sideloading with free and paid Apple IDs; the signer must remove any permissions the signing profile does not support. TestFlight users normally sync directly to Apple Health instead.
 
-Everything on the strap side — background Bluetooth Low Energy, WHOOP 4.0 & 5.0 / MG auto-detection, local SQLite storage, `SleepStagerV2`, clean RMSSD/SDNN HRV, and Smart Haptic Alarms — runs natively on your iPhone. Apple's built-in **Shortcuts** app then writes the exported metrics into Apple Health automatically.
+Strap recording and analysis run on your iPhone. **Shortcuts** writes supported measurements to Apple Health when you run the import shortcut or a personal automation. Active Energy, Resting Energy and raw heartbeat series require direct Health access. Keep the export and local database private.
+
+If you also use the official WHOOP app, leave **Companion App Mode** on and let that app download history. Turning the setting off allows RelaySync to clear saved readings from your strap before the official app receives them.
 
 ---
 

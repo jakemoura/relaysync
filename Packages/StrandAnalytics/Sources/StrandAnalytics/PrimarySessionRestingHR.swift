@@ -1,7 +1,7 @@
 import Foundation
 
 /// #1169: a shadow resting-HR definition — the arithmetic MEAN of valid HR samples in the longest
-/// (primary) sleep session, rather than the five-minute floor `AnalyticsEngine` ships today.
+/// (primary) sleep session, rather than the daily median of supported sleep windows.
 ///
 /// ## Why (issue #1169, artemc)
 /// The original daily RHR took the minimum floor across sessions, letting a short low-HR nap replace
