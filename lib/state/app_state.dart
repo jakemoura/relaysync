@@ -15,6 +15,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'package:clock/clock.dart' show clock;
 import 'package:flutter/foundation.dart' show ValueListenable, listEquals;
 import 'package:flutter/services.dart'
     show HapticFeedback, MissingPluginException, PlatformException;
@@ -38,6 +39,7 @@ import '../ai/reminder_plan.dart';
 import '../coach/coach_config.dart';
 import '../coach/coach_engine.dart';
 import '../models/app_status.dart';
+import '../models/overnight_vitals.dart';
 import '../ble/accessory_setup.dart';
 import '../ble/adapters/_registry.dart' show kBleHrs, kPolarPmd, kWhoopGen4;
 import '../ble/adapters/host.dart' show BandHost;
@@ -279,10 +281,9 @@ class AppState extends ChangeNotifier {
   PairedDevice? get paired => _paired;
   set paired(PairedDevice? next) {
     final old = _paired;
-    if (old != null && (_oxygen?.value.enabled == true || _oxygen?.value.busy == true) &&
-        (next == null || !old.matchesPrimary(next.remoteId, next.serial) ||
-        next.generation != old.generation)) {
-      unawaited(_oxygen?.disable());
+    if (old != null && (next == null || !old.matchesPrimary(next.remoteId, next.serial) ||
+        (old.generation == 'gen5' && next.generation != old.generation))) {
+      _oxygen?.disconnectPrimary();
     }
     _paired = next;
   }
@@ -1052,8 +1053,11 @@ class AppState extends ChangeNotifier {
 
   bool _savingAppleChoice = false;
 
-  Future<bool> _changeHealthChoice(Future<bool> Function() change) async {
-    if (_disposed || _resetting || _savingAppleChoice) return false;
+  Future<bool> _changeHealthChoice(Future<bool> Function() change) =>
+      _withHealthChoice(false, change);
+
+  Future<T> _withHealthChoice<T>(T unavailable, Future<T> Function() change) async {
+    if (_disposed || _resetting || _savingAppleChoice) return unavailable;
     if (!healthIsApple) return change();
     _savingAppleChoice = true;
     try {
@@ -1108,7 +1112,7 @@ class AppState extends ChangeNotifier {
       switch (value) {
         case String text: return Prefs.setStringAcked(key, text);
         case bool flag: return Prefs.setBoolAcked(key, flag);
-        case int epoch: return Prefs.setIntAcked(key, epoch);
+        case int epoch: return setAppleHrvBoundary(key, epoch);
         case null:
           try {
             return await prefs.remove(key);
@@ -1160,8 +1164,12 @@ class AppState extends ChangeNotifier {
 
   // A failed acknowledgement can leave either an optimistic cache or an
   // already committed write. Read back the choices without prompting.
-  Future<void> _refreshAfterHealthWriteFailure() async {
+  Future<void> _refreshAfterHealthWriteFailure() {
     _log('[health] sharing choice not acknowledged');
+    return _reloadHealthChoices();
+  }
+
+  Future<void> _reloadHealthChoices() async {
     try {
       await Prefs.reload();
       final prefs = await SharedPreferences.getInstance();
@@ -1175,6 +1183,45 @@ class AppState extends ChangeNotifier {
 
   Future<bool> setHealthOptional(HealthPermType type, bool on) =>
       _changeHealthChoice(() => _saveHealthOptional(type, on));
+
+  Set<HealthPermType> get _authorizedHrv => {
+    if (healthIsApple && healthSyncEnabled && !_disposed && !_resetting)
+      for (final type in appleHrvPrefs.keys)
+        if (healthOptional.contains(type) &&
+            healthPermissions[type.key] == HealthWriteAuth.authorized) type,
+  };
+
+  Future<HrvBackfillOffer?> pastHrvOffer() async {
+    try {
+      return await _healthExport.pastHrvOffer(_authorizedHrv);
+    } catch (e) {
+      _log('[health] HRV history unavailable: ${e.runtimeType}');
+      return null;
+    }
+  }
+
+  Future<HrvBackfillOutcome> syncPastHrv(HrvBackfillOffer offer) =>
+      _withHealthChoice(HrvBackfillOutcome.accessChanged, () async {
+    var outcome = HrvBackfillOutcome.accessChanged;
+    try {
+      if (_authorizedHrv.isNotEmpty) {
+        await Prefs.ensureLoaded();
+        outcome = await _healthExport.confirmPastHrv(offer, () => _authorizedHrv);
+      }
+    } on Exception catch (e) {
+      _log('[health] HRV history choice failed: ${e.runtimeType}');
+      outcome = HrvBackfillOutcome.saveFailed;
+    }
+    if (!_disposed && !_resetting) {
+      if (outcome == HrvBackfillOutcome.saveFailed) {
+        await _refreshAfterHealthWriteFailure();
+      } else if (outcome == HrvBackfillOutcome.accessChanged) {
+        await _reloadHealthChoices();
+      }
+      await refreshHealthPermissions();
+    }
+    return outcome;
+  });
 
   Future<bool> setOxygenSharing(bool on) => _changeHealthChoice(() async {
     if (!healthIsApple || (!healthSyncEnabled && (on || !oxygen.stopPending))) return false;
@@ -1194,7 +1241,7 @@ class AppState extends ChangeNotifier {
     if (!healthIsApple || !healthSyncEnabled || optionalKey == null) return false;
     await Prefs.ensureLoaded();
     final saved = appleHrvPrefs.containsKey(type)
-        ? await Prefs.setIntAcked(optionalKey, on ? DateTime.now().millisecondsSinceEpoch : 0)
+        ? await setAppleHrvBoundary(optionalKey, on ? DateTime.now().millisecondsSinceEpoch : 0)
         : await Prefs.setBoolAcked(optionalKey, on);
     if (!saved) {
       await _refreshAfterHealthWriteFailure();
@@ -2254,7 +2301,6 @@ class AppState extends ChangeNotifier {
   /// This is the PROFILE half only. "Reset all data" is [resetAllData], which
   /// calls this last; do not use this one for a destructive user action.
   Future<void> signOut() async {
-    if (_oxygen?.value.enabled == true) await _oxygen?.disable();
     final prefs = await SharedPreferences.getInstance();
     if (await prefs.remove(_kProfile)) {
       await ProfileBackupGuard.clearMarker(prefs);
@@ -2316,9 +2362,6 @@ class AppState extends ChangeNotifier {
     // First, before any await: stop an app-lock enable that is mid-prompt and
     // refuse new ones until the reset is over, however it ends.
     AppLock.instance.beginReset();
-    if (_oxygen?.value.enabled == true || _oxygen?.value.busy == true) {
-      unawaited(_oxygen?.disable());
-    }
     // whenComplete: released on success, on a failed preflight and on a throw.
     return _resetAllDataGuarded().whenComplete(AppLock.instance.endReset);
   }
@@ -2418,6 +2461,7 @@ class AppState extends ChangeNotifier {
       // hand-written table list, and for the sync_cursor decision). The reset
       // holds the derive latch from before the gate went up, so no pass that
       // read the substrate before the wipe can write its days back after it.
+      if (Platform.isIOS || _oxygen?.value.enabled == true) await oxygen.clearForReset();
       await LocalDb.wipeAll();
       SensorFirmware.clear();
       // The rows are gone; the cached fit is not. Without this a walk banked
@@ -4419,6 +4463,55 @@ class AppState extends ChangeNotifier {
     return r;
   }
 
+  /// End the preliminary wait at the detected wake, not the time of the tap.
+  Future<bool> endPreliminarySleep(String date) async {
+    final r = repo;
+    if (r == null || busy || syncingNow || date != todayLabel()) return false;
+    final guard = await LocalDb.sleepWriteGuard(date);
+    final stamp = await LocalDb.morningStamp(date);
+    final today = await r.getToday();
+    final night = OvernightVitals.forDashboardDay(today, date);
+    final window = night?.sleepWindow;
+    if (night?.isUpdating != true || today['status']['recovery_state'] != 'provisional' ||
+        window == null || window.end.isAfter(clock.now())) {
+      return false;
+    }
+    final onset = window.start.millisecondsSinceEpoch ~/ 1000;
+    final wake = window.end.millisecondsSinceEpoch ~/ 1000;
+    if (onset >= wake) return false;
+    try {
+      await _requireSleepSubstrate(date, sleepSource: 'confirmed', onsetSec: onset);
+      await LocalDb.putSleepOverride(
+        dayId: date,
+        onsetTs: onset,
+        offsetTs: wake,
+        source: 'confirmed',
+        preserveDetectedStages: true,
+        guard: (tx) async {
+          await guard(tx);
+          if (stamp != await LocalDb.morningStamp(date, executor: tx) ||
+              !await LocalDb.sleepCaptureComplete(tx, date, wake) ||
+              busy || syncingNow || date != todayLabel() || repo != r) {
+            throw const SleepEditConflict();
+          }
+        },
+      );
+    } on SleepCorrectionUnavailable {
+      return false;
+    } on SleepEditConflict {
+      return false;
+    }
+    if (!await _reanalyzeForOverride(date)) return false;
+    final settled = await r.getToday();
+    final result = OvernightVitals.forDashboardDay(settled, date);
+    if (settled['status']?['recovery_state'] != 'final' ||
+        result?.isPrior != false || result?.sleepWindow != window) {
+      return false;
+    }
+    await _oxygen?.refresh();
+    return true;
+  }
+
   /// Confirm the HR-led fallback's proposal for [date] (Approach 2): accept the
   /// window it already computed, promoting 'auto_fallback' → 'confirmed' so the
   /// prompt stops showing. Reads the current window from the derived day.
@@ -4811,7 +4904,7 @@ class AppState extends ChangeNotifier {
     // Rehydrate/finalize any workout left `status='live'` by a killed previous
     // run (issue: "can't stop workout, only delete"). Best-effort, non-blocking.
     if (!strapActivityOnly) unawaited(_reconcileOrphanedLiveWorkout());
-    if (healthIsApple && healthSyncEnabled && paired?.generation == 'gen5') {
+    if (paired?.generation == 'gen5') {
       await oxygen.restoreForSync();
     }
     initialized = true;
@@ -6502,9 +6595,10 @@ class AppState extends ChangeNotifier {
         s.generation != p.generation) {
       paired =
           PairedDevice(p.remoteId, p.serial, generation: s.generation);
-      unawaited(
-          PairedDevice.save(p.remoteId, p.serial,
-              generation: s.generation, onlyIfPaired: true));
+      unawaited(PairedDevice.save(p.remoteId, p.serial,
+          generation: s.generation, onlyIfPaired: true).then((_) async {
+        if (!_disposed && paired?.generation == 'gen5') await oxygen.restoreForSync();
+      }));
     }
     // WHOOP MG identity, remembered per serial so the ECG entry survives a
     // disconnect. Set only from a positive revision-1 MAVERICK hello — never
@@ -6820,6 +6914,7 @@ class AppState extends ChangeNotifier {
       _pairingInProgress = false;
     }
     if (replacing && committed) _onEngineState(LocalDb.kPrimaryDeviceId, device);
+    if (committed && paired?.generation == 'gen5') await oxygen.restoreForSync();
     // Now that there's a band to alert about, ask for notification permission
     // (a natural moment; battery/charging alerts depend on it). Best-effort.
     unawaited(NotificationService.instance.ensurePermission());
@@ -6860,7 +6955,7 @@ class AppState extends ChangeNotifier {
 
   Future<void> unpair() async {
     _pairingEpoch++;
-    if (_oxygen?.value.enabled == true) await _oxygen?.disable();
+    if (!_resetting && _oxygen?.sharing == true) await oxygen.setSharing(false);
     await _sync.unpairSession();
     // CLAIM(alarm-band-ownership): the armed alarm belonged to the band being
     // forgotten. An upgraded install can hold an epoch with no owner tag, which

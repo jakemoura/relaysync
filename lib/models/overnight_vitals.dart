@@ -97,7 +97,7 @@ class OvernightVitals {
         isUpdating: true,
         sleepMinutes: sleep,
         sleepWindow: verified
-            ? _earlyWindow(day, today['sleep_window_provisional'])
+            ? _window(day, today['sleep_window_provisional'])
             : null,
         restingBpm: rest,
         hrvMs: _rmssd(today['sleep_rmssd_provisional']),
@@ -178,27 +178,19 @@ class OvernightVitals {
   static double? _temperature(Object? raw) =>
       raw is num && raw.isFinite && raw > 0 ? raw.toDouble() : null;
 
-  static ({DateTime start, DateTime end})? _earlyWindow(
-    String day,
-    Object? raw,
-  ) {
-    if (raw case {'onset_ms': num start, 'offset_ms': num end}) {
-      if (start % 1 == 0 && end % 1 == 0) {
-        return _window(day, {
-          'onset_ms': start.toInt(),
-          'offset_ms': end.toInt(),
-        });
-      }
-    }
-    return null;
-  }
-
   static ({DateTime start, DateTime end})? _window(String day, Object? raw) {
-    if (raw case {'onset_ms': int start, 'offset_ms': int end}) {
-      if (start > 0 && end > start && end <= 8640000000000000) {
-        final wake = DateTime.fromMillisecondsSinceEpoch(end);
+    if (raw case {'onset_ms': num start, 'offset_ms': num end}) {
+      if (start > 0 &&
+          end > start &&
+          end <= 8640000000000000 &&
+          start % 1 == 0 &&
+          end % 1 == 0) {
+        final wake = DateTime.fromMillisecondsSinceEpoch(end.toInt());
         if (dayLabelOf(wake) == day) {
-          return (start: DateTime.fromMillisecondsSinceEpoch(start), end: wake);
+          return (
+            start: DateTime.fromMillisecondsSinceEpoch(start.toInt()),
+            end: wake,
+          );
         }
       }
     }

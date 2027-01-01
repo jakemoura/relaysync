@@ -97,14 +97,26 @@ You don't need an Apple Shortcut for this flow.
 - **Sleep:** Overnight readings can appear while sleep is still provisional.
   If you go back to sleep, a later sync can revise the night. Sleep is grouped
   by the local wake date. An interrupted transfer does not confirm wake-up.
+  When you're up for the day, **End Sleep** locks the displayed night early.
+  In Sleep History, use the iOS date and time wheels to add a nap or change
+  sleep times. You can still edit or reset a locked night.
 - **HRV:** History distinguishes overnight RMSSD and SDNN. Today's **Latest
   SDNN** is a completed five-minute value from the local sync history, not a
   live measurement. Apple Health SDNN and Recovery HRV (RMSSD, iOS 27 or later)
-  have independent switches. One is never sent in place of the other.
-- **Blood oxygen:** On supported WHOOP 5.0 straps, local nightly estimates
-  and Apple Health sharing are separate choices. Only qualifying sleep that
-  starts after sharing is enabled can be sent. No Apple Watch reading is
-  substituted for a missing strap reading.
+  have independent switches. By default, sharing covers new readings only.
+  Confirm **Sync past HRV readings** in **Settings → Apple Health** to include
+  eligible five-minute readings still on this iPhone for the selected types.
+  **Entire Sleep** averages valid five-minute RMSSD readings from the main
+  sleep period, excluding naps and gaps.
+- **Blood oxygen:** RelaySync records readings from your paired primary
+  WHOOP 5.0 automatically during normal syncs, even in the background.
+  A nightly estimate can appear under **Preliminary**. Sharing starts off.
+  Enabling **Blood Oxygen** in **Settings → Apple Health** automatically
+  shares eligible past and new nights. Each estimate is dated at the sleep
+  midpoint, or one second before wake if the midpoint falls on the previous
+  day. A midnight wake has no earlier point that day and is not sent.
+  Turning sharing off keeps local history and existing Apple Health entries.
+  No Apple Watch reading is substituted for a missing strap reading.
 - **Temperature:** Wrist skin temperature is shared as Body Temperature.
   It is not a core temperature measurement.
 - **Apple Watch:** Keep workouts on your watch. RelaySync does not read,

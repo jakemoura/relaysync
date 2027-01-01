@@ -2113,14 +2113,6 @@ class BleEngine {
   void setBackground(bool value) {
     if (_backgrounded == value) return;
     _backgrounded = value;
-    if (value) {
-      final from = oxygenReceiver?.backgroundFrom;
-      if (from == null) {
-        stopOxygenTransfer();
-      } else {
-        _session?.oxygen?.backgroundFrom = from;
-      }
-    }
     unawaited(_applyLinkPriority());
     // The debounced derive trigger's one-shot deadline was computed for the
     // OLD tier — a foreground flip must re-evaluate promptly (the user is
@@ -11206,24 +11198,33 @@ class _RefusedOffer {
 
   final String token;
   int expected;
-  final Map<String, int> readings;
+  final Map<int, Set<int>> readings;
 
-  factory _RefusedOffer.fromJson(Map<String, dynamic> data) => _RefusedOffer(
-    data['token'] as String,
-    data['expected'] as int,
-    Map<String, int>.from(data['readings'] as Map),
-  );
+  factory _RefusedOffer.fromJson(Map<String, dynamic> data) {
+    final saved = data['readings'] as Map<String, dynamic>;
+    return _RefusedOffer(data['token'] as String, data['expected'] as int, {
+      for (final row in saved.entries)
+        int.parse(row.key): switch (row.value) {
+          int counter => {counter},
+          List counters when counters.isNotEmpty => counters.cast<int>().toSet(),
+          _ => throw const FormatException('Invalid pending reading'),
+        },
+    });
+  }
 
   Map<String, Object> toJson() => {
     'token': token,
     'expected': expected,
-    'readings': readings,
+    'readings': {
+      for (final row in readings.entries)
+        '${row.key}': row.value.length == 1 ? row.value.single : row.value.toList(),
+    },
   };
 
   void merge(_RefusedOffer retry) {
     expected = max(expected, retry.expected);
     for (final row in retry.readings.entries) {
-      readings.putIfAbsent(row.key, () => row.value);
+      (readings[row.key] ??= <int>{}).addAll(row.value);
     }
   }
 
@@ -11234,7 +11235,8 @@ class _RefusedOffer {
 // Keep the marker-to-marker evidence even across tokenless buffer flushes.
 // An index is monotonic, not a promise that separate offers will be adjacent.
 class _ReadingCoverage {
-  final _seen = <int, int>{};
+  final _seen = <int, Set<int>>{};
+  int _records = 0;
   bool _duplicate = false;
   (String, _RefusedOffer)? _recovered;
 
@@ -11270,8 +11272,10 @@ class _ReadingCoverage {
       _offers(await LocalDb.getCursor(_cursor(remote))).isNotEmpty;
 
   void add(int time, int counter) {
-    if (_seen.containsKey(time)) _duplicate = true;
-    _seen[time] = counter;
+    // Separate Gen5 records may share a second. A replay owes every pair,
+    // even though the oxygen estimate only counts that second once.
+    if (!(_seen[time] ??= <int>{}).add(counter)) _duplicate = true;
+    _records++;
   }
 
   bool consistent(int traffic) {
@@ -11279,13 +11283,14 @@ class _ReadingCoverage {
     // In a mixed offer a non-reading frame can mask a missing second.
     // Withhold on matching time AND index holes inside this offer, not a
     // warning from arrival order, a reboot, or a jump between checkpoints.
-    if (_seen.length == traffic) return true;
+    if (_records == traffic) return true;
     final times = _seen.keys.toList()..sort();
     for (var i = 1; i < times.length; i++) {
       final before = times[i - 1];
       final after = times[i];
       final seconds = after - before;
-      if (seconds > 1 && ((_seen[after]! - _seen[before]!) & 0xffffffff) == seconds) {
+      if (seconds > 1 && _seen[before]!.any(
+          (counter) => _seen[after]!.contains((counter + seconds) & 0xffffffff))) {
         return false;
       }
     }
@@ -11297,15 +11302,14 @@ class _ReadingCoverage {
   Future<void> hold(String remote, String token, int expected) async {
     final key = _cursor(remote);
     await (await LocalDb.instance).transaction((txn) async {
-      final readings = {for (final row in _seen.entries) '${row.key}': row.value};
       final offers = _offers(await LocalDb.getCursor(key, txn: txn),
-          incoming: _RefusedOffer(token, expected, readings));
+          incoming: _RefusedOffer(token, expected, _seen));
       await LocalDb.setCursor(key, jsonEncode({'offers': offers}), txn: txn);
     });
   }
 
   bool _covers(_RefusedOffer offer) => offer.readings.entries.every(
-    (row) => _seen[int.parse(row.key)] == row.value,
+    (row) => _seen[row.key]?.containsAll(row.value) == true,
   );
 
   Future<bool> canClear(String remote, String token, int? expected) async {

@@ -18,7 +18,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-import '../../health/health_export.dart' show HealthLinkState, appleHrvPrefs, appleOptionalPrefs, appleCoreTypes;
+import '../../health/health_export.dart' show HealthLinkState, HrvBackfillOffer, HrvBackfillOutcome, appleHrvPrefs, appleOptionalPrefs, appleCoreTypes;
 import '../../health/health_permission_status.dart';
 import '../../l10n/app_localizations.dart';
 import '../../state/app_state.dart';
@@ -101,6 +101,43 @@ class _HealthStoreScreenState extends State<HealthStoreScreen>
     if (discard == true && mounted && route!.isCurrent) Navigator.pop(context);
   }
 
+  Future<bool> _confirmPastHrv(HrvBackfillOffer offer) async {
+    if (ModalRoute.of(context)?.isCurrent != true) return false;
+    final l = AppLocalizations.of(context)!;
+    final store = context.read<AppState>().healthStoreName;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        scrollable: true,
+        insetPadding: const EdgeInsets.all(S.x4),
+        title: Text(l.healthApplePastHrvTitle, style: Theme.of(c).textTheme.titleMedium),
+        content: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(store),
+            for (final type in offer.types)
+              Text(type == HealthPermType.hrv ? 'SDNN' : 'RMSSD',
+                  semanticsLabel: healthTypeLabel(l, type)),
+            const SizedBox(height: S.x3),
+            Text(l.healthApplePastHrvDetail),
+          ],
+        ),
+        actionsPadding: const EdgeInsets.all(S.x3),
+        actions: [
+          for (final (result, label) in [(false, l.actionCancel), (true, l.healthApplePastHrvSync)])
+            TextButton(
+              style: TextButton.styleFrom(minimumSize: const Size(S.tap, S.tap)),
+              onPressed: () {
+                if (ModalRoute.of(c)!.isCurrent) Navigator.pop(c, result);
+              },
+              child: Text(label),
+            ),
+        ],
+      ),
+    );
+    return mounted && confirmed == true;
+  }
+
   Widget _content(BuildContext c) {
     c.select<AppState, (bool, Object, String, Object, Object)>((a) => (
         a.healthSyncEnabled,
@@ -122,19 +159,23 @@ class _HealthStoreScreenState extends State<HealthStoreScreen>
         : app.healthState;
     final noSelection = app.healthSyncEnabled && app.healthIsApple &&
         app.healthCore.isEmpty && app.healthOptional.isEmpty && !app.oxygen.sharing;
-    Future<void> saveChoice(Future<bool> Function() change, {bool oxygenStop = false}) async {
+    Future<void> runChoice(Future<String?> Function() change) async {
       if (_changing || _savingCore) return;
       setState(() => _changing = true);
       try {
-        if (await change() || !c.mounted) return;
-        if (oxygenStop && app.oxygen.stopPending) return;
-        ScaffoldMessenger.of(c).showSnackBar(SnackBar(
-            content: Text(l?.journalComposeSaveFailed ??
-                'Could not save. Check storage and retry.')));
+        final error = await change();
+        if (error == null || !c.mounted) return;
+        ScaffoldMessenger.of(c).showSnackBar(SnackBar(content: Text(error)));
       } finally {
         if (mounted) setState(() => _changing = false);
       }
     }
+
+    Future<void> saveChoice(Future<bool> Function() change, {bool oxygenChoice = false}) =>
+        runChoice(() async {
+          if (await change() || !c.mounted || (oxygenChoice && app.oxygen.stopPending)) return null;
+          return l?.journalComposeSaveFailed ?? 'Could not save. Check storage and retry.';
+        });
 
     Future<void> toggle() async {
       await saveChoice(() => toggleHealthSync(app));
@@ -224,7 +265,7 @@ class _HealthStoreScreenState extends State<HealthStoreScreen>
                       ],
                     ),
                     _oxygenRow(c, app, l, canEdit,
-                        (on) => saveChoice(() => app.setOxygenSharing(on), oxygenStop: !on), request),
+                        (on) => saveChoice(() => app.setOxygenSharing(on), oxygenChoice: true), request),
                   ]),
                   if (noSelection || !app.healthSyncEnabled || summary != HealthLinkState.ready)
                     Text(noSelection ? l.relayHealthChoose : healthSyncSub(c, app.healthSyncEnabled, summary, store),
@@ -267,36 +308,46 @@ class _HealthStoreScreenState extends State<HealthStoreScreen>
                           onTap: () => app.openHealthConnect()),
                     ]),
                   if (app.healthIsApple)
-                    settingsGroup(c, l?.settingsGroupManage ?? 'Manage', [
-                      // HealthKit only shows its grant sheet for types that
-                      // are still NOT decided — an answered allow/deny is
-                      // never re-prompted, so this row is a request, not
-                      // "manage"; existing choices change in the system
-                      // settings (path in the sub-line and the row below).
-                      if (!_pendingCore && undecided) SetRow(LucideIcons.sliders, C.blue,
-                          l?.settingsHealthRequestPermsTitle ??
-                              'Request permissions',
-                          sub: l?.relayHealthRequestHint ?? '',
-                          onTap: canRequest ? () => request() : null),
-                      SetRow(LucideIcons.settings, C.blue,
-                          l?.settingsHealthOpenSystemTitle ?? 'Open Health app',
-                          sub: l?.settingsHealthOpenSystemSub(store) ??
-                              'Existing choices change in iOS Settings under Health → Data Access & Devices → this app',
-                          onTap: () async {
-                        // x-apple-health:// opens the Health app (declared in
-                        // Info.plist's LSApplicationQueriesSchemes). Launch
-                        // directly and fall back to this app's own Settings
-                        // page only if the launch actually fails —
-                        // canLaunchUrl alone is not reliable for it.
-                        try {
-                          await launchUrl(Uri.parse('x-apple-health://'),
-                              mode: LaunchMode.externalApplication);
-                        } catch (_) {
-                          await launchUrl(Uri.parse('app-settings:'),
-                              mode: LaunchMode.externalApplication);
-                        }
-                      }),
-                    ]),
+                    FutureProvider<HrvBackfillOffer?>(
+                      key: ValueKey((app.healthOptional, app.healthPermissions, canEdit)),
+                      initialData: null,
+                      create: (_) => canEdit ? app.pastHrvOffer() : null,
+                      builder: (context, _) {
+                        final offer = context.watch<HrvBackfillOffer?>();
+                        return settingsGroup(c, l!.settingsGroupManage, [
+                          if (offer != null)
+                            SetRow(LucideIcons.history, C.blue, l.healthApplePastHrv,
+                              semanticTitle: l.healthApplePastHrv,
+                              onTap: _pendingCore ? null : () async {
+                                if (await _confirmPastHrv(offer)) {
+                                  await runChoice(() async => switch (await app.syncPastHrv(offer)) {
+                                    HrvBackfillOutcome.synced => null,
+                                    HrvBackfillOutcome.accessChanged => l.healthApplePastHrvAccessChanged,
+                                    HrvBackfillOutcome.saveFailed => l.journalComposeSaveFailed,
+                                  });
+                                }
+                              },
+                            ),
+                          // HealthKit only prompts for types not yet decided.
+                          if (!_pendingCore && undecided) SetRow(LucideIcons.sliders, C.blue,
+                              l.settingsHealthRequestPermsTitle,
+                              sub: l.relayHealthRequestHint,
+                              onTap: canRequest ? () => request() : null),
+                          SetRow(LucideIcons.settings, C.blue,
+                              l.settingsHealthOpenSystemTitle,
+                              sub: l.settingsHealthOpenSystemSub(store),
+                              onTap: () async {
+                            try {
+                              await launchUrl(Uri.parse('x-apple-health://'),
+                                  mode: LaunchMode.externalApplication);
+                            } catch (_) {
+                              await launchUrl(Uri.parse('app-settings:'),
+                                  mode: LaunchMode.externalApplication);
+                            }
+                          }),
+                        ]);
+                      },
+                    ),
                 ],
               ],
             ),
@@ -343,87 +394,29 @@ class _HealthStoreScreenState extends State<HealthStoreScreen>
       valueListenable: app.oxygen,
       builder: (context, state, _) {
         final on = app.oxygen.sharing;
-        if (app.oxygen.stopPending) {
-          return SetRow(_typeIcon(type), _typeColor(type), l.appleOxygenTitle,
-              sub: l.appleOxygenRetryStop,
-              onTap: _changing || _savingCore || state.busy ? null
-                  : () => setSharing(false));
+        if (app.oxygen.stoppingShare || app.oxygen.stopPending) {
+          final saving = app.oxygen.stoppingShare || _changing || _savingCore || state.busy;
+          return Semantics(
+            container: true,
+            liveRegion: saving,
+            child: SetRow(_typeIcon(type), _typeColor(type), l.appleOxygenTitle,
+                sub: saving ? l.logWorkoutSaving : l.appleOxygenRetryStop,
+                chevron: !saving,
+                onTap: saving ? null : () => setSharing(false)),
+          );
         }
         final status = app.healthPermissions[type.key] ?? HealthWriteAuth.unknown;
+        final paired = app.oxygen.setupPair != null;
+        final enabled = canEdit && (on || (paired && !_pendingCore));
         return Column(children: [
           Semantics(
             checked: on,
+            enabled: enabled,
             child: SetRow(_typeIcon(type), _typeColor(type), l.appleOxygenTitle,
-              sub: on ? '${app.healthStoreName}: ${_permissionStyle(l, status).$3}' : l.appleOxygenOff,
+              sub: on ? '${app.healthStoreName}: ${_permissionStyle(l, status).$3}'
+                  : paired ? l.healthApplePastNights : l.strapOxygenPair,
               trailing: _check(P.of(c), on),
-              onTap: !canEdit || state.busy || (_pendingCore && !on) ? null : () async {
-                if (!on) {
-                  final pair = app.oxygen.setupPair;
-                  if (pair == null || (state.failed && !state.pairingIssue)) {
-                    final path = '${l.healthSubOvernight} → ${l.strapOxygenTitle}';
-                    final reason = switch (state) {
-                      _ when state.clearing => '${l.strapOxygenClearFailed}\n\n$path → ${l.strapOxygenRetryClear}',
-                      _ when state.failed && !state.pairingIssue => '${l.strapOxygenError}\n\n$path → ${l.healthTryAgain}',
-                      _ when app.paired?.generation != 'gen5' => l.strapOxygenPair,
-                      _ => l.strapOxygenCheckPair,
-                    };
-                    await showDialog<void>(
-                      context: c,
-                      builder: (d) => AlertDialog(
-                        scrollable: true,
-                        title: Text(l.appleOxygenTitle),
-                        content: Text(reason),
-                        actions: [
-                          TextButton(onPressed: () => Navigator.pop(d),
-                              child: Text(MaterialLocalizations.of(d).okButtonLabel)),
-                        ],
-                      ),
-                    );
-                    return;
-                  }
-                  Future<bool?> confirm(String notice, String action) => showDialog<bool>(
-                    context: c,
-                    builder: (d) => AlertDialog(
-                      scrollable: true,
-                      title: Text(l.appleOxygenTitle),
-                      content: Text(notice),
-                      actions: [
-                        TextButton(onPressed: () => Navigator.pop(d, false),
-                            child: Text(MaterialLocalizations.of(d).cancelButtonLabel)),
-                        TextButton(onPressed: () => Navigator.pop(d, true),
-                            child: Text(action)),
-                      ],
-                    ),
-                  );
-                  bool stillPaired() {
-                    if (app.oxygen.stillPaired(pair)) return true;
-                    ScaffoldMessenger.of(c).showSnackBar(SnackBar(
-                      content: Text(l.strapOxygenCheckPair),
-                    ));
-                    return false;
-                  }
-                  if (!state.enabled) {
-                    final local = await confirm(l.strapOxygenConsent, l.strapOxygenAllow);
-                    if (!c.mounted || local != true || !stillPaired()) {
-                      return;
-                    }
-                    await app.oxygen.enable();
-                    if (!c.mounted) return;
-                    if (app.oxygen.value.failed) {
-                      ScaffoldMessenger.of(c).showSnackBar(SnackBar(
-                        content: Text(app.oxygen.value.pairingIssue ? l.strapOxygenCheckPair : l.strapOxygenError),
-                      ));
-                      return;
-                    }
-                  }
-                  if (!app.healthSyncEnabled || !stillPaired()) return;
-                  final agreed = await confirm(l.appleOxygenNotice, l.appleOxygenAllow);
-                  if (!c.mounted || agreed != true || !stillPaired()) {
-                    return;
-                  }
-                }
-                await setSharing(!on);
-              }),
+              onTap: enabled ? () => setSharing(!on) : null),
           ),
           if (on && canEdit && status == HealthWriteAuth.notDetermined)
             SetRow(LucideIcons.sliders, C.blue, '${l.healthTryAgain}: ${l.appleOxygenTitle}',

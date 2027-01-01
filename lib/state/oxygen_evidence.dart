@@ -6,7 +6,6 @@ Future<OxygenNight> _readNight(
   DatabaseExecutor db,
   String date,
   DatabaseExecutor archive,
-  int? consentFrom,
 ) async {
   const stale = OxygenNight();
   const waiting = OxygenNight(pending: true);
@@ -125,19 +124,52 @@ Future<OxygenNight> _readNight(
 
   final now = clock.now().millisecondsSinceEpoch ~/ 1000;
   if (wake > now) return waiting;
-  final elapsedWake = wake + const Duration(hours: 2).inSeconds;
-  if (now < elapsedWake) {
-    final hrThreshold = wake + const Duration(minutes: 20).inSeconds;
-    final later = await db.rawQuery(
+  Future<bool> primaryReached(int second) async {
+    final rows = await db.rawQuery(
       '''SELECT 1 FROM decoded_onehz WHERE device_id = ? AND source IS NULL
          AND device_family = 'gen5' AND ts_ms BETWEEN ? AND ?
-         AND ts_ms = rec_ts * 1000 AND hr > 0 AND (on_wrist IS NULL OR on_wrist != 0)
-         LIMIT 1''',
-      [LocalDb.kPrimaryDeviceId, hrThreshold * 1000, now * 1000],
+         AND ts_ms = rec_ts * 1000 LIMIT 1''',
+      [LocalDb.kPrimaryDeviceId, second * 1000, now * 1000],
     );
-    if (later.isEmpty) {
-      return OxygenNight(pending: true, retryUnix: elapsedWake);
+    return rows.isNotEmpty;
+  }
+
+  Future<bool> complete() async {
+    final capture = await LocalDb.syncLedgerEntry('capture', db);
+    final edge = bundle['data_edge_sec'];
+    if (capture?['status'] != 'complete' ||
+        edge is! int ||
+        edge > now ||
+        await LocalDb.lastHistoryBatchFailed(executor: db)) {
+      return false;
     }
+    final raw = capture?['meta_json'];
+    if (raw == null || raw == '') return true;
+    if (raw is! String) return false;
+    final Object? meta;
+    try {
+      meta = jsonDecode(raw);
+    } on FormatException {
+      return false;
+    }
+    if (meta is! Map) return false;
+    final newest = meta['strap_history_newest_ts'];
+    if (newest == null) return true;
+    if (newest is! int || !await primaryReached(newest)) {
+      return false;
+    }
+    // Match overnightSettled's data-edge margin, not its wall-clock timeout.
+    final settled =
+        row['finalized'] == 1 ||
+        source == 'confirmed' ||
+        edge >= wake + const Duration(hours: 1).inSeconds;
+    return settled || newest <= edge;
+  }
+
+  if (!await complete()) return waiting;
+  final elapsedWake = wake + const Duration(hours: 2).inSeconds;
+  if (now < elapsedWake && !await primaryReached(wake + 1)) {
+    return OxygenNight(pending: true, retryUnix: elapsedWake);
   }
   final seconds = <int>{};
   var cursor = onset;
@@ -172,10 +204,11 @@ Future<OxygenNight> _readNight(
     bundle,
     candidate: candidate,
   );
-  if (bundle['health_sleep_proof'] != proof) return stale;
-  final ledger = await LocalDb.syncLedgerEntry('capture', db);
-  if (ledger?['status'] != 'complete' ||
-      await LocalDb.lastHistoryBatchFailed(executor: db)) {
+  // A same-day burst changes the full-day proof before the next derive.
+  // Only an already verified lock can instead prove the inputs through wake.
+  if (bundle['health_sleep_proof'] != proof &&
+      (source != 'confirmed' ||
+          !await LocalDb.matchesConfirmedMorning(db, date, bundle, wake))) {
     return stale;
   }
   const id = LocalDb.kPrimaryDeviceId;
@@ -195,7 +228,8 @@ Future<OxygenNight> _readNight(
   );
   final points = <int, int>{};
   final legacy = <List<dynamic>>[];
-  var shareable = consentFrom != null;
+  final legacyDigestGrants = <int>{};
+  var shareable = true;
   for (final span in spans) {
     final a = (span['start'] as int).clamp(onset, wake);
     final b = (span['end'] as int).clamp(onset, wake);
@@ -229,6 +263,7 @@ Future<OxygenNight> _readNight(
       continue;
     }
     if (data is! Map || data['points'] is! List) return stale;
+    final oldGrant = data['from'];
     for (final point in data['points'] as List) {
       if (point is! List ||
           point.length != 2 ||
@@ -240,7 +275,7 @@ Future<OxygenNight> _readNight(
       if (t < a || t > b || !seconds.contains(t)) continue;
       if (points.containsKey(t)) return stale;
       points[t] = point.last as int;
-      shareable &= data['from'] == consentFrom;
+      if (oldGrant is int && oldGrant > 0) legacyDigestGrants.add(oldGrant);
     }
   }
   // Filter before grouping so a stage edit can split a burst and two
@@ -257,7 +292,7 @@ Future<OxygenNight> _readNight(
     if (asleep == 0) continue;
     // Old aggregate-only records cannot be sliced or promoted from local use.
     if (asleep != last - first + 1) return stale;
-    shareable &= item.length == 5;
+    shareable &= item.length == 5 && item[4] is List;
     if (item.length == 5 && item[4] is List) {
       final bins = item[4] as List;
       if (bins.length != 31 || fragments.containsKey(first)) return stale;
@@ -305,11 +340,14 @@ Future<OxygenNight> _readNight(
           row['payload_json']) {
     return stale;
   }
+  // The read spans two stores; a new drain may have begun meanwhile.
+  if (!await complete()) return waiting;
   return OxygenNight(
     value: score,
     onset: onset,
     wake: wake,
     shareable: shareable,
+    legacyDigestGrants: Set.unmodifiable(legacyDigestGrants),
   );
 }
 
@@ -343,7 +381,6 @@ typedef _Receipt = Map<String, Object>;
 List<_Receipt> _reduce(
   List<OxygenSecond> rows,
   List<Map<String, Object?>> stored,
-  int? consentFrom,
 ) {
   final verified = {for (final row in stored) row['rec_ts']: row};
   final receipts = <_Receipt>[];
@@ -380,38 +417,31 @@ List<_Receipt> _reduce(
       'first_row': firstRow,
       'row_breaks': jsonEncode(breaks),
       'signature': OxygenSecond.fingerprint(rows.getRange(startIndex, i)),
-      'bursts': jsonEncode({'from': consentFrom, 'points': points}),
+      'bursts': jsonEncode({'points': points}),
     });
   }
   return receipts;
 }
 
-// Keep the transaction's live consent check and its app state out of the
+// Keep the transaction's live pairing check and its app state out of the
 // worker closure. Only transfer data can cross the isolate boundary.
 Future<List<_Receipt>> _reduceOffThread(
   List<OxygenSecond> rows,
   List<Map<String, Object?>> stored,
-  int? consentFrom,
-) => Isolate.run(() => _reduce(rows, stored, consentFrom));
+) => Isolate.run(() => _reduce(rows, stored));
 
 Future<bool> _bankReceipts(
   Database archive,
   List<OxygenSecond> rows,
   List<Map<String, Object?>> stored,
   bool Function() live,
-  int? consentFrom,
-  int? requiredBackground,
+  String scope,
 ) async {
-  final receipts = await _reduceOffThread(rows, stored, consentFrom);
+  final receipts = await _reduceOffThread(rows, stored);
   if (receipts.isEmpty || !live()) return false;
   return archive.transaction((tx) async {
-    if (requiredBackground != null) {
-      final permission = (await tx.query('permission')).singleOrNull;
-      if (permission?['background_from'] != requiredBackground ||
-          permission?['health_from'] != requiredBackground) {
-        return false;
-      }
-    }
+    final owner = (await tx.query('permission')).singleOrNull;
+    if (owner?['scope'] != scope) return false;
     for (final receipt in receipts) {
       final overlap = await tx.query(
         'receipt',
@@ -426,7 +456,7 @@ Future<bool> _bankReceipts(
             old['signature'] != receipt['signature']) {
           return false;
         }
-        // Replay may refresh row IDs, never the original consent boundary.
+        // Replay may refresh row IDs, never the original evidence.
         receipt['bursts'] = old['bursts'] as String;
       }
     }

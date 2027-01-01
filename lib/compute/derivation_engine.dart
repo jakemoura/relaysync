@@ -2537,6 +2537,7 @@ bool overnightSettled({
   required int? sleepOffsetSec,
   required int dataEdgeSec,
   int? nowSec,
+  bool userConfirmed = false,
 }) {
   if (sleepOffsetSec == null) {
     if (nowSec == null) return false;
@@ -2545,6 +2546,7 @@ bool overnightSettled({
             dataEdgeSec >= nowSec - _headlineFreezeMarginSec) ||
         nowSec >= dataEdgeSec + kOvernightGiveUpSec;
   }
+  if (userConfirmed) return dataEdgeSec >= sleepOffsetSec;
   return dataEdgeSec >= sleepOffsetSec + _headlineFreezeMarginSec ||
       (nowSec != null && nowSec >= sleepOffsetSec + kOvernightGiveUpSec);
 }
@@ -2598,9 +2600,11 @@ RecoveryState? recoveryStateOf({
   int? nowSec,
   int? drainedEmptyAtSec,
   bool completePrimaryDrain = false,
+  bool userConfirmed = false,
 }) {
   if (overnightSettled(
-      sleepOffsetSec: wakeSec, dataEdgeSec: dataEdgeSec, nowSec: nowSec)) {
+      sleepOffsetSec: wakeSec, dataEdgeSec: dataEdgeSec, nowSec: nowSec,
+      userConfirmed: userConfirmed)) {
     return RecoveryState.finalReady;
   }
   if (wakeSec == null) return null;
@@ -3785,6 +3789,7 @@ class DerivationEngine {
   static const _ceilingCacheMax = 128;
   final _ceilingInput = Expando<_CeilingInput>();
   final _healthSleep = Expando<({int? edge, String inputs, String candidate})>();
+  final _detectedSleepSource = Expando<String>();
   final _disputedSleep = Expando<bool>();
 
   Future<_CeilingInput?> _ceilingInputRevision(String day) async {
@@ -5138,6 +5143,7 @@ class DerivationEngine {
       _ceilingInput[prepared] = ceilingInput;
     }
     _healthSleep[prepared] = _healthSleep[candidate];
+    _detectedSleepSource[prepared] = _detectedSleepSource[candidate];
     _disputedSleep[prepared] = _disputedSleep[candidate];
     return prepared;
   }
@@ -5301,9 +5307,8 @@ class DerivationEngine {
     ({SleepSessionCandidate night, String json, int version})? verifySelection,
   }) async {
     final hmmStages = useHmmStages ?? await _hmmStagesOn();
-    // A user sleep override is the source of truth — never serve the cached auto
-    // candidate, and don't cache the override result (so a later edit / clear is
-    // not shadowed by a stale artifact). The auto path keeps its finalized cache.
+    // An override is the source of truth. Only End Sleep explicitly adopts
+    // the detected staging; never overwrite the auto candidate on an edit.
     // The RAM worker cache below keys the override itself, including edits.
     final overrideRow = await LocalDb.getSleepOverride(dayId);
     final override = overrideRow == null
@@ -5346,13 +5351,30 @@ class DerivationEngine {
     }
     // Snapshot before resolving owners and loading any rows. A concurrent
     // commit then invalidates the proof instead of certifying older staging.
+    String? lockedStages;
     final evidence = strapActivityOnly && (override == null ||
             override.source == 'manual' || override.source == 'confirmed')
-        ? await (await LocalDb.instance).transaction((txn) async => (
+        ? await (await LocalDb.instance).transaction((txn) async {
+          if (override != null && override.source == 'confirmed') {
+            lockedStages = await LocalDb.confirmedSleepCandidate(txn, dayId, override.offsetSec);
+          }
+          return (
             edge: await LocalDb.healthPrimaryEdge(txn),
             inputs: await LocalDb.healthSleepInputs(txn, dayId),
-          ))
+          );
+        })
         : null;
+    // Forcing even identical bounds through the manual stager can change
+    // sleep/wake labels. Score the verified selection with the new edit proof.
+    if (lockedStages case final String raw when evidence != null) {
+      final data = jsonDecode(raw) as Map<String, dynamic>;
+      final source = data['sleep_source'] as String;
+      data['sleep_source'] = 'confirmed';
+      final selected = SleepSessionCandidate.fromJson(data);
+      _detectedSleepSource[selected] = source;
+      _healthSleep[selected] = (edge: evidence.edge, inputs: evidence.inputs, candidate: raw);
+      return selected;
+    }
     if (finalizedSelection != null && evidence != null) {
       final selected = finalizedSelection.night;
       if (windowTruncatedByPrune(dayId, await LocalDb.getCursorInt(_prunedBeforeCursor))) {
@@ -7999,10 +8021,9 @@ class DerivationEngine {
       // per-family constants (today: the HR ceiling) and REFUSE on an unknown
       // family instead of borrowing gen4's.
       deviceFamily: daySub.deviceFamily,
-      // Whether the sleep window was the user's own assertion or the detector's
-      // guess — sleep-onset latency only means what people think it means on a
-      // forced window.
-      sleepSource: day.sleepSource,
+      // Confirming a detection doesn't supply an in-bed time. Only a
+      // forced window can establish sleep-onset latency.
+      sleepSource: _detectedSleepSource[day] ?? day.sleepSource,
       useHmmStages: day.useHmmStages,
       deviceLnRmssd: deviceRmssd?.lnRmssd,
       deviceRmssdRefusal: deviceRmssd?.refusal,
@@ -9205,6 +9226,7 @@ class DerivationEngine {
     final overnightComplete = overnightSettled(
       sleepOffsetSec: day.sleepOffsetSec,
       dataEdgeSec: dataNowSec,
+      userConfirmed: day.sleepSource == 'confirmed',
     );
     final current = await LocalDb.frozenHeadline();
     final next = nextFrozenHeadline(
@@ -10161,7 +10183,7 @@ class DerivationEngine {
     //
     // Today is never finalized (that waits 48 h behind the data edge), so
     // "not finalized" alone held the alerts off all day, every day. The night
-    // is done once the data edge is [_headlineFreezeMarginSec] past its wake,
+    // is done once the user confirms wake or the data edge clears the margin,
     // the same test the headline pin uses; no wake yet is no complete night.
     // The edge is the one the row was derived against (`data_edge_sec`), so
     // the wake and the edge come from the same substrate; a row without one
@@ -10172,7 +10194,11 @@ class DerivationEngine {
         (row['finalized'] as num?) != 1 &&
         (wakeSec == null ||
             dataEdgeSec == null ||
-            dataEdgeSec < wakeSec + _headlineFreezeMarginSec)) {
+            !overnightSettled(
+              sleepOffsetSec: wakeSec,
+              dataEdgeSec: dataEdgeSec,
+              userConfirmed: payload['sleep_source'] == 'confirmed',
+            ))) {
       rec['unsettled'] = true;
     }
     // Explicit identity for TODAY-scoped reads. `unsettled` cannot serve

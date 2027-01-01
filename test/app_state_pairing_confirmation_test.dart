@@ -156,7 +156,6 @@ void main() {
       expect(saved.generation, 'gen5');
       expect(saved.serial, isNull);
       expect(rig.app.isConnected, isTrue);
-      await rig.app.oxygen.enable();
       expect(rig.app.oxygen.value.enabled, isTrue);
       expect(rig.app.oxygen.sharing, isFalse);
       expect(await _history(), before);

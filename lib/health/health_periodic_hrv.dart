@@ -1,6 +1,7 @@
 part of 'health_export.dart';
 
-// A positive epoch is both the explicit choice and its forward-only boundary.
+// A positive epoch is both the explicit choice and its lower bound. Only an
+// explicit backfill can move the default forward-only boundary into the past.
 // Neither the old overnight switch nor an OS grant can supply that boundary.
 const appleHrvPrefs = {
   HealthPermType.rmssd: 'health_rmssd_from_ms',
@@ -13,6 +14,180 @@ const _pageSec = 900;
 // Both primary decoders pack up to four beats against the last beat's clock.
 const _maxBeatLagMs = 3 * kMaxPlausibleRrMs;
 const _parentLookaheadSec = (_maxBeatLagMs + 999) ~/ 1000;
+
+const _hrvEdgeSql = '''
+    SELECT rec_ts FROM decoded_onehz
+    WHERE device_id = ? AND $kPrimaryBandSourceSql AND device_family IN ('gen4','gen5')
+      AND rec_ts BETWEEN ? AND ? AND ts_ms = rec_ts * 1000
+    ORDER BY rec_ts DESC LIMIT 1
+  ''';
+
+enum HrvBackfillOutcome { synced, accessChanged, saveFailed }
+
+class HrvBackfillOffer {
+  HrvBackfillOffer._(this._floor, this._previous);
+
+  final int _floor;
+  final Map<HealthPermType, int> _previous;
+  Iterable<HealthPermType> get types => _previous.keys;
+}
+
+// Keep repair's compare-and-restore together with respect to ordinary toggles.
+// Never hold this lock for the scan or for a HealthKit call.
+final _hrvChoiceLock = _AsyncMutex();
+
+Future<bool> setAppleHrvBoundary(String key, int value) =>
+    _hrvChoiceLock.run(() => Prefs.setIntAcked(key, value));
+
+// A refusal may arrive after a committed write, and the same outage may
+// prevent compensation. Until repair succeeds, no exporter may use the draft.
+Future<bool> _recoverHrvChoice() async {
+  final raw = await LocalDb.getCursor(LocalDb.kPendingHrvBackfill);
+  if (raw == null) return true;
+  final journal = jsonDecode(raw);
+  if (journal is! Map<String, dynamic> || journal['floor'] is! int ||
+      !appleHrvPrefs.values.any(journal.containsKey)) {
+    debugPrint('[health] invalid pending HRV choice');
+    return false;
+  }
+  final floor = journal['floor'] as int;
+  final stored = await Prefs.readStored(appleHrvPrefs.values);
+  await Prefs.ensureLoaded();
+  for (final key in appleHrvPrefs.values) {
+    final prior = journal[key];
+    // A later opt-out or fresh forward-only grant supersedes the draft.
+    if (prior == null || stored[key] != floor) continue;
+    if (prior is! int || prior <= floor || !await Prefs.setIntAcked(key, prior)) {
+      debugPrint('[health] HRV rollback pending');
+      return false;
+    }
+  }
+  await LocalDb.deleteCursor(LocalDb.kPendingHrvBackfill);
+  return true;
+}
+
+Future<Map<String, Object>?> _confirmedHrvChoices() => _hrvChoiceLock.run(() async {
+  if (!await _recoverHrvChoice()) return null;
+  return Prefs.readStored([kHealthSyncPref, ...appleHrvPrefs.values]);
+});
+
+extension AppleHrvBackfill on HealthExporter {
+  Future<HrvBackfillOffer?> pastHrvOffer(Set<HealthPermType> types) async {
+    if (!_apple || types.isEmpty) return null;
+    final stored = await _confirmedHrvChoices();
+    if (stored == null) return null;
+    return _eligiblePastHrv(types, stored);
+  }
+
+  Future<HrvBackfillOffer?> _eligiblePastHrv(
+      Set<HealthPermType> types, Map<String, Object> stored) async {
+    if (stored[kHealthSyncPref] != true) return null;
+    final starts = {
+      for (final e in appleHrvPrefs.entries)
+        if (stored[e.value] case final int start when start > 0 && types.contains(e.key))
+          e.key: start,
+    };
+    if (starts.isEmpty) return null;
+    final db = await LocalDb.instance;
+    final cut = await LocalDb.getCursorInt(LocalDb.kDecodedPrunedBeforeCursor) ?? 0;
+    final now = _now().millisecondsSinceEpoch;
+    final edge = await db.rawQuery(_hrvEdgeSql, [LocalDb.kPrimaryDeviceId, cut, now ~/ 1000]);
+    if (edge.isEmpty) return null;
+    final through = math.min(now, ((edge.single['rec_ts'] as int) + 1) * 1000);
+    final limit = math.min(through ~/ _blockMs * _blockMs, starts.values.reduce(math.max));
+    final first = (cut * 1000 + _blockMs - 1) ~/ _blockMs * _blockMs;
+    if (first >= limit) return null;
+    // A prune marker alone isn't evidence of retained readings. Require a
+    // timed interval and its matching primary frame in a closed block.
+    final rows = await db.rawQuery('''
+      SELECT r.ts_ms, r.beat_ts_ms FROM decoded_rr r
+      JOIN decoded_onehz f ON f.device_id = r.device_id AND f.ts_ms = r.ts_ms
+        AND f.rec_ts = r.rec_ts AND f.device_family = r.device_family
+      WHERE r.device_id = ? AND r.ts_ms >= ? AND r.ts_ms < ?
+        AND r.ts_ms = r.rec_ts * 1000 AND r.device_family IN ('gen4','gen5')
+        AND r.source IS NULL AND f.source IS NULL
+        AND r.beat_ts_ms >= ? AND r.beat_ts_ms < ?
+        AND r.beat_ts_ms BETWEEN r.ts_ms - $_maxBeatLagMs AND r.ts_ms + 999
+      ORDER BY r.ts_ms, r.beat_index LIMIT 1
+    ''', [LocalDb.kPrimaryDeviceId, first, limit, first, limit]);
+    if (rows.isEmpty) return null;
+    final beat = rows.single['beat_ts_ms'] as int;
+    final block = beat ~/ _blockMs * _blockMs;
+    final recorded = math.max(beat, rows.single['ts_ms'] as int);
+    starts.removeWhere((_, start) => start <= recorded);
+    // The first retained beat may end just inside the block but start before it.
+    final floor = math.max(1, block - kMaxPlausibleRrMs);
+    return starts.isEmpty ? null : HrvBackfillOffer._(floor, starts);
+  }
+
+  // Serialize publication and rollback with ordinary export. No pass can
+  // observe a draft boundary while the second preference is being saved.
+  Future<HrvBackfillOutcome> confirmPastHrv(
+      HrvBackfillOffer offer, Set<HealthPermType> Function() selected) =>
+      _workoutLock.run(() async {
+    final types = offer.types.toSet().intersection(selected());
+    if (!_apple || types.isEmpty) return HrvBackfillOutcome.accessChanged;
+    final choices = await _confirmedHrvChoices();
+    if (choices == null) return HrvBackfillOutcome.saveFailed;
+    final current = await _eligiblePastHrv(types, choices);
+    if (current == null) return HrvBackfillOutcome.accessChanged;
+    final statuses = await _authReader.read([for (final type in current.types) type.key]);
+    final previous = <HealthPermType, int>{};
+    final floor = math.max(offer._floor, current._floor);
+    final outcome = await _hrvChoiceLock.run(() async {
+      if (!await _recoverHrvChoice()) return HrvBackfillOutcome.saveFailed;
+      final stored = await Prefs.readStored([kHealthSyncPref, ...appleHrvPrefs.values]);
+      if (stored[kHealthSyncPref] != true) return HrvBackfillOutcome.accessChanged;
+      final enabled = selected();
+      for (final type in current.types) {
+        final key = appleHrvPrefs[type]!;
+        final old = current._previous[type]!;
+        if (!enabled.contains(type) || statuses[type.key] != HealthWriteAuth.authorized ||
+            old != offer._previous[type] || old != stored[key] || old <= floor) {
+          continue;
+        }
+        previous[type] = old;
+      }
+      if (previous.isEmpty) return HrvBackfillOutcome.accessChanged;
+      await LocalDb.setCursor(LocalDb.kPendingHrvBackfill, jsonEncode({
+        'floor': floor,
+        for (final e in previous.entries) appleHrvPrefs[e.key]!: e.value,
+      }));
+      for (final type in previous.keys) {
+        if (!await Prefs.setIntAcked(appleHrvPrefs[type]!, floor)) {
+          await _recoverHrvChoice();
+          return HrvBackfillOutcome.saveFailed;
+        }
+      }
+      await LocalDb.deleteCursor(LocalDb.kPendingHrvBackfill);
+      return HrvBackfillOutcome.synced;
+    });
+    if (outcome != HrvBackfillOutcome.synced) return outcome;
+    // Release settings immediately; a long history scan must not block opt-out.
+    unawaited(_workoutLock.run(() => _exportPastHrv(previous)));
+    return outcome;
+  });
+
+  Future<void> _exportPastHrv(Map<HealthPermType, int> previous) async {
+    final counts = <String, int>{};
+    try {
+      await _exportPeriodicHrv(
+        grants: previous.keys.map((type) => type.key).toSet(),
+        auth: _authReader,
+        counts: counts,
+        clock: _now,
+        channel: HealthExporter._appleChannel,
+        timeout: _deleteTimeout,
+        checkLegacyWrites: _checkLegacyWrites,
+        writtenDays: {},
+        backfillBefore: previous,
+      );
+      debugPrint('[health] past HRV: $counts');
+    } on Exception catch (e) {
+      debugPrint('[health] past HRV deferred: ${e.runtimeType}');
+    }
+  }
+}
 
 @visibleForTesting
 Future<List<Map<String, Object?>>> primaryHrvIntervals(
@@ -160,7 +335,7 @@ Future<_HrvDay?> _hrvDay(DatabaseExecutor db, String label) async {
     dayEndSec: end,
     sleepOffsetSec: offset,
   )?.startSec ?? 0;
-  // A new minute needs the intersection; daytime SDNN must be outside
+  // A sleep block needs the intersection; daytime SDNN must be outside
   // both the stored and edited spans, not blocked for the whole day.
   final sleepMasks = [
     if (offset > onset) [onset, offset],
@@ -342,7 +517,7 @@ _measurePage(_HrvPage data) {
   final held = <int, String>{};
   final parents = <int, V18Evidence>{};
   final owners = <int, String>{};
-  final daytime = <int, List<(Map<String, Object?>, HrvBeat)>>{};
+  final groups = <int, List<(Map<String, Object?>, HrvBeat)>>{};
   final invalid = <int>{};
   final packetEnds = <int, int>{};
   final packedStarts = <int>{};
@@ -446,16 +621,14 @@ _measurePage(_HrvPage data) {
       source: null,
       family: row['device_family'] as String,
     ));
-    final sdnnConsent = data.sdnnFromMs;
-    if (sdnnConsent == null || observed?.timed == false || plausibleRrOrNull(rr) == null) {
+    if (observed?.timed == false || plausibleRrOrNull(rr) == null) {
       continue;
     }
     final block = end ~/ _blockMs * _blockMs;
     final begin = end - rr;
-    final group = daytime[block] ??= [];
+    final group = groups[block] ??= [];
     if (owners[sec] != beats.last.family ||
         (group.isNotEmpty && group.first.$2.family != beats.last.family) ||
-        begin < sdnnConsent ||
         data.off.any((s) =>
             (sec >= s.first && sec < s.last) ||
             (begin < s.last * 1000 && end >= s.first * 1000))) {
@@ -481,33 +654,50 @@ _measurePage(_HrvPage data) {
       ? <int, _Support>{}
       : _aggregateSupport(data, day, consent);
   final samples = <PeriodicHrvSample>[];
-  // A refused daytime bin is not an invitation to try a different metric
-  // window. Only pre-existing pins, raw-only days and nights use minutes.
+  // Only a reservation for this metric can select the legacy minute path.
+  // Never fall back to a minute or a sleep estimate on a refused daytime bin.
   final minuteBlocks = <int>{}, sdnnMinutes = <int>{};
   final sdnnSupport = <int, _Support>{};
   for (final entry in data.reservations.entries) {
     final b = entry.key, bins = entry.value.bins;
-    final useMinute = day == null ||
+    if (data.pins[b] == -1 || b + _blockMs > data.throughMs) continue;
+    if (bins[HealthPermType.rmssd] == false) minuteBlocks.add(b);
+    if (bins[HealthPermType.hrv] == false) sdnnMinutes.add(b);
+    final sleepOrRaw = day == null ||
         (b >= day.onset * 1000 && b + _blockMs <= day.offset * 1000) ||
         (day.tonight > 0 && b >= day.tonight * 1000);
-    // An edit alone holds new Recovery pins but cannot classify daytime SDNN.
-    bool wantsMinute(HealthPermType type, bool fallback) =>
-        bins[type] == null ? fallback : bins[type] == false;
-    if (wantsMinute(HealthPermType.rmssd, useMinute)) minuteBlocks.add(b);
-    if (wantsMinute(HealthPermType.hrv, useMinute || !day.hasDayResult)) {
-      sdnnMinutes.add(b);
-      continue;
+    if (!sleepOrRaw && consent != null && !minuteBlocks.contains(b)) {
+      if (support.containsKey(b)) {
+        samples.add((
+          startMs: b, endMs: b + _blockMs, sdnnMs: null, rmssdMs: day.points[b]!.value,
+        ));
+      } else {
+        held[b] = day.points.containsKey(b) ? 'aggregateInputHeld' : 'noDaytimeBin';
+      }
     }
-    final group = daytime[b];
-    final start = data.sdnnFromMs;
-    if (start == null || b < start || day == null || !day.hasDayResult ||
-        group == null || invalid.contains(b) || data.pins[b] == -1 ||
-        day.sleepMasks.any((s) =>
-            b < s.last * 1000 && b + _blockMs > s.first * 1000)) {
-      continue;
-    }
+    final group = groups[b];
+    if (group == null || invalid.contains(b)) continue;
     group.sort((a, b) => _recordOrder(a.$1, b.$1));
-    final sdnn = daytimeSdnn([for (final pair in group) pair.$2], b);
+    final window = [for (final pair in group) pair.$2];
+    bool permitted(int? since) => since != null && b >= since &&
+        window.every((beat) => beat.endMs - beat.rrMs >= since);
+    if (sleepOrRaw && !minuteBlocks.contains(b) && permitted(consent)) {
+      final rmssd = sleepBlockRmssd(window, b);
+      if (rmssd != null) {
+        support[b] = (count: rmssd.count, first: rmssd.first, last: rmssd.last);
+        samples.add((
+          startMs: b, endMs: b + _blockMs, sdnnMs: null, rmssdMs: rmssd.value,
+        ));
+      } else {
+        held[b] = 'rmssdSupportHeld';
+      }
+    }
+    if (sdnnMinutes.contains(b) || !permitted(data.sdnnFromMs) ||
+        (!sleepOrRaw && day.sleepMasks.any((s) =>
+            b < s.last * 1000 && b + _blockMs > s.first * 1000))) {
+      continue;
+    }
+    final sdnn = daytimeSdnn(window, b);
     if (sdnn == null) {
       held[b] = 'sdnnSupportHeld';
       continue;
@@ -553,24 +743,8 @@ _measurePage(_HrvPage data) {
         }
       }
     }
-  }
-  for (final block in support.keys) {
-    if (minuteBlocks.contains(block) || data.pins[block] == -1) continue;
-    samples.add((
-      startMs: block,
-      endMs: block + _blockMs,
-      sdnnMs: null,
-      rmssdMs: day!.points[block]!.value,
-    ));
-  }
-  if (day != null && consent != null) {
-    for (var b = from; b < from + _pageSec * 1000; b += _blockMs) {
-      if (!minuteBlocks.contains(b) && !support.containsKey(b)) {
-        held[b] = day.points.containsKey(b)
-            ? 'aggregateInputHeld'
-            : 'noDaytimeBin';
-      }
-    }
+    // Preserve page order when retries and new bins share a page.
+    samples.sort((a, b) => a.startMs.compareTo(b.startMs));
   }
   return (samples: samples, held: held, support: support, sdnnSupport: sdnnSupport);
 }
@@ -611,7 +785,7 @@ _primaryPageInputs(DatabaseExecutor db, int lo, int hi, int parentLimit) async {
   return (frames: frames, intervals: intervals);
 }
 
-/// Read-only counterpart of the overnight minute writer. No Health grants,
+/// Read-only counterpart of the overnight block writer. No Health grants,
 /// exported receipts, pinned retries or daytime aggregates enter this view.
 class EntireSleepRmssd {
   final _cache = <String, ({String stamp, double? mean})>{};
@@ -658,7 +832,7 @@ class EntireSleepRmssd {
       ranges.add((start: start.toInt(), end: end.toInt()));
     } else {
       // Export normalizes overlapping segments first. A nested wake or
-      // unwatched interval must still disqualify that minute on screen.
+      // unwatched interval must still disqualify that block on screen.
       if (staged is List) {
         for (final row in staged) {
           if (row case {'stage': 'wake' || 'awake' || 'unobserved', 'start': num a, 'end': num b}) {
@@ -769,9 +943,12 @@ Future<void> _exportPeriodicHrv({
   required DateTime Function() clock,
   required MethodChannel channel,
   required Duration timeout,
+  required bool checkLegacyWrites,
   required Set<String> writtenDays,
+  Map<HealthPermType, int>? backfillBefore,
 }) async {
-  final choices = await Prefs.readStored(appleHrvPrefs.values);
+  final choices = await _confirmedHrvChoices();
+  if (choices == null || choices[kHealthSyncPref] != true) return;
   final starts = <HealthPermType, int>{};
   for (final e in appleHrvPrefs.entries) {
     final start = choices[e.value];
@@ -787,14 +964,7 @@ Future<void> _exportPeriodicHrv({
     starts.values.reduce(math.min) ~/ 1000,
     await LocalDb.getCursorInt(LocalDb.kDecodedPrunedBeforeCursor) ?? 0,
   );
-  const edgeSql =
-      '''
-    SELECT rec_ts FROM decoded_onehz
-    WHERE device_id = ? AND $kPrimaryBandSourceSql AND device_family IN ('gen4','gen5')
-      AND rec_ts BETWEEN ? AND ? AND ts_ms = rec_ts * 1000
-    ORDER BY rec_ts DESC LIMIT 1
-  ''';
-  final edge = await db.rawQuery(edgeSql, [
+  final edge = await db.rawQuery(_hrvEdgeSql, [
     LocalDb.kPrimaryDeviceId,
     first,
     nowMs ~/ 1000,
@@ -832,6 +1002,7 @@ Future<void> _exportPeriodicHrv({
     [first ~/ _pageSec, (last - 1) ~/ _pageSec],
   );
   final held = <HealthPermType>{};
+  final priorWrites = <HealthPermType, LegacyIntervals>{};
   String? cachedLabel;
   _HrvDay? cachedDay;
   for (final row in rows) {
@@ -854,6 +1025,7 @@ Future<void> _exportPeriodicHrv({
     final label = dayLabelOf(DateTime.fromMillisecondsSinceEpoch(lo * 1000));
     if (cachedLabel != label) {
       cachedLabel = label;
+      priorWrites.clear();
       cachedDay = await db.transaction((txn) => _hrvDay(txn, label));
     }
     final day = cachedDay;
@@ -878,20 +1050,21 @@ Future<void> _exportPeriodicHrv({
                 ),
               )
               .toString();
-    String sdnnStamp(_HrvDay? d) => d == null || !d.hasDayResult
+    String sdnnStamp(_HrvDay? d) => d == null
         ? 'raw'
         : sha256.convert(utf8.encode(
-            jsonEncode(['timedGroups', d.onset, d.offset, d.tonight, d.sleepMasks]),
+            jsonEncode(['timedGroups', d.hasDayResult, d.onset, d.offset, d.tonight, d.sleepMasks]),
           )).toString();
     final stockStamp = dayStamp(day);
     final sleepStamp = sdnnStamp(day);
-    final stamp = jsonEncode(['adaptive8', revisions, hi, parentLimit, masks]);
+    final stamp = jsonEncode(['adaptive9', revisions, hi, parentLimit, masks]);
     String pageStamp(HealthPermType type) => type == HealthPermType.rmssd
         ? '$stamp:$stockStamp:${starts[type]}'
-        : 'sdnn5:$stamp:$sleepStamp:${starts[type]}';
+        : 'sdnn6:$stamp:$sleepStamp:${starts[type]}';
     final due = {
       for (final e in starts.entries)
         if (!held.contains(e.key) &&
+            (backfillBefore == null || lo * 1000 < backfillBefore[e.key]!) &&
             (page + 1) * _pageSec * 1000 > e.value &&
             row[e.key.key] != pageStamp(e.key))
           e.key,
@@ -952,7 +1125,7 @@ Future<void> _exportPeriodicHrv({
       if (!listEquals(revisions, [rev[page - 1], rev[page], rev[page + 1]])) {
         return false;
       }
-      final witness = await txn.rawQuery(edgeSql, [
+      final witness = await txn.rawQuery(_hrvEdgeSql, [
         LocalDb.kPrimaryDeviceId,
         hi - 1,
         nowMs ~/ 1000,
@@ -976,12 +1149,36 @@ Future<void> _exportPeriodicHrv({
             ? sample.sdnnMs
             : sample.rmssdMs;
         final support = sample.endMs - sample.startMs == _blockMs ? bins[block] : null;
+        if (backfillBefore != null && (block >= backfillBefore[type]! || support == null)) {
+          continue;
+        }
         if (block < consent ||
             value == null ||
             !value.isFinite ||
             value < 0 ||
             (value == 0 && support == null)) {
           continue;
+        }
+        if (checkLegacyWrites) {
+          // A failed check holds only this type, without marking its page done.
+          final prior = priorWrites[type] ?? await LegacyIntervals.forMeasurement(
+            channel, type.key,
+            DateTime.fromMillisecondsSinceEpoch(localDayStartSec(label)! * 1000),
+            DateTime.fromMillisecondsSinceEpoch(localDayEndSec(label)! * 1000),
+            timeout,
+          );
+          if (prior == null) {
+            counts['legacyUnavailable'] = (counts['legacyUnavailable'] ?? 0) + 1;
+            held.add(type);
+            complete = false;
+            break;
+          }
+          priorWrites[type] = prior;
+          if (prior.overlaps(type.key, DateTime.fromMillisecondsSinceEpoch(sample.startMs),
+              DateTime.fromMillisecondsSinceEpoch(sample.endMs))) {
+            counts['legacyOverlap'] = (counts['legacyOverlap'] ?? 0) + 1;
+            continue;
+          }
         }
         final latest = await auth.read([type.key]);
         if (latest[type.key] != HealthWriteAuth.authorized) {
@@ -1013,6 +1210,7 @@ Future<void> _exportPeriodicHrv({
           clock,
           (txn) => current(txn, type),
           counts,
+          preserveSaved: backfillBefore != null,
         );
         if (result == _MeasurementWrite.unavailable) {
           complete = false;
@@ -1029,7 +1227,9 @@ Future<void> _exportPeriodicHrv({
           );
         }
       }
-      if (complete) {
+      // A scoped pass deliberately skips newer windows and corrections;
+      // it must not mark those pages complete for the normal exporter.
+      if (complete && backfillBefore == null) {
         await db.transaction((txn) async {
           if (!await current(txn, type)) return;
           await LocalDb.setCursor(
@@ -1057,8 +1257,9 @@ Future<_MeasurementWrite> _saveHrvWindow(
   String store,
   DateTime Function() clock,
   Future<bool> Function(DatabaseExecutor) current,
-  Map<String, int> counts,
-) async {
+  Map<String, int> counts, {
+  required bool preserveSaved,
+}) async {
   final key = _windowKey(type, block);
   void count(String outcome) {
     final metric = type == HealthPermType.hrv ? 'Sdnn' : 'Rmssd';
@@ -1094,6 +1295,7 @@ Future<_MeasurementWrite> _saveHrvWindow(
       return 0;
     }
     final previous = await LocalDb.getCursor(key, txn: txn);
+    if (preserveSaved && previous?.startsWith('saved:') == true) return null;
     final parts = previous?.split(':');
     if (parts != null && parts[2] == digest) {
       if (parts.first == 'saved') return null;

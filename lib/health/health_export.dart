@@ -45,6 +45,7 @@ import '../data/db.dart';
 import '../data/hrv_v18.dart';
 import '../state/prefs.dart';
 import '../state/experimental_oxygen.dart';
+import '../sync/file_log.dart';
 import 'apple_sync_history.dart';
 import 'health_heart_rate_batch.dart';
 import 'health_permission_status.dart';
@@ -567,13 +568,17 @@ class HealthExportSingleFlight {
 // guarded op is a short bounded delete+write. Upgrade to keyed locks only if
 // profiling shows real contention (e.g. many sessions exporting at once).
 class _AsyncMutex {
-  Future<void> _tail = Future<void>.value();
+  Future<void>? _tail;
 
   Future<T> run<T>(Future<T> Function() op) {
-    final previous = _tail;
+    final previous = _tail ?? Future<void>.value();
     final completer = Completer<void>();
     _tail = completer.future;
-    return previous.then((_) => op()).whenComplete(completer.complete);
+    return previous.then((_) => op()).whenComplete(() {
+      // An idle shared lock must not retain a completed caller's async zone.
+      if (identical(_tail, completer.future)) _tail = null;
+      completer.complete();
+    });
   }
 }
 
@@ -1247,7 +1252,11 @@ class HealthExporter {
         final extra = coreOnly ? const <String>[] : await _selectedMeasurements();
         if (measurement == HealthPermType.oxygenSaturation && !coreOnly) {
           final from = (await Prefs.readStored([oxygenSharingKey]))[oxygenSharingKey];
-          if (from is int && from > 0) extra.add(HealthPermType.oxygenSaturation.key);
+          if (from is! int || from <= 0) return HealthLinkState.needsPermission;
+          final status = await oxygenStatus();
+          if (status == HealthWriteAuth.authorized) return HealthLinkState.ready;
+          if (status != HealthWriteAuth.notDetermined) return HealthLinkState.needsPermission;
+          extra.add(HealthPermType.oxygenSaturation.key);
         }
         if (!_canPresentHealthSheet) return HealthLinkState.needsPermission;
         if (measurement != null && !extra.contains(measurement.key)) {
@@ -1450,6 +1459,7 @@ class HealthExporter {
       var grants = const <String>{};
       if (_apple) {
         if (!await _appleEnabled()) {
+          if (!rmssdOnly && oxygen != null) _logOxygen('sharing disabled');
           debugPrint('[health] sampled HRV: sharing disabled');
           return 0;
         }
@@ -1459,8 +1469,12 @@ class HealthExporter {
         await _AppleAttempt.denials(store, statuses, _now());
         if (await LocalDb.storeIdentity() != store) return 0;
         await AppleSyncHistory.reconcile(forExport: true);
-        if (!rmssdOnly && oxygen != null && oxygen.sharing) {
-          await _deliverOxygen(oxygen, store, sampledDays);
+        if (!rmssdOnly && oxygen != null) {
+          if (oxygen.sharing) {
+            await _deliverOxygen(oxygen, store, sampledDays);
+          } else {
+            _logOxygen(oxygen.value.failed ? 'unavailable' : 'no sharing grant');
+          }
         }
         grants = _appleGrants(statuses);
         final sampled = rmssdOnly ? const {'rmssd'} : const {'hrv', 'rmssd'};
@@ -1482,6 +1496,7 @@ class HealthExporter {
               clock: _now,
               channel: _appleChannel,
               timeout: _deleteTimeout,
+              checkLegacyWrites: _checkLegacyWrites,
               writtenDays: sampledDays,
             );
           } on DatabaseException {
@@ -2520,8 +2535,8 @@ class HealthExporter {
         grants = grants.difference(held);
         success = false;
       }
-      // HRV and oxygen already require windows starting after new consent.
-      // Filter backfillable samples before slot assignment and receipts.
+      // HRV and oxygen check their own windows in their dedicated writers.
+      // Filter the remaining samples before slot assignment and receipts.
       final legacy = _checkLegacyWrites
           ? await LegacyIntervals.read(_appleChannel, grants, dayStart, dayEnd).timeout(_deleteTimeout)
           : LegacyIntervals.empty;

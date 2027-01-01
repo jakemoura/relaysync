@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:clock/clock.dart';
 import 'package:crypto/crypto.dart';
@@ -32,6 +31,7 @@ void main() {
   late OxygenFixture f;
   late String status;
   late String reply;
+  List<List<int>>? legacyOxygen;
   late Completer<void> firstWrite;
   final writes = <Map<String, Object?>>[];
   final sdnn = <Map<String, Object?>>[];
@@ -53,11 +53,15 @@ void main() {
     requests.clear();
     status = 'authorized';
     reply = 'written';
+    legacyOxygen = null;
     binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
       call,
     ) async {
       final args = call.arguments as Map;
       switch (call.method) {
+        case 'legacyIntervals':
+          expect(args['types'], [type]);
+          return {type: ?legacyOxygen};
         case 'requestWrite':
           requests.add(args['types'] as List<Object?>);
           return true;
@@ -93,7 +97,6 @@ void main() {
       identity: Gen5HistoryLink.helloBody()..setAll(91, [50, 43, 2]),
     );
     f.app.healthSyncEnabled = true;
-    await f.app.oxygen.enable();
     expect(f.app.oxygen.sharing, isFalse);
   });
   tearDown(edDrop);
@@ -104,9 +107,7 @@ void main() {
       await withClock(Clock.fixed(start), () => f.app.setOxygenSharing(true)),
       isTrue,
     );
-    expect(requests, [
-      [type],
-    ]);
+    expect(requests, isEmpty);
   }
 
   Future<void> night({
@@ -148,14 +149,9 @@ void main() {
           // foreground transfer. Opening it during a drain invalidates proof.
           f.app.paired = await PairedDevice.load();
           await f.app.oxygen.restoreForSync();
-          expect(
-            prefixReceipts,
-            [
-              {'start': f.start, 'end': f.start + page - 1},
-            ],
-            reason:
-                'headless receipt before foreground, sharing=${link.engine.oxygenReceiver?.backgroundFrom != null}',
-          );
+          expect(prefixReceipts, [
+            {'start': f.start, 'end': f.start + page - 1},
+          ], reason: 'headless receipt before foreground');
           f.link.page = link.page;
           link = f.link;
         }
@@ -253,10 +249,8 @@ void main() {
     'shifted',
     'offline',
     'offline without serial',
-    'offline local already on',
   ]) {
     test('Steps and oxygen choices persist with $state pairing', () async {
-      if (state != 'offline local already on') await f.app.oxygen.disable();
       if (state != 'connected') {
         await f.link.engine.debugDropLink();
         f.app.device.connection = 'disconnected';
@@ -277,7 +271,6 @@ void main() {
       }
       expect(await f.app.saveAppleSelection({HealthPermType.steps}), isTrue);
       expect(f.app.healthCore, {HealthPermType.steps});
-      if (state != 'offline local already on') await f.app.oxygen.enable();
       expect(f.app.oxygen.value.enabled, isTrue);
       expect(f.app.oxygen.sharing, isFalse);
       final from = DateTime.fromMillisecondsSinceEpoch(f.start * 1000 - 1);
@@ -315,13 +308,11 @@ void main() {
   test(
     'unrelated HELLO cannot bind the saved primary or contribute after restart',
     () async {
-      await f.app.oxygen.disable();
       await f.link.engine.debugDropLink();
       await f.link.connect(
         id: 'AA:BB:CC:DD:EE:02',
         identity: Gen5HistoryLink.helloBody()..[49] = 2,
       );
-      await f.app.oxygen.enable();
       await allow();
       await f.app.healthSyncNow();
       await f.restartApple();
@@ -336,7 +327,10 @@ void main() {
         readOnly: true,
       );
       try {
-        expect((await archive.query('permission')).single['hardware'], isNull);
+        expect(
+          (await archive.query('permission')).single['hardware'],
+          isNotNull,
+        );
         expect(await archive.query('receipt'), isEmpty);
       } finally {
         await archive.close();
@@ -349,9 +343,7 @@ void main() {
       await firstWrite.future.timeout(const Duration(seconds: 10));
       await f.app.healthSyncNow();
       expect(writes.single['value'], 94.5);
-      expect(requests, [
-        [type],
-      ]);
+      expect(requests, isEmpty);
     },
   );
 
@@ -366,9 +358,14 @@ void main() {
       addTearDown(fresh.dispose);
       await fresh.oxygen.restoreForSync();
       expect(fresh.oxygen.sharing, isTrue);
-      fresh.paired = PairedDevice('another', null, generation: 'gen5');
+      await PairedDevice.save('another', 'OTHER', generation: 'gen5');
+      fresh.paired = await PairedDevice.load();
       expect(fresh.oxygen.sharing, isFalse);
       expect(next.engine.oxygenReceiver, isNull);
+      await fresh.oxygen.restoreForSync();
+      expect(fresh.oxygen.value.enabled, isTrue);
+      expect(fresh.oxygen.sharing, isFalse);
+      expect(fresh.oxygen.value.nights, isEmpty);
       await f.app.oxygen.refresh();
       expect(f.app.oxygen.sharing, isFalse);
       expect(writes, isEmpty);
@@ -378,7 +375,6 @@ void main() {
   test(
     'serialless paired Gen5 restores background capture and sends once across restart',
     () async {
-      await f.app.oxygen.disable();
       await f.link.engine.debugDropLink();
       await PairedDevice.clear();
       await PairedDevice.save(
@@ -389,7 +385,6 @@ void main() {
       f.app.paired = await PairedDevice.load();
       expect(f.app.paired!.serial, isNull);
       await f.link.connect(identity: Gen5HistoryLink.shiftedHello());
-      await f.app.oxygen.enable();
       await allow();
       final paired = f.app.paired!;
       final engine = createHeadlessSyncEngine(
@@ -423,7 +418,7 @@ void main() {
       expect(fresh.oxygen.reading(f.day)?.percent, 96.5);
       await fresh.healthSyncNow();
       expect(writes, hasLength(1));
-      expect(requests, hasLength(1));
+      expect(requests, isEmpty);
     },
   );
 
@@ -443,7 +438,7 @@ void main() {
         );
         return true;
       }, paired: paired);
-      expect(engine.oxygenReceiver?.backgroundFrom, f.start * 1000 - 1);
+      expect(engine.oxygenReceiver, isNotNull);
       await night(backgroundEnd: 1830, headless: link);
       await f.app.healthSyncNow();
       expect(writes.single['value'], 96.5);
@@ -463,25 +458,22 @@ void main() {
     },
   );
 
-  test(
-    'headless oxygen cannot inherit local-only consent or a restored timestamp',
-    () async {
-      final paired = f.app.paired!;
-      final engine = createHeadlessSyncEngine(
-        paired: paired,
-        relayHistoryChecks: true,
-      );
-      await connectHeadless(engine, () async {
-        expect(engine.oxygenReceiver, isNull);
-        return false;
-      }, paired: paired);
-      expect(writes, isEmpty);
-      expect(requests, isEmpty);
-    },
-  );
+  test('headless capture works without sharing and never prompts', () async {
+    final paired = f.app.paired!;
+    final engine = createHeadlessSyncEngine(
+      paired: paired,
+      relayHistoryChecks: true,
+    );
+    await connectHeadless(engine, () async {
+      expect(engine.oxygenReceiver, isNotNull);
+      return false;
+    }, paired: paired);
+    expect(writes, isEmpty);
+    expect(requests, isEmpty);
+  });
 
   test(
-    'headless oxygen withdrawal during a page keeps the ACK but no evidence',
+    'headless withdrawal during a page keeps local evidence and ACK only',
     () async {
       await allow();
       final paired = f.app.paired!;
@@ -507,7 +499,7 @@ void main() {
         '${f.folder.path}/local-readings.db',
         readOnly: true,
       );
-      expect(await archive.query('receipt'), isEmpty);
+      expect(await archive.query('receipt'), hasLength(1));
       await archive.close();
       expect(link.acknowledgements.single.$2, link.commits.single);
       expect(
@@ -536,11 +528,13 @@ void main() {
         await f.app.healthSyncNow();
         expect(writes, hasLength(1));
         final sample = writes.single;
+        final wakeMs = (f.start + f.seconds - 1) * 1000;
+        // This fixture's midpoint is yesterday; stay on the wake day.
         expect(sample, {
           'type': type,
           'day': f.day,
-          'startTime': f.start * 1000,
-          'endTime': (f.start + f.seconds - 1) * 1000,
+          'startTime': wakeMs - 1000,
+          'endTime': wakeMs - 1000,
           'value': 96.5,
           'source': 'band',
           'deviceFamily': 'gen5',
@@ -552,6 +546,8 @@ void main() {
         expect(sample['version'], isA<int>());
         final entry = (await AppleSyncHistory.load(f.day)).entries.single;
         expect(entry.status, AppleSyncStatus.sent);
+        expect(entry.start, entry.end);
+        expect(dayLabelOf(entry.start!), f.day);
         expect(entry.value, 96.5);
         expect(entry.unit, '%');
         expect(await f.app.healthSyncNow(), 0);
@@ -559,6 +555,400 @@ void main() {
       },
     );
   }
+
+  // Keep the manual sleep window fixed and bind the current input proof
+  // to the edge at which the night was derived.
+  Future<void> deriveAt(
+    int edge, {
+    bool finalized = true,
+    bool confirmed = false,
+  }) async {
+    final db = await LocalDb.instance;
+    final row = (await LocalDb.dayResult(f.day))!;
+    final bundle = jsonDecode(row['payload_json'] as String) as Map;
+    if (confirmed) {
+      await LocalDb.putSleepOverride(
+        dayId: f.day,
+        onsetTs: f.start,
+        offsetTs: f.start + f.seconds - 1,
+        source: 'confirmed',
+      );
+      bundle['sleep_source'] = 'confirmed';
+    }
+    bundle['data_edge_sec'] = bundle['health_primary_edge_sec'] = edge;
+    bundle['health_sleep_proof'] = LocalDb.healthSleepProof(
+      await LocalDb.healthSleepInputs(db, f.day),
+      bundle,
+    );
+    await db.update(
+      'day_result',
+      {'payload_json': jsonEncode(bundle), 'finalized': finalized ? 1 : 0},
+      where: 'day_id = ?',
+      whereArgs: [f.day],
+    );
+    await f.app.oxygen.refresh();
+  }
+
+  test(
+    'confirmed oxygen survives a saved +5s burst but not unread history',
+    () async {
+      await allow();
+      status = 'denied';
+      final edge = f.start + f.seconds - 1 + 90;
+      final newest = edge + 5;
+      final now = DateTime.fromMillisecondsSinceEpoch((newest + 1000) * 1000);
+      await withClock(Clock.fixed(now), () async {
+        await f.link.sync([
+          ...f.rows.take(30),
+          f.frame(edge - f.start, 0, record: 30),
+        ]);
+        await f.saveNight();
+        await deriveAt(edge, finalized: false, confirmed: true);
+        expect(f.app.oxygen.reading(f.day)?.percent, 94.5);
+        await f.link.sync([f.frame(newest - f.start, 0, record: 31)]);
+        Future<void> report(int gap) => LocalDb.upsertSyncLedgerEntry(
+          status: 'complete',
+          metaPatch: {'strap_history_newest_ts': newest + gap},
+        );
+        await report(0);
+        await deriveAt(edge, finalized: false);
+        await f.app.healthSyncNow();
+        expect(f.app.oxygen.reading(f.day)?.percent, 94.5);
+        await f.restartApple();
+        await f.app.oxygen.refresh();
+        expect(f.app.oxygen.reading(f.day)?.percent, 94.5);
+        status = 'authorized';
+        for (final gap in [120, 600]) {
+          await report(gap);
+          await f.app.healthSyncNow();
+          expect(f.app.oxygen.value.nights[f.day]?.pending, isTrue);
+          expect(writes, isEmpty);
+        }
+        await report(0);
+        await f.app.oxygen.refresh();
+        await f.app.healthSyncNow();
+        await f.app.healthSyncNow();
+        expect(writes.single['value'], 94.5);
+      });
+    },
+  );
+
+  for (final nextDay in [true, false]) {
+    test(
+      'oxygen retries once after fully saved ${nextDay ? 'next day 00:10' : 'settled daytime +5s'}',
+      () async {
+        await allow();
+        status = 'denied';
+        await night();
+        final edge = f.start + f.seconds - 1 + 3600;
+        final newest = nextDay ? localDayEndSec(f.day)! + 600 : edge + 5;
+        final now = DateTime.fromMillisecondsSinceEpoch((newest + 60) * 1000);
+        await withClock(Clock.fixed(now), () async {
+          await f.link.sync([f.frame(edge - f.start, 0, record: f.seconds)]);
+          await deriveAt(edge, finalized: nextDay);
+          await f.app.healthSyncNow();
+          expect(f.app.oxygen.reading(f.day)?.percent, 96.5);
+          expect(writes, isEmpty);
+          final frozen = await LocalDb.dayResult(f.day);
+
+          await f.link.sync([
+            f.frame(newest - f.start, 0, record: f.seconds + 1),
+          ]);
+          expect(
+            await LocalDb.healthPrimaryEdge(await LocalDb.instance),
+            newest,
+          );
+          await LocalDb.upsertSyncLedgerEntry(
+            status: 'complete',
+            metaPatch: {'strap_history_newest_ts': newest},
+          );
+          if (nextDay) {
+            await f.app.oxygen.refresh();
+            expect(await LocalDb.dayResult(f.day), frozen);
+          } else {
+            // Same-day records change the input proof, not the settled edge.
+            await deriveAt(edge, finalized: false);
+          }
+          final initial = f.app.oxygen.reading(f.day)?.percent;
+          await f.restartApple();
+          await f.app.oxygen.refresh();
+          await f.app.healthSyncNow();
+          final reopened = f.app.oxygen.reading(f.day)?.percent;
+          expect(writes, isEmpty);
+          status = 'authorized';
+          final retry = await f.app.healthSyncNow();
+          final replay = await f.app.healthSyncNow();
+          expect(
+            (initial, reopened, retry, replay, writes.length),
+            (96.5, 96.5, 1, 0, 1),
+          );
+          expect(writes.single['value'], 96.5);
+        });
+      },
+    );
+  }
+
+  for (final gap in [120, 600]) {
+    test(
+      'oxygen waits for $gap seconds of strap backlog across reopen',
+      () async {
+        await allow();
+        final wake = f.start + f.seconds - 1;
+        final saved = wake + 90;
+        final newest = saved + gap;
+        final now = DateTime.fromMillisecondsSinceEpoch((wake + 1000) * 1000);
+        Future<void> complete() => LocalDb.upsertSyncLedgerEntry(
+          status: 'complete',
+          metaPatch: {'strap_history_newest_ts': newest},
+        );
+
+        await withClock(Clock.fixed(now), () async {
+          await f.link.sync([
+            ...f.rows.take(30),
+            f.frame(saved - f.start, 0, record: 30),
+          ]);
+          await LocalDb.upsertSyncLedgerEntry(status: 'running');
+          await f.saveNight();
+          await complete();
+          await deriveAt(saved);
+          await f.app.healthSyncNow();
+          final initial = f.app.oxygen.value.nights[f.day]!;
+          await f.restartApple();
+          await f.app.oxygen.refresh();
+          await f.app.healthSyncNow();
+          final reopened = f.app.oxygen.value.nights[f.day]!;
+          expect(
+            (reopened.pending, reopened.value, writes.length),
+            (true, null, 0),
+          );
+          expect((initial.pending, initial.value), (true, null));
+
+          await deriveAt(newest);
+          expect(f.app.oxygen.value.nights[f.day]?.pending, isTrue);
+          await deriveAt(saved);
+          await f.link.connect();
+          await f.link.sync([
+            for (var i = 1; i <= gap; i++)
+              f.frame(saved + i - f.start, 0, record: 30 + i),
+          ]);
+          await complete();
+          expect(
+            await LocalDb.healthPrimaryEdge(await LocalDb.instance),
+            newest,
+          );
+          await deriveAt(saved, finalized: false);
+          expect(f.app.oxygen.value.nights[f.day]?.pending, isTrue);
+          expect(writes, isEmpty);
+          await deriveAt(newest, finalized: false);
+          await firstWrite.future.timeout(const Duration(seconds: 10));
+          await f.app.healthSyncNow();
+          expect(writes.single['value'], 94.5);
+          await f.restartApple();
+          await f.app.oxygen.refresh();
+          expect(f.app.oxygen.reading(f.day)?.percent, 94.5);
+          expect(await f.app.healthSyncNow(), 0);
+          expect(writes, hasLength(1));
+        });
+      },
+    );
+  }
+
+  test('oxygen rechecks strap backlog before dispatch', () async {
+    await allow();
+    status = 'denied';
+    await f.link.sync(f.rows.take(30).toList());
+    await f.saveNight();
+    await f.app.healthSyncNow();
+    expect(f.app.oxygen.reading(f.day)?.percent, 94.5);
+    await LocalDb.upsertSyncLedgerEntry(
+      status: 'complete',
+      metaPatch: {'strap_history_newest_ts': f.start + f.seconds + 120},
+    );
+    status = 'authorized';
+    await f.app.healthSyncNow();
+    expect(f.app.oxygen.value.nights[f.day]?.pending, isTrue);
+    expect(writes, isEmpty);
+    expect(
+      await LocalDb.getCursor('health_apple_digest:$type:${f.day}'),
+      isNull,
+    );
+  });
+
+  test('invalid capture metadata keeps oxygen pending', () async {
+    await allow();
+    await f.link.sync(f.rows.take(30).toList());
+    final db = await LocalDb.instance;
+    for (final raw in ['{', '[]', '{"strap_history_newest_ts":"1"}']) {
+      await db.update('sync_ledger', {
+        'meta_json': raw,
+      }, where: "chunk_id = 'capture'");
+      await f.saveNight();
+      await f.app.healthSyncNow();
+      expect(f.app.oxygen.value.nights[f.day]?.pending, isTrue, reason: raw);
+      expect(writes, isEmpty);
+    }
+  });
+
+  test(
+    'a complete early drain and extended sleep replace one wake-day point',
+    () async {
+      await allow();
+      final wake = f.start + f.seconds - 1;
+      await f.link.sync([
+        ...f.rows.take(30),
+        f.frame(f.seconds, 0, record: 30),
+      ]);
+      await withClock(
+        Clock.fixed(DateTime.fromMillisecondsSinceEpoch((wake + 1) * 1000)),
+        f.saveNight,
+      );
+      expect(f.app.oxygen.reading(f.day)?.percent, 94.5);
+      await firstWrite.future.timeout(const Duration(seconds: 10));
+      await f.app.healthSyncNow();
+      final first = writes.single;
+      expect(first['startTime'], (wake - 1) * 1000);
+      const extension = 3600;
+      await f.link.sync([
+        for (var i = 0; i < 5; i++)
+          f.frame(f.seconds + 10 + i, 96, record: 31 + i),
+        f.frame(f.seconds + extension, 0, record: 36),
+      ]);
+      await f.saveNight(extend: extension);
+      await f.app.healthSyncNow();
+      final mid = (f.start + wake + extension) * 500;
+      expect(writes, hasLength(2));
+      expect(writes.last['day'], first['day']);
+      expect(writes.last['version'], greaterThan(first['version'] as int));
+      expect(writes.last['value'], isNot(first['value']));
+      expect(writes.last['startTime'], mid);
+      expect(writes.last['endTime'], mid);
+      expect(mid, lessThan((wake + extension) * 1000));
+      expect(dayLabelOf(DateTime.fromMillisecondsSinceEpoch(mid)), f.day);
+      await f.saveNight(extend: extension);
+      await f.app.healthSyncNow();
+      expect(writes, hasLength(2));
+      expect(
+        (await AppleSyncHistory.load(
+          f.day,
+        )).entries.single.start?.millisecondsSinceEpoch,
+        mid,
+      );
+    },
+  );
+
+  for (final overlap in ['none', 'resume', 'second derive', 'withdrawal']) {
+    test(
+      'sync immediately after a derive waits for oxygen: $overlap',
+      () async {
+        await allow();
+        status = 'denied';
+        const extension = 3600;
+        await f.link.sync([
+          ...f.rows.take(30),
+          f.frame(f.seconds + extension, 0, record: 30),
+        ]);
+        await f.saveNight(extend: extension);
+        await f.app.healthSyncNow();
+        expect(writes, isEmpty);
+        status = 'authorized';
+
+        var reads = 0;
+        Future<void>? resumed;
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(
+          const MethodChannel('openstrap/storage'),
+          (call) async {
+            expect(call.method, 'oxygenMeasurementsDirectory');
+            // The first read is the derive's, the second is the exporter's.
+            if (++reads == 2) {
+              switch (overlap) {
+                case 'resume':
+                  resumed = f.app.oxygen.refresh();
+                case 'second derive':
+                  f.app.insightsRevision.value++;
+                case 'withdrawal':
+                  expect(await Prefs.setIntAcked(key, 0), isTrue);
+              }
+            }
+            return f.folder.path;
+          },
+        );
+        f.app.insightsRevision.value++;
+        expect(f.app.oxygen.value.busy, isTrue);
+        expect(f.app.oxygen.value.nights, isEmpty);
+        final result = await f.app.healthSyncNow();
+        await resumed;
+        expect(reads, greaterThanOrEqualTo(2));
+        if (overlap == 'withdrawal') {
+          expect(result, 0);
+          expect(f.app.oxygen.sharing, isFalse);
+          expect(writes, isEmpty);
+          expect(
+            await LocalDb.getCursor('health_apple_digest:$type:${f.day}'),
+            isNull,
+          );
+          return;
+        }
+        expect(result, 1);
+        final mid = (2 * f.start + f.seconds - 1 + extension) * 500;
+        expect(writes.single['startTime'], mid);
+        expect(writes.single['endTime'], mid);
+        expect(writes.single['day'], f.day);
+        f.app.insightsRevision.value++;
+        expect(await f.app.healthSyncNow(), 0);
+        expect(writes, hasLength(1));
+      },
+    );
+  }
+
+  test(
+    'cold start retries a background night without Home or a manual sync',
+    () async {
+      await allow();
+      status = 'denied';
+      await night(backgroundEnd: 1830);
+      await f.app.healthSyncNow();
+      expect(writes, isEmpty);
+      status = 'authorized';
+      await f.restartApple();
+      await firstWrite.future.timeout(const Duration(seconds: 10));
+      await f.app.healthSyncNow();
+      expect(writes.single['day'], f.day);
+      expect(writes.single['startTime'], writes.single['endTime']);
+      expect(
+        (await AppleSyncHistory.load(f.day)).entries.single.status,
+        AppleSyncStatus.sent,
+      );
+      expect(requests, isEmpty);
+    },
+  );
+
+  test(
+    'midnight wake cannot supply a strictly earlier point on that day',
+    () async {
+      await allow();
+      await f.link.sync(f.rows);
+      await f.saveNight(extend: -59);
+      expect(f.app.oxygen.value.nights[f.day]?.value, 94.5);
+      await f.app.healthSyncNow();
+      expect(writes, isEmpty);
+    },
+  );
+
+  test(
+    'a night spanning the sharing choice keeps its full sleep window',
+    () async {
+      final late = DateTime.fromMillisecondsSinceEpoch(f.start * 1000 + 1);
+      expect(
+        await withClock(Clock.fixed(late), () => f.app.setOxygenSharing(true)),
+        isTrue,
+      );
+      await night();
+      await f.app.healthSyncNow();
+      expect(writes.single['value'], 96.5);
+    },
+  );
 
   test(
     'oxygen lost reply survives restart and corrections and undo advance the version',
@@ -579,7 +969,8 @@ void main() {
         healthExporter: HealthExporter(isApple: true),
       )..paired = f.app.paired;
       addTearDown(restarted.dispose);
-      await restarted.oxygen.refresh();
+      await restarted.oxygen.restoreForSync();
+      expect(restarted.oxygen.reading(f.day)?.percent, 96.5);
       reply = 'written';
       expect(await restarted.healthSyncNow(), 1);
       expect(writes.last, first);
@@ -589,7 +980,9 @@ void main() {
       await f.app.healthSyncNow();
       expect(writes, hasLength(before + 1));
       final correction = writes.last;
-      expect(correction['startTime'], (first['startTime'] as int) + 1000);
+      // The onset changed but the pre-midnight midpoint still falls back
+      // to the same second. The correction must still advance the version.
+      expect(correction['startTime'], first['startTime']);
       expect(correction['version'], greaterThan(first['version'] as int));
       await f.saveNight();
       await f.app.healthSyncNow();
@@ -728,8 +1121,111 @@ void main() {
     });
   }
 
+  String build37Digest() {
+    final wake = (f.start + f.seconds - 1) * 1000;
+    return sha256
+        .convert(
+          utf8.encode(
+            jsonEncode({
+              'type': type,
+              'day': f.day,
+              'value': 96.5,
+              'startTime': wake - 1000,
+              'endTime': wake - 1000,
+              'method': 'overnight_spo2_v2',
+              'source': 'band',
+              'deviceFamily': 'gen5',
+              'consentFrom': f.start * 1000 - 1,
+              'onsetMs': f.start * 1000,
+              'wakeMs': wake,
+            }),
+          ),
+        )
+        .toString();
+  }
+
   test(
-    'a method rename never repeats a saved oxygen sample or renumbers a retry',
+    'Build 37 saved point survives upgrade and a new sharing grant',
+    () async {
+      await allow();
+      final cursor = 'health_apple_digest:$type:${f.day}';
+      await LocalDb.setCursor(cursor, 'saved:123:${build37Digest()}');
+      await night();
+      await f.app.healthSyncNow();
+      expect(await LocalDb.getCursor(cursor), startsWith('saved:123:'));
+      expect(writes, isEmpty);
+      expect(await f.app.setOxygenSharing(false), isTrue);
+      await f.restartApple();
+      expect(await f.app.setOxygenSharing(true), isTrue);
+      await f.app.healthSyncNow();
+      expect(writes, isEmpty);
+    },
+  );
+
+  for (final state in ['saved', 'pending']) {
+    test('Build 37 $state point survives upgrade while sharing is off', () async {
+      await night();
+      final oldGrant = f.start * 1000 - 1;
+      final archive = await openDatabase('${f.folder.path}/local-readings.db');
+      try {
+        // After withdrawal, only the archived points retain the original grant.
+        final rows = await archive.query('receipt');
+        expect(rows, isNotEmpty);
+        for (final row in rows) {
+          final data = jsonDecode(row['bursts'] as String) as Map;
+          await archive.update(
+            'receipt',
+            {
+              'bursts': jsonEncode({
+                'from': oldGrant,
+                'points': data['points'],
+              }),
+            },
+            where: 'start = ?',
+            whereArgs: [row['start']],
+          );
+        }
+      } finally {
+        await archive.close();
+      }
+      await Prefs.setIntAcked(key, 0);
+      final wake = (f.start + f.seconds - 1) * 1000;
+      final digest = build37Digest();
+      final cursor = 'health_apple_digest:$type:${f.day}';
+      await LocalDb.setCursor(cursor, '$state:123:$digest');
+      await f.restartApple();
+      expect(f.app.oxygen.sharing, isFalse);
+      expect(f.app.oxygen.value.nights[f.day]?.value, 96.5);
+      await f.app.healthSyncNow();
+      expect(await LocalDb.getCursor(cursor), '$state:123:$digest');
+      expect(writes, isEmpty);
+      status = 'denied';
+      expect(await f.app.setOxygenSharing(true), isTrue);
+      await f.app.healthSyncNow();
+      expect(writes, isEmpty);
+      status = 'authorized';
+      await f.app.healthSyncNow();
+      await f.restartApple();
+      await f.app.healthSyncNow();
+      expect(await LocalDb.getCursor(cursor), startsWith('saved:123:'));
+      final retries = state == 'saved' ? 0 : 1;
+      expect(writes, hasLength(retries));
+      if (state == 'pending') {
+        expect(writes.single['version'], 123);
+        expect(writes.single['consentFrom'], (await Prefs.readStored())[key]);
+        expect(writes.single['consentFrom'], isNot(oldGrant));
+      }
+      await f.saveNight(shift: 1);
+      await f.app.healthSyncNow();
+      await f.app.healthSyncNow();
+      expect(writes, hasLength(retries + 1));
+      expect(writes.last['startTime'], wake - 1000);
+      expect(writes.last['version'], greaterThan(123));
+    });
+  }
+
+  test(
+    'a legacy interval is corrected once with a newer wake-day point',
     () async {
       await allow();
       final sample = {
@@ -748,41 +1244,140 @@ void main() {
       await LocalDb.setCursor(cursor, 'saved:123:$digest');
       await night();
       await f.app.healthSyncNow();
-      expect(writes, isEmpty);
-      await LocalDb.setCursor(cursor, 'pending:123:$digest');
+      expect(writes.single['version'], greaterThan(123));
+      expect(writes.single['startTime'], (f.start + f.seconds - 2) * 1000);
+      expect(writes.single['endTime'], writes.single['startTime']);
       await f.app.healthSyncNow();
-      expect(writes.single['version'], 123);
       expect(writes.single['method'], 'overnight_spo2_v2');
     },
   );
 
-  for (final scenario in ['no consent', 'previous night']) {
-    test(
-      'oxygen rejects $scenario even with a plausible local estimate',
-      () async {
-        if (scenario == 'previous night') {
-          expect(await f.app.setOxygenSharing(true), isTrue);
-        }
-        await night();
-        await f.app.healthSyncNow();
-        expect(writes, isEmpty);
-        expect((await AppleSyncHistory.load(f.day)).summaries, isEmpty);
-      },
-    );
-  }
+  test(
+    'local-only headless prefix joins foreground before granting sharing',
+    () async {
+      final paired = f.app.paired!;
+      final engine = createHeadlessSyncEngine(
+        paired: paired,
+        relayHistoryChecks: true,
+      );
+      final link = Gen5HistoryLink(engine: engine);
+      await connectHeadless(engine, () async {
+        await link.connect();
+        return true;
+      }, paired: paired);
+      await night(backgroundEnd: 1830, headless: link);
+      expect(writes, isEmpty);
+      expect(requests, isEmpty);
+      expect(f.app.oxygen.reading(f.day), isNull);
+      expect(await f.app.setOxygenSharing(true), isTrue);
+      await firstWrite.future.timeout(const Duration(seconds: 10));
+      await f.app.healthSyncNow();
+      expect(writes.single['value'], 96.5);
+      expect(
+        writes.single['startTime'] as int,
+        lessThan(writes.single['consentFrom'] as int),
+      );
+    },
+  );
+
+  test('1.x oxygen point protects the night even when its midpoint moves', () async {
+    final older = dayLabelBefore(f.day, 1)!;
+    final delta = localDayStartSec(older)! - localDayStartSec(f.day)!;
+    await f.link.sync([
+      for (var i = 0; i < 6; i++) f.frame(delta + i, 95, record: i),
+      f.frame(delta + f.seconds - 1, 0, record: 6),
+    ]);
+    await night();
+    await f.saveNight(wakeDay: older);
+    await f.restartApple(checkLegacyWrites: true);
+    expect(await f.app.setOxygenSharing(true), isTrue);
+    await f.app.healthSyncNow();
+    expect(writes, isEmpty, reason: 'an incomplete legacy reply is not clearance');
+    final oldPoint = (f.start + delta + 1800) * 1000;
+    legacyOxygen = [[oldPoint, oldPoint]];
+    await f.restartApple(checkLegacyWrites: true);
+    await f.app.healthSyncNow();
+    await f.app.healthSyncNow();
+    expect(writes.single['day'], f.day);
+    expect(await LocalDb.getCursor('health_apple_digest:$type:$older'), isNull);
+    expect((await AppleSyncHistory.load(older)).entries, isEmpty);
+    expect(f.app.oxygen.value.nights[older]?.value, 95);
+    expect(requests, isEmpty);
+  });
 
   test(
-    'local-only transfer stays private after consent, duplicate transfer and reopen',
+    'upgrade without local choice backfills every eligible date once across toggles',
+    () async {
+      final older = dayLabelBefore(f.day, 1)!;
+      final delta = localDayStartSec(older)! - localDayStartSec(f.day)!;
+      await f.link.sync([
+        for (var i = 0; i < 6; i++) f.frame(delta + i, 95, record: i),
+        f.frame(delta + f.seconds - 1, 0, record: 6),
+      ]);
+      await night();
+      await f.saveNight(wakeDay: older);
+      expect(f.app.oxygen.value.nights[older]?.value, 95);
+      expect((await Prefs.readStored())['local_oxygen_v1'], isNull);
+      expect(writes, isEmpty);
+      await f.restartApple();
+      expect(f.app.oxygen.sharing, isFalse);
+      expect(f.app.oxygen.value.nights[f.day]?.value, 96.5);
+      expect(f.app.oxygen.value.nights[older]?.value, 95);
+      expect(await f.app.setOxygenSharing(true), isTrue);
+      await firstWrite.future.timeout(const Duration(seconds: 10));
+      await f.app.healthSyncNow();
+      expect(writes.map((w) => w['day']), unorderedEquals([older, f.day]));
+      for (final w in writes) {
+        final wake = localDayStartSec(w['day'] as String)! + 59;
+        expect(w['startTime'], (wake - 1) * 1000);
+        expect(w['endTime'], w['startTime']);
+      }
+      await f.restartApple();
+      await f.saveNight();
+      await f.app.healthSyncNow();
+      for (final master in [false, true]) {
+        expect(
+          await (master
+              ? f.app.setHealthSync(false)
+              : f.app.setOxygenSharing(false)),
+          isTrue,
+        );
+        expect(f.app.oxygen.sharing, isFalse);
+        await f.app.healthSyncNow();
+        expect(f.app.oxygen.value.nights[older]?.value, 95);
+        expect(f.app.oxygen.value.nights[f.day]?.value, 96.5);
+        if (master) expect(await f.app.setHealthSync(true), isTrue);
+        expect(await f.app.setOxygenSharing(true), isTrue);
+        await f.app.healthSyncNow();
+        expect(writes, hasLength(2));
+      }
+      await f.saveNight(shift: 1);
+      await f.app.healthSyncNow();
+      await f.app.healthSyncNow();
+      expect(writes, hasLength(3));
+      expect(writes.last['day'], f.day);
+    },
+  );
+
+  test(
+    'an undecided grant requests only oxygen and cannot dispatch until authorized',
     () async {
       await night();
-      await allow();
-      await night();
-      await LocalDb.close();
-      await f.app.oxygen.refresh();
-      expect(f.app.oxygen.value.nights[f.day]?.value, 96.5);
-      expect(f.app.oxygen.reading(f.day), isNull);
+      status = 'notDetermined';
+      expect(await f.app.setOxygenSharing(true), isTrue);
+      expect(requests, [
+        [type],
+      ]);
       await f.app.healthSyncNow();
       expect(writes, isEmpty);
+      status = 'authorized';
+      await f.app.healthSyncNow();
+      expect(writes, hasLength(1));
+      status = 'denied';
+      await f.saveNight(shift: 1);
+      await f.app.healthSyncNow();
+      expect(writes, hasLength(1));
+      expect(requests, hasLength(1));
     },
   );
 
@@ -842,32 +1437,67 @@ void main() {
   );
 
   test(
-    'oxygen clear retry stops sharing but keeps sent history and strap data',
+    'a stale refresh cannot undo a refused stop or turn its retry into a grant',
     () async {
+      status = 'denied';
       await allow();
       await night();
       await f.app.healthSyncNow();
-      expect(writes, hasLength(1));
-      f.failNextDirectory = true;
-      await f.app.oxygen.disable();
-      await f.app.oxygen.restoreForSync();
-      await f.app.oxygen.refresh();
-      expect(f.app.oxygen.value.clearing, isTrue);
+      final original = SharedPreferencesStorePlatform.instance;
+      refuseOxygenStop();
+      late Future<void> refresh;
+      late Future<bool> stop;
+      final db = await LocalDb.instance;
+      await db.transaction((tx) async {
+        // Queue a read of the absent marker ahead of the withdrawal write,
+        // but hold both until the in-memory stop has taken effect.
+        refresh = f.app.oxygen.refresh();
+        await Future<void>.delayed(Duration.zero);
+        stop = f.app.setOxygenSharing(false);
+        expect(f.app.oxygen.sharing, isFalse);
+      });
+      await refresh;
+      expect(await stop, isFalse);
+      expect(await LocalDb.getCursor(LocalDb.kOxygenShareDenied), '1');
+      expect(f.app.oxygen.stopPending, isTrue);
       expect(f.app.oxygen.sharing, isFalse);
-      expect(f.link.engine.oxygenReceiver, isNull);
-      expect((await Prefs.readStored([key]))[key], 0);
-      await f.app.oxygen.disable();
+      expect(f.app.oxygen.value.nights[f.day]?.value, 96.5);
+      SharedPreferencesStorePlatform.instance = original;
+      status = 'authorized';
+      expect(await f.app.setOxygenSharing(true), isFalse);
+      expect(await f.app.setOxygenSharing(false), isTrue);
       await f.app.healthSyncNow();
-      expect(writes, hasLength(1));
-      expect(f.app.oxygen.value.clearing, isFalse);
-      expect(
-        (await AppleSyncHistory.load(f.day)).entries.single.status,
-        AppleSyncStatus.sent,
-      );
-      expect(
-        await (await LocalDb.instance).query('decoded_onehz'),
-        hasLength(f.seconds),
-      );
+      expect(f.app.oxygen.stopPending, isFalse);
+      expect(f.app.oxygen.sharing, isFalse);
+      expect((await Prefs.readStored())[key], 0);
+      expect(await LocalDb.getCursor(LocalDb.kOxygenShareDenied), isNull);
+      expect(f.app.oxygen.value.nights[f.day]?.value, 96.5);
+      expect(writes, isEmpty);
+      expect(requests, isEmpty);
+    },
+  );
+
+  test(
+    'a persisted denial discovered on enable requires an off-only retry',
+    () async {
+      await night();
+      expect(f.app.oxygen.stopPending, isFalse);
+      await LocalDb.setCursor(LocalDb.kOxygenShareDenied, '1');
+      status = 'notDetermined';
+      expect(await f.app.setOxygenSharing(true), isFalse);
+      expect(f.app.oxygen.stopPending, isTrue);
+      expect(f.app.oxygen.sharing, isFalse);
+      expect(f.app.oxygen.value.busy, isFalse);
+      expect(f.app.oxygen.value.nights[f.day]?.value, 96.5);
+      expect(await LocalDb.getCursor(LocalDb.kOxygenShareDenied), '1');
+      expect((await Prefs.readStored())[key], 1);
+      expect(await f.app.setOxygenSharing(false), isTrue);
+      await f.restartApple();
+      await f.app.healthSyncNow();
+      expect(f.app.oxygen.sharing, isFalse);
+      expect(f.app.oxygen.value.nights[f.day]?.value, 96.5);
+      expect(requests, isEmpty);
+      expect(writes, isEmpty);
     },
   );
 
@@ -916,7 +1546,7 @@ void main() {
           relayHistoryChecks: true,
         );
         await connectHeadless(engine, () async {
-          expect(engine.oxygenReceiver, isNull);
+          expect(engine.oxygenReceiver, isNotNull);
           return false;
         }, paired: fresh.paired);
         reply = 'written';
@@ -969,9 +1599,7 @@ void main() {
       await fresh.oxygen.refresh();
       await fresh.healthSyncNow();
       expect(writes, hasLength(1));
-      expect(requests, [
-        [type],
-      ]);
+      expect(requests, isEmpty);
       expect(fresh.oxygen.value.nights[f.day]?.value, 96.5);
       final prior = (await AppleSyncHistory.load(f.day)).entries.single;
       expect(
@@ -981,68 +1609,32 @@ void main() {
     },
   );
 
-  test(
-    'combined oxygen clear marker and archive failure hold the denial across reopen',
-    () async {
-      await allow();
-      await night();
-      await f.app.healthSyncNow();
-      await (await LocalDb.instance).execute(
-        "CREATE TEMP TRIGGER reject_marker BEFORE INSERT ON sync_cursor "
-        "WHEN NEW.name = 'local_oxygen_clear_pending' BEGIN SELECT RAISE(ABORT, 'refused'); END",
-      );
-      f.failNextDirectory = true;
-      await f.app.oxygen.disable();
-      expect(f.app.oxygen.value.clearing, isTrue);
-      await LocalDb.close();
-      final fresh = AppState.forTesting(engine: Gen5HistoryLink().engine)
-        ..paired = await PairedDevice.load();
-      addTearDown(fresh.dispose);
-      await fresh.oxygen.restoreForSync();
-      await fresh.oxygen.refresh();
-      expect(fresh.oxygen.value.clearing, isTrue);
-      expect(fresh.engine.oxygenReceiver, isNull);
-      expect(fresh.oxygen.sharing, isFalse);
-      await fresh.oxygen.disable();
-      expect(fresh.oxygen.value.clearing, isFalse);
-      expect(
-        await File('${f.folder.path}/local-readings.db').exists(),
-        isFalse,
-      );
-    },
-  );
-
-  test(
-    'combined oxygen clear marker failure still revokes both grants and deletes estimates',
-    () async {
-      await allow();
-      await night();
-      await f.app.healthSyncNow();
-      final db = await LocalDb.instance;
-      await db.execute(
-        "CREATE TEMP TRIGGER reject_marker BEFORE INSERT ON sync_cursor "
-        "WHEN NEW.name = 'local_oxygen_clear_pending' BEGIN SELECT RAISE(ABORT, 'refused'); END",
-      );
-      await f.app.oxygen.disable();
-      final prefs = await Prefs.readStored();
-      expect(prefs[key], 0);
-      expect(prefs['local_oxygen_v1'], '');
-      expect(
-        await File('${f.folder.path}/local-readings.db').exists(),
-        isFalse,
-      );
-      expect(f.app.oxygen.value.failed, isFalse);
-      expect(await db.query('decoded_onehz'), hasLength(f.seconds));
-      await LocalDb.close();
-      final fresh = AppState.forTesting(engine: Gen5HistoryLink().engine)
-        ..paired = await PairedDevice.load();
-      addTearDown(fresh.dispose);
-      await fresh.oxygen.restoreForSync();
-      await fresh.oxygen.refresh();
-      expect(fresh.engine.oxygenReceiver, isNull);
-      expect(fresh.oxygen.sharing, isFalse);
-    },
-  );
+  for (final fallback in [false, true]) {
+    test(
+      'interrupted old clear keeps local history but not sharing: fallback=$fallback',
+      () async {
+        status = 'denied';
+        await allow();
+        await night();
+        await f.app.healthSyncNow();
+        if (fallback) {
+          await Prefs.setStringUncached('local_oxygen_v1', 'clear-pending');
+        } else {
+          await LocalDb.setCursor(LocalDb.kOxygenClearPending, '1');
+        }
+        status = 'authorized';
+        await f.restartApple();
+        expect(f.app.oxygen.sharing, isFalse);
+        expect(f.app.oxygen.value.nights[f.day]?.value, 96.5);
+        await f.app.healthSyncNow();
+        expect(writes, isEmpty);
+        expect(await f.app.setOxygenSharing(true), isTrue);
+        await firstWrite.future.timeout(const Duration(seconds: 10));
+        await f.app.healthSyncNow();
+        expect(writes, hasLength(1));
+      },
+    );
+  }
 
   test('oxygen master off cannot revive a grant on re-enable', () async {
     await allow();
@@ -1050,9 +1642,7 @@ void main() {
     expect(await f.app.setHealthSync(true), isTrue);
     await f.app.oxygen.refresh();
     expect(f.app.oxygen.sharing, isFalse);
-    expect(requests, [
-      [type],
-    ]);
+    expect(requests, isEmpty);
     await night();
     await f.app.healthSyncNow();
     expect(writes, isEmpty);

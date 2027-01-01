@@ -49,7 +49,7 @@ const _block = 5 * _minute;
 const hrvPacketContextSec = _minute ~/ Duration.millisecondsPerSecond;
 final hrvMotionLeadSec = ana.defaultGravityWindowS.ceil() - 1;
 
-/// One closed daytime window, not an average of sleep windows. As in Edge
+/// One closed five-minute window, not an average of sleep windows. As in Edge
 /// 4b5ceb51, check raw beat-time before correction can stretch the clock.
 ({double value, int count, int first, int last})? daytimeSdnn(
   List<HrvBeat> beats,
@@ -98,6 +98,47 @@ final hrvMotionLeadSec = ana.defaultGravityWindowS.ceil() - 1;
   final value = ana.mean(deviations);
   if (value == null) return null;
   return (value: value, count: count, first: first, last: last);
+}
+
+/// Judge a single closed block with Edge's sleep gate, not the stricter
+/// continuous clock required to retry a legacy minute.
+({double value, int count, int first, int last})? sleepBlockRmssd(
+  List<HrvBeat> beats,
+  int block,
+) {
+  if (beats.any((b) => b.endMs < block || b.endMs >= block + _block)) return null;
+  final rr = [for (final b in beats) b.rrMs.toDouble()];
+  final times = [for (final b in beats) b.endMs.toDouble()];
+  monotonizeBeatAxis(times);
+  final endSec = (block + _block) ~/ 1000;
+  final detail = ana.sleepSessionRmssdDetail(
+    rr, times, startSec: block ~/ 1000, endSec: endSec,
+  ).value;
+  if (detail == null) return null;
+
+  // SessionRmssd exposes the value but not its supporting pairs. Mirror
+  // _cleanWindowRuns (analytics 4011a04b) only for the HealthKit receipt.
+  final indices = [
+    for (var i = 0; i < rr.length; i++)
+      if ((times[i] / 1000).round() < endSec && rr[i] >= 300 && rr[i] <= 2000) i,
+  ];
+  var previous = -2, count = 0, first = block + _block, last = block;
+  for (final (pos, i) in indices.indexed) {
+    final median = ana.median([
+      for (var j = math.max(0, pos - 2); j <= math.min(indices.length - 1, pos + 2); j++)
+        if (j != pos) rr[indices[j]],
+    ])!;
+    if ((rr[i] - median).abs() / median > 0.20) continue;
+    if (i == previous + 1 && times[i] - times[previous] <= rr[i] + 1000) {
+      count++;
+      for (final b in [beats[previous], beats[i]]) {
+        first = math.min(first, b.endMs - b.rrMs);
+        last = math.max(last, b.endMs);
+      }
+    }
+    previous = i;
+  }
+  return (value: detail.rmssd, count: count, first: first, last: last);
 }
 
 /// Try fully still minutes before isolated motion. Within each tier try the

@@ -14,7 +14,7 @@ import '../sync/reset_gate.dart';
 import 'activity_policy.dart';
 
 const Map<String, String> kPrefsNotBackedUp = {
-  'local_oxygen_v1': 'Local estimates require a fresh grant on this installation',
+  'local_oxygen_v1': 'Retired local oxygen binding must not travel between installations',
   'health_oxygen_saturation_from_ms': 'Blood Oxygen sharing requires separate consent on this install',
   'health_share_active_energy': 'Apple Health sharing belongs to this install',
   'health_share_basal_energy': 'Apple Health sharing belongs to this install',

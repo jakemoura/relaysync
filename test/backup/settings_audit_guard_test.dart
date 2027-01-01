@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:openstrap_edge/data/backup_extras.dart' show expectedPrefType;
 import 'package:openstrap_edge/data/db.dart';
+import 'package:openstrap_edge/data/recent_slice.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'backup_support.dart';
@@ -205,6 +206,31 @@ void main() {
   late BackupEnv env;
   setUpAll(() async => env = await BackupEnv.create('bkx_audit_test.db'));
   tearDownAll(() async => env.dispose());
+
+  test('HRV consent recovery stays local across backups and support slices', () async {
+    await env.wipe();
+    const key = LocalDb.kPendingHrvBackfill;
+    await LocalDb.setCursor(key, 'local');
+    final snapshot = await LocalDb.exportCopy();
+    LocalDb.debugForceAttachExport = true;
+    addTearDown(() => LocalDb.debugForceAttachExport = false);
+    for (final path in [snapshot, await LocalDb.exportCopy(), await exportRecentSlice()]) {
+      final copy = await databaseFactoryFfi.openDatabase(path,
+          options: OpenDatabaseOptions(singleInstance: false));
+      try {
+        expect(await copy.query('sync_cursor', where: 'name = ?', whereArgs: [key]), isEmpty);
+        if (path == snapshot) {
+          await copy.insert('sync_cursor', {'name': key, 'value': 'foreign', 'updated_at': 1});
+        }
+      } finally {
+        await copy.close();
+      }
+    }
+    expect(await LocalDb.getCursor(key), 'local');
+    await env.wipe();
+    await LocalDb.importFromDbFile(snapshot);
+    expect(await LocalDb.getCursor(key), isNull);
+  });
 
   test('blood oxygen timestamp stays local even in an older typed backup', () async {
     await env.wipe();

@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/cupertino.dart' show CupertinoActivityIndicator, CupertinoButton;
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart' show Ticker;
@@ -134,6 +135,9 @@ class BevelDashboard extends StatelessWidget {
     this.isPrior = false,
     this.nightUpdating = false,
     this.hasPreliminaryReadings = false,
+    this.onEndSleep,
+    this.endingSleep = false,
+    this.endSleepNotice,
     this.alarmStatus,
     this.connectionAction,
     this.missingReasons = const {},
@@ -176,6 +180,9 @@ class BevelDashboard extends StatelessWidget {
   final bool isPrior;
   final bool nightUpdating;
   final bool hasPreliminaryReadings;
+  final VoidCallback? onEndSleep;
+  final bool endingSleep;
+  final String? endSleepNotice;
   final String? alarmStatus;
   final Map<BevelMetric, String> missingReasons;
 
@@ -325,7 +332,7 @@ class BevelDashboard extends StatelessWidget {
             textScaler: MediaQuery.textScalerOf(c),
             locale: Localizations.localeOf(c),
           );
-          Size measure(String text, TextStyle style) {
+          Size measure(String text, TextStyle style, {double? maxWidth}) {
             painter.text = TextSpan(
               text: text,
               style: style.copyWith(
@@ -333,16 +340,24 @@ class BevelDashboard extends StatelessWidget {
                 fontWeight: MediaQuery.boldTextOf(c) ? FontWeight.bold : style.fontWeight,
               ),
             );
-            painter.layout(maxWidth: width);
+            painter.layout(maxWidth: maxWidth ?? width);
             return Size(painter.maxIntrinsicWidth.ceilToDouble(), painter.height);
           }
 
-          // Reserve room for the clock range even before a window arrives.
+          // Keep the reading targets stationary as the verified window appears or settles.
+          final showAction = !isPrior && nightUpdating && hasPreliminaryReadings &&
+              (onEndSleep != null || endingSleep);
+          final actionStyle = F.body.copyWith(color: p.ink, fontWeight: FontWeight.w600);
+          final actionSize = measure(l.relayEndSleep, actionStyle, maxWidth: box.maxWidth - S.x6);
+          final actionWidth = math.max(S.tap, actionSize.width + S.x6);
+          final stacked = bigText(c) || box.maxWidth < 300 || actionWidth > box.maxWidth / 2;
+          final titleWidth = stacked ? box.maxWidth : box.maxWidth - actionWidth - S.x2;
+          final actionHeight = math.max(S.tap, actionSize.height + S.x4);
           final titleHeight = currentNight
               ? math.max(
                   measure(heading(null), F.head).height,
                   math.max(
-                    measure(heading(l.relayNightPreliminary), F.head).height,
+                    measure(heading(l.relayNightPreliminary), F.head, maxWidth: titleWidth).height,
                     measure(heading(l.relayNightPending), F.head).height,
                   ),
                 )
@@ -395,17 +410,70 @@ class BevelDashboard extends StatelessWidget {
             return _Pair(item(a, left, cell: cells), item(b, right, cell: cells));
           }
           final line = Divider(height: 1, color: RelayInk.ivory.withValues(alpha: .16));
+          final title = Semantics(
+            header: true,
+            child: Text(night, style: F.head.copyWith(color: p.ink)),
+          );
+          final endSleep = endingSleep ? null : onEndSleep;
+          final action = Semantics(
+            container: true,
+            excludeSemantics: true,
+            button: true,
+            enabled: endSleep != null,
+            label: l.relayEndSleep,
+            liveRegion: endingSleep,
+            value: endingSleep ? l.activitySummarySaving : null,
+            onTap: endSleep,
+            child: CupertinoButton(
+              minimumSize: const Size.square(S.tap),
+              padding: const EdgeInsets.symmetric(horizontal: S.x3, vertical: S.x2),
+              color: p.card2,
+              disabledColor: p.card2,
+              borderRadius: R.rPill,
+              onPressed: endSleep,
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  Opacity(
+                    opacity: endingSleep ? 0 : 1,
+                    child: Text(l.relayEndSleep, textAlign: TextAlign.center, style: actionStyle),
+                  ),
+                  if (endingSleep) CupertinoActivityIndicator(color: p.ink),
+                ],
+              ),
+            ),
+          );
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               const SizedBox(height: S.x4),
-              Semantics(
-                header: true,
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(minHeight: titleHeight),
-                  child: Text(night, style: F.head.copyWith(color: p.ink)),
+              ConstrainedBox(
+                constraints: BoxConstraints(
+                  minHeight: !currentNight
+                      ? 0
+                      : stacked
+                      ? titleHeight + S.x1 + actionHeight
+                      : math.max(titleHeight, actionHeight),
                 ),
+                child: !showAction
+                    ? Align(alignment: AlignmentDirectional.centerStart, child: title)
+                    : stacked
+                    ? Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [title, const SizedBox(height: S.x1), action],
+                      )
+                    : Row(
+                        children: [Expanded(child: title), const SizedBox(width: S.x2), action],
+                      ),
               ),
+              if (nightUpdating && endSleepNotice != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: S.x2),
+                  child: Semantics(
+                    liveRegion: true,
+                    child: Text(endSleepNotice!, style: F.body.copyWith(color: p.ink)),
+                  ),
+                ),
               const SizedBox(height: S.x2),
               SignalSky(
                 landscape: !summary.missing,

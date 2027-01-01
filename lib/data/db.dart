@@ -39,6 +39,7 @@ import '../compute/derivation_engine.dart'
         runCancellableIsolate,
         kOvernightGiveUpSec,
         kPinWakeToleranceSec,
+        overnightSettled,
         pinnableNight,
         RecoveryState,
         recoveryStateOf,
@@ -4200,6 +4201,7 @@ class LocalDb {
     final db = await instance;
     await db.transaction((tx) async {
       await guard?.call(tx);
+      await tx.delete('compute_freshness', where: 'key = ?', whereArgs: [_stageLockKey(dayId)]);
       await write(tx);
       final pin = _parseFrozenHeadline(await getCursor(kFrozenHeadlineCursor, txn: tx));
       if (pin?.day == dayId) {
@@ -4216,7 +4218,22 @@ class LocalDb {
     required int offsetTs,
     required String source,
     SleepWriteGuard? guard,
+    bool preserveDetectedStages = false,
   }) => _writeSleepOverride(dayId, guard, (tx) async {
+    String? selected;
+    if (preserveDetectedStages) {
+      final row = await sleepSessionCandidate(dayId, kAlgoVersion, executor: tx);
+      final raw = row?['payload_json'];
+      final candidate = SeriesCodec.decodePayloadJson(raw);
+      if (source != 'confirmed' || raw is! String || candidate == null ||
+          candidate['day_id'] != dayId || candidate['device_night'] == true ||
+          !const {'auto', 'auto_fallback'}.contains(candidate['sleep_source']) ||
+          candidate['sleep_onset_sec'] != onsetTs || candidate['sleep_offset_sec'] != offsetTs + 1 ||
+          candidate['hypno_stages'] is! List || (candidate['hypno_stages'] as List).isEmpty) {
+        throw const SleepEditConflict();
+      }
+      selected = raw;
+    }
     await tx.insert('sleep_override', {
       'day_id': dayId,
       'onset_ts': onsetTs,
@@ -4224,7 +4241,30 @@ class LocalDb {
       'source': source,
       'created_at': DateTime.now().millisecondsSinceEpoch ~/ 1000,
     }, conflictAlgorithm: ConflictAlgorithm.replace);
+    if (selected != null) {
+      final proof = await _stageLockProof(tx, dayId, offsetTs, selected);
+      await putComputeFreshness(_stageLockKey(dayId), jsonEncode({'proof': proof}), txn: tx);
+    }
   });
+
+  // Keep the auto candidate intact for Revert. Bind its exact staging to
+  // the edit and overnight inputs, not to the moving daytime frontier.
+  static String _stageLockKey(String day) => 'confirmed_stages:$day';
+
+  static Future<String> _stageLockProof(DatabaseExecutor db, String day, int wake,
+      String candidate) async {
+    final inputs = await _morningInputs(db, day, wake, kAlgoVersion);
+    return sha256.convert(utf8.encode('$inputs:$candidate')).toString();
+  }
+
+  static Future<String?> confirmedSleepCandidate(DatabaseExecutor db, String day, int wake) async {
+    final lock = await computeFreshness(_stageLockKey(day), executor: db);
+    final proof = SeriesCodec.decodePayloadJson(lock?['payload_json'])?['proof'];
+    if (proof is! String) return null;
+    final row = await sleepSessionCandidate(day, kAlgoVersion, executor: db);
+    final raw = row?['payload_json'];
+    return raw is String && proof == await _stageLockProof(db, day, wake, raw) ? raw : null;
+  }
 
   /// A sleep correction to the pinned day is the user's word, not drift: drop
   /// the morning pin so the re-derive pins the corrected readiness instead of
@@ -5922,6 +5962,9 @@ class LocalDb {
   /// Only ever raised; the derive engine refuses to re-derive a day whose
   /// window reaches below it.
   static const String kDecodedPrunedBeforeCursor = 'decoded_pruned_before';
+
+  // A write-ahead record of install-local Health consent, never portable.
+  static const kPendingHrvBackfill = 'health_apple_hrv_backfill_pending';
   static const String kOxygenClearPending = 'local_oxygen_clear_pending';
   static const String kOxygenShareDenied = 'local_oxygen_share_denied';
   // Legacy local-only markers must not transfer from external backups.
@@ -12766,6 +12809,7 @@ class LocalDb {
         // would race a first send during the copy.
         copy = await openDatabase(dest, singleInstance: false);
         await copy.rawQuery('PRAGMA secure_delete=ON');
+        await copy.delete('sync_cursor', where: 'name = ?', whereArgs: [kPendingHrvBackfill]);
         if ((await copy.rawQuery("SELECT 1 FROM sqlite_master WHERE type = 'table' "
             "AND name = 'input_window_rev'")).isNotEmpty) {
           await copy.delete('input_window_rev');
@@ -12784,8 +12828,9 @@ class LocalDb {
               if (activity == null) return null;
               if (activity.isNotEmpty) return ' WHERE $activity';
               if (!includeSubstrateArchive && table == SubstrateArchive.table) return null;
-              if (!includePrefs && table == 'sync_cursor') {
-                return " WHERE name NOT IN ('$alarmSnapshot', '$alarmPendingMirror', '$_kAlarmDeletedWeekdaysCursor') "
+              if (table == 'sync_cursor') {
+                if (includePrefs) return " WHERE name != '$kPendingHrvBackfill'";
+                return " WHERE name NOT IN ('$kPendingHrvBackfill', '$alarmSnapshot', '$alarmPendingMirror', '$_kAlarmDeletedWeekdaysCursor') "
                     "AND name NOT LIKE '$_kAlarmDeletedPrefix%'";
               }
               return '';
@@ -13599,6 +13644,7 @@ class LocalDb {
       await deleteByIn(txn, 'cycle_log', 'date', sorted);
       await deleteByIn(txn, 'notifications', 'date', sorted);
       await deleteByIn(txn, 'sleep_session_candidates', 'day_id', sorted);
+      await deleteByIn(txn, 'compute_freshness', 'key', sorted.map(_stageLockKey).toList());
       await deleteByIn(txn, 'wake_day_features', 'day_id', sorted);
       // Day-keyed USER rows. Same class of leak as workout_route: "delete this
       // day" must not leave the user's own logged health data behind.
@@ -15764,7 +15810,8 @@ class LocalDb {
                   // Pending private deletion and alarm tombstones belong to
                   // this install only; same-install salvage keeps them.
                   if (!tolerant &&
-                      (name == kOxygenClearPending ||
+                      (name == kPendingHrvBackfill ||
+                          name == kOxygenClearPending ||
                           name == kOxygenShareDenied ||
                           name == kOvernightEraseCursor ||
                           name == kOvernightHideCursor ||
@@ -17103,19 +17150,28 @@ class LocalDb {
 
   // Include the evening before. A corrected second changes the revision even
   // if neither the record count nor the frontier moves.
-  static Future<int> _nightRevision(DatabaseExecutor db, String day) async {
+  static Future<int> _nightRevision(DatabaseExecutor db, String day, {int? throughSec}) async {
     final lo = localDayStartSec(day)! - kNocturnalSearchLookbackSec;
-    final hi = localDayEndSec(day)!;
-    return Sqflite.firstIntValue(await db.rawQuery(
+    final last = throughSec ?? localDayEndSec(day)! - 1;
+    final revision = Sqflite.firstIntValue(await db.rawQuery(
       'SELECT COALESCE(SUM(rev), 0) FROM input_rev WHERE bucket BETWEEN ? AND ?',
-      [lo ~/ 900, (hi - 1) ~/ 900],
+      [lo ~/ 900, last ~/ 900],
+    ))!;
+    if (throughSec == null) return revision;
+    // Wake can split a revision bucket. Cancel only new rows past wake,
+    // not replacements, updates or deletions of a second in the night.
+    final end = (last ~/ 900 + 1) * 900;
+    return revision - Sqflite.firstIntValue(await db.rawQuery(
+      'SELECT (SELECT COUNT(*) FROM decoded_onehz WHERE rec_ts > ? AND rec_ts < ?) '
+      '+ (SELECT COUNT(*) FROM decoded_rr WHERE rec_ts > ? AND rec_ts < ?)',
+      [last, end, last, end],
     ))!;
   }
 
   /// Cache only the cheap proof inputs. A later completion can supersede
   /// the receipt without writing a single sample or a new drain marker.
-  static Future<String> morningStamp(String day) async {
-    final db = await instance;
+  static Future<String> morningStamp(String day, {DatabaseExecutor? executor}) async {
+    final db = executor ?? await instance;
     final rows = await db.rawQuery('''
       SELECT (SELECT rowid FROM day_result WHERE day_id = ? AND algo_version <= ?
                 ORDER BY algo_version DESC LIMIT 1) AS result,
@@ -17195,25 +17251,117 @@ class LocalDb {
     return at;
   }
 
-  static Future<bool> _completeMorningDrain(
-    String day, Map<String, dynamic> bundle, int wake, int now,
+  /// A confirmation may waive elapsed time, never unread strap history.
+  static Future<bool> sleepCaptureComplete(DatabaseExecutor db, String day, int wake,
+      {int? derivedEdge}) async {
+    final capture = await syncLedgerEntry('capture', db);
+    final primary = await healthPrimaryEdge(db);
+    final now = clock.now().millisecondsSinceEpoch ~/ 1000;
+    if (primary == null || primary < wake || primary > now ||
+        capture?['last_error'] == 'incomplete_history' ||
+        await lastHistoryBatchFailed(executor: db)) {
+      return false;
+    }
+    // A tap needs a completed capture. A persisted row can also have a
+    // verified drain receipt from before the capture ledger was populated.
+    if (derivedEdge == null && capture?['status'] != 'complete') return false;
+    final at = await drainedEmptyAtFor(derivedEdge ?? primary, executor: db, currentNight: day);
+    if (at != null) return at <= now;
+    final newest = (await _completedHistory(db))?['strap_history_newest_ts'];
+    if (newest is! int || newest > primary) return false;
+    final drain = await computeFreshness('drained_empty', executor: db);
+    final marker = SeriesCodec.decodePayloadJson(drain?['payload_json']);
+    return marker?['backlog'] != true;
+  }
+
+  // Bind the original full proof and the exact selected window to just
+  // the inputs through wake. Daytime commits extend coverage too.
+  static Future<String> _morningInputs(DatabaseExecutor db, String day, int wake, Object? binding) async {
+    final sources = await _nightSources(db, day, throughSec: wake);
+    return jsonEncode([
+      await storeIdentity(executor: db), day, binding,
+      await _nightRevision(db, day, throughSec: wake),
+      sources.priority, sources.coverage, await getSleepOverride(day, executor: db),
+    ]);
+  }
+
+  static Future<String> _morningProof(DatabaseExecutor db, String day,
+      Map<String, dynamic> bundle, int wake, String? candidate) async =>
+      healthSleepProof(await _morningInputs(db, day, wake, bundle['health_sleep_proof']),
+          bundle, candidate: candidate);
+
+  static Future<bool> matchesConfirmedMorning(DatabaseExecutor db, String day,
+      Map<String, dynamic> bundle, int wake) async {
+    final previous = await computeFreshness('today', executor: db);
+    final prior = SeriesCodec.decodePayloadJson(previous?['payload_json']);
+    return prior?['today_day'] == day && prior?['recovery_state'] == RecoveryState.finalReady.wire &&
+        bundle['sleep_source'] == 'confirmed' &&
+        prior?['morning_proof'] == await _morningProof(db, day, bundle, wake, null);
+  }
+
+  // Keep the broad morningStamp for invalidation. A changed stamp asks us
+  // to recheck the night, not to discard an already verified wake.
+  static Future<String?> _confirmedMorningProof(
+    String day, Map<String, dynamic> bundle, int wake, int now, int bandEdge,
   ) async {
     final edge = bundle['data_edge_sec'];
-    if (edge is! int || edge <= wake || edge > now ||
+    final confirmed = bundle['sleep_source'] == 'confirmed';
+    if (edge is! int || edge < wake || (!confirmed && edge == wake) ||
+        edge > now || bandEdge < edge ||
         bundle['health_primary_edge_sec'] != edge ||
         bundle['date'] != day || _localDayLabelFromEpoch(wake) != day ||
         bundle['health_sleep_proof'] is! String ||
         bundle['health_sleep_disputed'] == true || bundle['imported'] == true) {
-      return false;
+      return null;
     }
     return (await instance).transaction((tx) async {
-      final at = await drainedEmptyAtFor(edge, executor: tx, currentNight: day);
-      if (at == null || at > now || await healthEdgeHasOtherSource(tx, edge)) return false;
-      final edited = bundle['sleep_source'] == 'manual' || bundle['sleep_source'] == 'confirmed';
+      final capture = await syncLedgerEntry('capture', tx);
+      final primary = await healthPrimaryEdge(tx);
+      if (primary == null || primary < bandEdge ||
+          capture?['status'] == 'tail_commit_failed' ||
+          capture?['last_error'] == 'incomplete_history' ||
+          await lastHistoryBatchFailed(executor: tx) ||
+          await healthPrimaryEdge(tx, edge) != edge ||
+          await healthEdgeHasOtherSource(tx, edge) ||
+          (primary > edge && await healthEdgeHasOtherSource(tx, primary))) {
+        return null;
+      }
+      final edited = bundle['sleep_source'] == 'manual' || confirmed;
       final selected = edited ? null : await sleepSessionCandidate(day, kAlgoVersion, executor: tx);
-      return bundle['health_sleep_proof'] == healthSleepProof(
-        await healthSleepInputs(tx, day), bundle, candidate: selected?['payload_json'] as String?,
-      );
+      final candidate = selected?['payload_json'] as String?;
+      final settled = overnightSettled(
+          sleepOffsetSec: wake, dataEdgeSec: edge, userConfirmed: confirmed);
+      final proof = await _morningProof(tx, day, bundle, wake, candidate);
+      final previous = await computeFreshness('today', executor: tx);
+      final prior = SeriesCodec.decodePayloadJson(previous?['payload_json']);
+      if (prior?['morning_proof'] == proof) {
+        // A new capture can start before its first commit.
+        if (settled ||
+            const {'requested', 'range_seen', 'acknowledged'}.contains(capture?['status'])) {
+          return proof;
+        }
+        if (primary > edge) {
+          // A small backlog stamps the marker; a large one only updates
+          // the ledger. Compare the latter to the new primary frontier.
+          final drain = await computeFreshness('drained_empty', executor: tx);
+          final marker = SeriesCodec.decodePayloadJson(drain?['payload_json']);
+          final meta = await _completedHistory(tx);
+          final newest = meta?['strap_history_newest_ts'];
+          if (marker == null || marker['backlog'] == true || meta == null ||
+              (newest != null && (newest is! int || newest > primary))) {
+            return null;
+          }
+          return proof;
+        }
+      }
+      if (confirmed && !overnightSettled(sleepOffsetSec: wake, dataEdgeSec: edge)) {
+        if (!await sleepCaptureComplete(tx, day, wake, derivedEdge: edge)) return null;
+      } else if (!settled) {
+        final at = await drainedEmptyAtFor(edge, executor: tx, currentNight: day);
+        if (at == null || at > now) return null;
+      }
+      final expected = healthSleepProof(await healthSleepInputs(tx, day), bundle, candidate: candidate);
+      return bundle['health_sleep_proof'] == expected ? proof : null;
     });
   }
 
@@ -17359,7 +17507,7 @@ class LocalDb {
     Map<String, dynamic>? todayRow;
     int? overnightRecheckAt;
     String? recoveryState;
-    bool completePrimaryDrain = false;
+    String? morningProof;
     for (final row in recent) {
       final dayId = row['day_id']?.toString();
       if (dayId == null || dayId.isEmpty) continue;
@@ -17418,21 +17566,24 @@ class LocalDb {
       // this a rejected today was never the overnight day: Home held the
       // previous night over as "still being worked out" for the rest of it.
       final rejected = flags is List && flags.contains('SLEEP_REJECTED');
+      final confirmed = decoded['sleep_source'] == 'confirmed';
       final primaryNight = strapActivityOnly && !rejected && wakeSec != null &&
-          decoded.containsKey('health_primary_edge_sec');
-      completePrimaryDrain = primaryNight &&
+          (confirmed || decoded.containsKey('health_primary_edge_sec'));
+      morningProof = primaryNight &&
           row['algo_version'] == kAlgoVersion && row['partial'] == 0 &&
-          row['skipped'] == 0 && bandEdgeSec == edgeSec &&
-          await _completeMorningDrain(today, decoded, wakeSec, nowSec);
+          row['skipped'] == 0
+          ? await _confirmedMorningProof(today, decoded, wakeSec, nowSec, bandEdgeSec)
+          : null;
       // A cut-off, disputed or superseded primary row can still supply the
       // existing in-progress summary, but cannot inherit a final wake.
-      final state = primaryNight && !completePrimaryDrain
+      final state = primaryNight && morningProof == null
           ? RecoveryState.nightInProgress
           : recoveryStateOf(
               wakeSec: wakeSec,
               dataEdgeSec: edgeSec,
+              userConfirmed: confirmed,
               nowSec: primaryNight ? null : nowSec,
-              completePrimaryDrain: completePrimaryDrain,
+              completePrimaryDrain: morningProof != null,
               drainedEmptyAtSec: primaryNight || bandEdgeSec > edgeSec
                   ? null : await drainedEmptyAtFor(edgeSec),
             );
@@ -17510,7 +17661,9 @@ class LocalDb {
         // Today's own night: night_in_progress / provisional / final, or null
         // when today has no derived row yet. See [recoveryStateOf].
         'recovery_state': recoveryState,
-        if (completePrimaryDrain) 'complete_primary_drain': true,
+        'morning_proof': ?morningProof,
+        if (morningProof != null && recoveryState == RecoveryState.provisional.wire)
+          'complete_primary_drain': true,
         'recovery_day': latestRecoveryDay,
         'recovery_computed_at': latestRecoveryComputedAt,
         'showing_prior_overnight':
@@ -19873,9 +20026,9 @@ class LocalDb {
   static Future<({
     List<Map<String, Object?>> priority,
     List<Map<String, Object?>> coverage,
-  })> _nightSources(DatabaseExecutor db, String day) async {
+  })> _nightSources(DatabaseExecutor db, String day, {int? throughSec}) async {
     final lo = localDayStartSec(day)! - kNocturnalSearchLookbackSec;
-    final hi = localDayEndSec(day)!;
+    final hi = throughSec == null ? localDayEndSec(day)! : throughSec + 1;
     const signals = [InputSignal.hr1Hz, InputSignal.rrIntervals,
       InputSignal.accel1Hz, InputSignal.ppgRedIr, InputSignal.skinTempRaw];
     final marks = List.filled(signals.length, '?').join(',');

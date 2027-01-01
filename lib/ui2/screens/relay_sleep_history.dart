@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/cupertino.dart' as ios;
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart' show SemanticsService;
 import 'package:intl/intl.dart';
@@ -12,6 +13,7 @@ import '../../data/db.dart';
 import '../../l10n/app_localizations.dart';
 import '../../state/app_state.dart';
 import '../../state/clock_format.dart';
+import '../../state/live_sleep_policy.dart';
 import '../../state/relay_sleep_history.dart';
 import '../ui2.dart';
 import 'bevel_dashboard.dart' show HistoryWindow;
@@ -650,7 +652,7 @@ class _RelaySleepHistoryState extends State<RelaySleepHistory>
           row.removed ? l.sleepDetailNotSleepNoUndo : l.relaySleepPartialNight,
           style: F.body.copyWith(color: p.ink2),
         ),
-      if (!row.nap && !row.removed && !row.updating && row.from != null && canChange)
+      if (!row.nap && !row.removed && !row.updating && row.from != null && row.to != null && canChange)
         BigButton(
           l.sleepDetailChangeTimes,
           soft: true,
@@ -797,59 +799,85 @@ class _SleepEditor extends StatefulWidget {
 }
 
 class _SleepEditorState extends State<_SleepEditor> {
-  late DateTime? _from = widget.edit?.from, _to = widget.edit?.to;
-  bool _nap = false, _busy = false;
+  late DateTime _from, _to;
+  bool _nap = false, _busy = false, _edited = false, _skipped = false;
+  bool? _activeStart;
+  final _messageKey = GlobalKey();
   String? _error;
   _SavedUpdate? _saved;
 
-  Future<void> _pick(bool start) async {
-    final l = AppLocalizations.of(context)!;
+  @override
+  void initState() {
+    super.initState();
+    if (widget.edit case final edit?) {
+      _from = edit.from!;
+      _to = edit.to!;
+    } else {
+      _defaults();
+    }
+  }
+
+  void _defaults() {
     final now = DateTime.now();
-    final old = start ? _from : _to;
-    final base = DateTime.parse(widget.edit?.day ?? widget.day ?? todayLabel());
-    final initial =
-        old ??
-        (start && !_nap
-            ? DateTime(base.year, base.month, base.day - 1, 23)
-            : !start && _from != null
-            ? _from!.add(Duration(minutes: _nap ? 30 : 480))
-            : DateTime(base.year, base.month, base.day, 14));
-    final label = start ? l.activityStart : l.activityEnd;
-    final date = await showDatePicker(
-      context: context,
-      initialDate: initial.isAfter(now) ? now : initial,
-      firstDate: DateTime(1970),
-      lastDate: now,
-      helpText: label,
-    );
-    if (date == null || !mounted) return;
-    final time = await showTimePicker(
-      context: context,
-      initialTime: TimeOfDay.fromDateTime(initial),
-      helpText: label,
-    );
-    if (time == null || !mounted) return;
-    final value =
-        old != null && DateUtils.isSameDay(old, date) && TimeOfDay.fromDateTime(old) == time
-        ? old
-        : DateTime(date.year, date.month, date.day, time.hour, time.minute);
+    final base = widget.day == null ? now : DateTime.parse(widget.day!);
+    final end = DateTime(base.year, base.month, base.day, _nap ? 14 : 7, _nap ? 30 : 0);
+    final elapsed = now.microsecondsSinceEpoch % Duration.microsecondsPerMinute;
+    _to = end.isAfter(now) ? now.subtract(Duration(microseconds: elapsed)) : end;
+    if (_nap || end.isAfter(now)) {
+      _from = _to.subtract(Duration(minutes: _nap ? 30 : 480));
+    } else {
+      _from = DateTime(base.year, base.month, base.day - 1, 23);
+    }
+  }
+
+  void _select(bool? nap) {
+    if (_busy || nap == null || nap == _nap) return;
     setState(() {
-      // A clock skipped by a daylight-saving transition is not the time picked.
-      final valid = DateUtils.isSameDay(value, date) && TimeOfDay.fromDateTime(value) == time;
-      _error = valid ? null : l.relaySleepRange;
+      _nap = nap;
+      _error = null;
+      _skipped = false;
+      if (!_edited) _defaults();
+    });
+  }
+
+  void _change(bool start, DateTime? value) {
+    if (_busy || _activeStart != start) return;
+    setState(() {
+      _error = null;
+      _skipped = value == null;
+      if (value == null) return;
+      _edited = true;
+      final old = start ? _from : _to;
+      // Preserve the exact instant (including seconds and the DST fold) if unchanged.
+      if (DateUtils.isSameDay(old, value) && TimeOfDay.fromDateTime(old) == TimeOfDay.fromDateTime(value)) {
+        return;
+      }
       if (start) {
-        _from = valid ? value : null;
+        _from = value;
       } else {
-        _to = valid ? value : null;
+        _to = value;
       }
     });
   }
 
+  String? _validation(AppLocalizations l, DateTime now) {
+    if (_from.isAfter(now) || _to.isAfter(now)) return _nap ? l.napsInFuture : l.relaySleepFuture;
+    final start = _from.millisecondsSinceEpoch ~/ 1000;
+    final end = _to.millisecondsSinceEpoch ~/ 1000;
+    final valid = _nap
+        ? manualNapWindowIsValid(start, end)
+        : LiveSleepPolicy.resolve(start, end).verdict == LiveSleepVerdict.ok;
+    if (_skipped || !valid || _from.isBefore(DateTime(1970))) {
+      return _nap ? l.napsInvalidWindow : l.relaySleepRange;
+    }
+    return null;
+  }
+
   Future<void> _save() async {
     final from = _from, to = _to;
-    if (_busy || from == null || to == null) return;
-    final app = context.read<AppState>();
     final l = AppLocalizations.of(context)!;
+    if (_busy || _validation(l, DateTime.now()) != null) return;
+    final app = context.read<AppState>();
     final day = dayLabelOf(_nap ? from : to);
     final start = from.millisecondsSinceEpoch ~/ 1000;
     final end = to.millisecondsSinceEpoch ~/ 1000;
@@ -898,102 +926,362 @@ class _SleepEditorState extends State<_SleepEditor> {
       _error = _failure(l, error);
     } finally {
       if (mounted) setState(() => _busy = false);
+      if (mounted && _error != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          final message = _messageKey.currentContext;
+          if (message != null) Scrollable.ensureVisible(message);
+        });
+      }
     }
+  }
+
+  Widget _header(BuildContext c, bool valid) {
+    final l = AppLocalizations.of(c)!;
+    final p = P.of(c);
+    final english = Localizations.localeOf(c).languageCode == 'en';
+    final title = Semantics(
+      header: true,
+      child: Text(
+        widget.edit == null
+            ? (english ? 'Add sleep' : l.relayAddSleep)
+            : (english ? 'Change times' : l.sleepDetailChangeTimes),
+        textAlign: TextAlign.center,
+        style: F.head.copyWith(color: p.ink),
+      ),
+    );
+    final cancel = ios.CupertinoButton(
+      padding: EdgeInsets.zero,
+      onPressed: _busy ? null : () => Navigator.pop(c),
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Text(l.actionCancel, style: F.head.copyWith(fontWeight: FontWeight.w400)),
+      ),
+    );
+    final save = ios.CupertinoButton(
+      padding: EdgeInsets.zero,
+      onPressed: _busy || !valid ? null : _save,
+      child: _busy
+          ? Semantics(label: l.activitySummarySaving, child: const ios.CupertinoActivityIndicator())
+          : FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(l.actionSave, style: F.head.copyWith(color: valid ? p.on(RelayInk.blue) : p.ink2)),
+            ),
+    );
+    final stacked = bigText(c) || !english;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: S.x4, vertical: S.x1),
+      child: Column(
+        children: [
+          Row(
+            children: [
+              Expanded(child: Align(alignment: AlignmentDirectional.centerStart, child: cancel)),
+              if (!stacked) title else const SizedBox(width: S.x4),
+              Expanded(child: Align(alignment: AlignmentDirectional.centerEnd, child: save)),
+            ],
+          ),
+          if (stacked) title,
+        ],
+      ),
+    );
+  }
+
+  Widget _field(BuildContext c, bool start, DateTime value, DateTime now, String? invalid) {
+    final l = AppLocalizations.of(c)!;
+    final p = P.of(c);
+    final active = _activeStart == start;
+    final label = start ? l.activityStart : l.activityEnd;
+    final date = value.year == now.year ? DateFormat.MMMd(l.localeName) : DateFormat.yMMMd(l.localeName);
+    final badgeStyle = F.body.copyWith(
+      color: active ? p.on(RelayInk.blue) : p.ink,
+      fontFeatures: F.n17.fontFeatures,
+    );
+    final duration = MediaQuery.disableAnimationsOf(c) ? Duration.zero : const Duration(milliseconds: 240);
+    void toggle() => setState(() {
+      _activeStart = active ? null : start;
+      _skipped = false;
+    });
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Semantics(
+          key: ValueKey(start ? 'sleep-start' : 'sleep-end'),
+          container: true,
+          excludeSemantics: true,
+          button: true,
+          enabled: !_busy,
+          expanded: active,
+          label: label,
+          value: _stamp(l, value),
+          onTap: _busy ? null : toggle,
+          child: Pressable(
+            onTap: _busy ? null : toggle,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: S.x4, vertical: S.x3),
+              child: SizedBox(
+                width: double.infinity,
+                child: Wrap(
+                  spacing: S.x2,
+                  runSpacing: S.x1,
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(label, style: F.head.copyWith(fontWeight: FontWeight.w400, color: p.ink)),
+                    Container(
+                      decoration: BoxDecoration(
+                        color: active ? p.wash(RelayInk.blue) : p.card2,
+                        borderRadius: R.rSm,
+                      ),
+                      padding: const EdgeInsets.symmetric(horizontal: S.x2, vertical: S.x1),
+                      child: Wrap(
+                        spacing: S.x3,
+                        children: [
+                          Text(date.format(value), style: badgeStyle),
+                          Text(formatClockOf(value), style: badgeStyle),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+        Builder(
+          builder: (wheel) => AnimatedSize(
+            duration: duration,
+            curve: Curves.easeOutCubic,
+            alignment: Alignment.topCenter,
+            onEnd: () {
+              if (active) {
+                Scrollable.ensureVisible(
+                  wheel,
+                  alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+                  duration: duration,
+                );
+              }
+            },
+            child: active
+                ? IgnorePointer(
+                    ignoring: _busy,
+                    child: Column(
+                      children: [
+                        if (bigText(c) || MediaQuery.sizeOf(c).height < 650)
+                          _wheelHint(c, now, invalid),
+                        _SleepWheel(
+                          key: ValueKey(_nap),
+                          value: value,
+                          now: now,
+                          onChanged: (time) => _change(start, time),
+                        ),
+                      ],
+                    ),
+                  )
+                : const SizedBox.shrink(),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _selector(BuildContext c) {
+    final l = AppLocalizations.of(c)!;
+    final p = P.of(c);
+    return ios.CupertinoSlidingSegmentedControl<bool>(
+      groupValue: _nap,
+      disabledChildren: _busy ? const {false, true} : const {},
+      onValueChanged: _select,
+      children: {
+        for (final nap in [false, true])
+          nap: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: S.tap),
+            child: Center(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  nap ? l.dayTimelineNap : l.healthRowSleep,
+                  style: F.body.copyWith(
+                    color: p.ink,
+                    fontWeight: nap == _nap ? FontWeight.w600 : FontWeight.w400,
+                  ),
+                ),
+              ),
+            ),
+          ),
+      },
+    );
+  }
+
+  String _elapsed(AppLocalizations l) {
+    final minutes = _to.difference(_from).inMinutes;
+    if (minutes <= 0 || _skipped) return '—';
+    return minutes < 60
+        ? l.supplementMinutesValue(NumberFormat.decimalPattern(l.localeName).format(minutes))
+        : _duration(l, minutes);
+  }
+
+  // The main summary may scroll out of view at accessibility sizes. Reserve
+  // one line so that crossing a limit never moves the wheel under the finger.
+  Widget _wheelHint(BuildContext c, DateTime now, String? invalid) {
+    final l = AppLocalizations.of(c)!;
+    final p = P.of(c);
+    final min = (_nap ? kMinManualNapSec : LiveSleepPolicy.minSeconds) ~/ 60;
+    final max = (_nap ? kMaxManualNapSec : LiveSleepPolicy.maxSeconds) ~/ 3600;
+    final range = '${l.supplementMinutesValue('$min')} – ${l.supplementHoursValue('$max')}';
+    final hint = _from.isAfter(now) || _to.isAfter(now)
+        ? '${l.activityEnd} ≤ ${formatClockOf(now)}'
+        : '${l.ecgDuration}: ${invalid == null ? _elapsed(l) : range}';
+    return SizedBox(
+      height: MediaQuery.textScalerOf(c).scale(22),
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Text(hint, style: F.cap.copyWith(color: invalid == null ? p.ink2 : p.ink)),
+      ),
+    );
+  }
+
+  Widget _summary(BuildContext c) {
+    final l = AppLocalizations.of(c)!;
+    final p = P.of(c);
+    final duration = _elapsed(l);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: S.x6),
+      child: Column(
+        children: [
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              duration,
+              semanticsLabel: '${l.ecgDuration}: $duration',
+              style: F.n34.copyWith(color: p.ink),
+            ),
+          ),
+          const SizedBox(height: S.x2),
+          Text(
+            '${formatClockOf(_from)} – ${formatClockOf(_to)}',
+            style: F.body.copyWith(color: p.ink2),
+            textAlign: TextAlign.center,
+          ),
+        ],
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) => RelayGlass.page(context, (c) {
     if (_saved case final saved?) return saved;
-    final l = AppLocalizations.of(c)!;
     final p = P.of(c);
-    Widget choice(bool nap) {
-      final label = nap ? l.dayTimelineNap : l.healthRowSleep;
-      final selected = _nap == nap;
-      void select() => setState(() {
-        _nap = nap;
-        _error = null;
-      });
-      return Semantics(
-        container: true,
-        excludeSemantics: true,
-        label: label,
-        button: true,
-        selected: selected,
-        enabled: !_busy,
-        onTap: _busy ? null : select,
-        child: TextButton.icon(
-          style: TextButton.styleFrom(
-            minimumSize: const Size(0, S.tap),
-            foregroundColor: selected ? p.on(RelayInk.blue) : p.ink2,
-            backgroundColor: selected ? p.wash(RelayInk.blue) : null,
+    final now = DateTime.now();
+    final invalid = _validation(AppLocalizations.of(c)!, now);
+    return PopScope(
+      canPop: !_busy,
+      child: ios.CupertinoTheme(
+        data: ios.CupertinoThemeData(
+          brightness: Theme.of(c).brightness,
+          primaryColor: p.on(RelayInk.blue),
+          textTheme: ios.CupertinoTextThemeData(
+            dateTimePickerTextStyle: F.head.copyWith(color: p.ink, fontWeight: FontWeight.w500),
           ),
-          onPressed: _busy ? null : select,
-          icon: Icon(selected ? LucideIcons.circleCheck : LucideIcons.circle),
-          label: Text(label),
         ),
-      );
-    }
-
-    Widget field(bool start, DateTime? value) => Surface(
-      key: ValueKey(start ? 'sleep-start' : 'sleep-end'),
-      onTap: _busy ? null : () => _pick(start),
-      child: Row(
-        children: [
-          Expanded(
+        child: Scaffold(
+          body: SafeArea(
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(start ? l.activityStart : l.activityEnd, style: F.cap.copyWith(color: p.ink2)),
-                Text(
-                  value == null ? l.alarmStateNotSet : _stamp(l, value),
-                  style: F.head.copyWith(color: p.ink),
+                _header(c, invalid == null),
+                Expanded(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.all(S.x4),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (widget.edit == null) _selector(c),
+                        _summary(c),
+                        Surface(
+                          pad: EdgeInsets.zero,
+                          child: Column(
+                            children: [
+                              _field(c, true, _from, now, invalid),
+                              Divider(height: 1, thickness: 0, indent: S.x4, color: p.line),
+                              _field(c, false, _to, now, invalid),
+                            ],
+                          ),
+                        ),
+                        if (invalid ?? _error case final message?)
+                          Padding(
+                            padding: const EdgeInsets.only(top: S.x3),
+                            child: Semantics(
+                              key: _messageKey,
+                              liveRegion: true,
+                              child: Text(message, style: F.body.copyWith(color: p.ink)),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
                 ),
               ],
             ),
-          ),
-          const SizedBox(width: S.x2),
-          Icon(LucideIcons.calendarClock, color: p.on(RelayInk.blue), size: 20),
-        ],
-      ),
-    );
-    return PopScope(
-      canPop: !_busy,
-      child: Scaffold(
-        body: SafeArea(
-          child: ListView(
-            padding: const EdgeInsets.symmetric(horizontal: S.x4),
-            children: [
-              NavBar(widget.edit == null ? l.relayAddSleep : l.sleepDetailChangeTimes),
-              const SizedBox(height: S.x4),
-              if (widget.edit == null) ...[
-                choice(false),
-                choice(true),
-                const SizedBox(height: S.x4),
-              ],
-              field(true, _from),
-              const SizedBox(height: S.x2),
-              field(false, _to),
-              const SizedBox(height: S.x4),
-              if (_error != null) ...[
-                Semantics(
-                  liveRegion: true,
-                  child: Text(_error!, style: F.body.copyWith(color: p.ink)),
-                ),
-                const SizedBox(height: S.x3),
-              ],
-              BigButton(
-                l.actionSave,
-                busy: _busy,
-                onTap: _busy || _from == null || _to == null ? null : _save,
-              ),
-              TextButton(
-                onPressed: _busy ? null : () => Navigator.pop(c),
-                child: Text(l.actionCancel),
-              ),
-            ],
           ),
         ),
       ),
     );
   });
+}
+
+class _SleepWheel extends StatefulWidget {
+  const _SleepWheel({super.key, required this.value, required this.now, required this.onChanged});
+
+  final DateTime value, now;
+  final ValueChanged<DateTime?> onChanged;
+
+  @override
+  State<_SleepWheel> createState() => _SleepWheelState();
+}
+
+class _SleepWheelState extends State<_SleepWheel> {
+  FixedExtentScrollController? _hours, _minutes;
+
+  // CupertinoDatePicker reports a normalized local DateTime. Keep the raw
+  // wheel positions so a skipped 02:30 is never silently saved as 03:30.
+  bool _watchClock(ScrollStartNotification event) {
+    final picker = event.context?.findAncestorWidgetOfExactType<ios.CupertinoPicker>();
+    if (picker?.childDelegate case ListWheelChildLoopingListDelegate(:final children)) {
+      if (children.length == 24) _hours = picker!.scrollController;
+      if (children.length == 60) _minutes = picker!.scrollController;
+    }
+    return false;
+  }
+
+  void _changed(DateTime time) {
+    final before = time.subtract(const Duration(days: 1));
+    final gap = time.timeZoneOffset - before.timeZoneOffset;
+    if (gap > Duration.zero && time.subtract(gap).timeZoneOffset != time.timeZoneOffset) {
+      final hour = _hours?.selectedItem ?? widget.value.hour;
+      final minute = _minutes?.selectedItem ?? widget.value.minute;
+      if (hour % 12 != time.hour % 12 || minute % 60 != time.minute) {
+        widget.onChanged(null);
+        return;
+      }
+    }
+    widget.onChanged(time);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final min = DateTime(1970);
+    final value = widget.value;
+    return NotificationListener<ScrollStartNotification>(
+      onNotification: _watchClock,
+      child: SizedBox(
+        height: 216,
+        child: ios.CupertinoDatePicker(
+          mode: ios.CupertinoDatePickerMode.dateAndTime,
+          initialDateTime: value.isAfter(widget.now) ? widget.now : value.isBefore(min) ? min : value,
+          minimumDate: min,
+          maximumDate: widget.now,
+          use24hFormat: MediaQuery.alwaysUse24HourFormatOf(context),
+          onDateTimeChanged: _changed,
+        ),
+      ),
+    );
+  }
 }

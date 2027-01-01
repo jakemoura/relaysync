@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 
 /// Only ranges from this app's 1.x writer, never other Health sources.
@@ -7,6 +9,23 @@ class LegacyIntervals {
   const LegacyIntervals._(this._ranges);
   static const empty = LegacyIntervals._({});
   final Map<String, List<(int, int)>> _ranges;
+
+  /// An unavailable query is not evidence that the interval is empty.
+  static Future<LegacyIntervals?> forMeasurement(
+    MethodChannel channel, String type, DateTime start, DateTime end, Duration timeout,
+  ) async {
+    try {
+      return await read(channel, {type}, start, end).timeout(timeout);
+    } on PlatformException {
+      return null;
+    } on MissingPluginException {
+      return null;
+    } on TimeoutException {
+      return null;
+    } on FormatException {
+      return null;
+    }
+  }
 
   static Future<LegacyIntervals> read(
     MethodChannel channel,

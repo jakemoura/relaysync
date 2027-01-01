@@ -67,6 +67,17 @@ void main() {
     grants[type.key] = 'authorized';
   }
 
+  // New windows are five minutes. Exercise the old clock and correction
+  // rules only on the minute shapes that can still reach them after upgrade.
+  Future<void> legacyMinute(int start, {List<String> types = const ['hrv', 'rmssd']}) async {
+    for (final type in types) {
+      final key = 'health_apple_hrv_window:$type:${start ~/ block * block}';
+      if (await LocalDb.getCursor(key) == null) {
+        await LocalDb.setCursor(key, 'pending:1:prior:$start');
+      }
+    }
+  }
+
   Future<void> expectPair(int start, List<int> rr) async {
     expect(calls.map((c) => c['type']), unorderedEquals(['hrv', 'rmssd']));
     final mean = rr.reduce((a, b) => a + b) / rr.length;
@@ -217,7 +228,7 @@ void main() {
     await record(early - block); // Outside the main night.
     await record(early, spread: 20);
     await record(midnight, motion: false);
-    await record(midnight + block, spread: 30); // Awake.
+    await record(midnight + block, spread: 70); // Awake.
     await record(late, spread: 50);
     await record(end); // Separate nap.
     Future<void> night(int start, String source) async {
@@ -257,8 +268,7 @@ void main() {
     expect(samples[early], isNotNull);
     expect(samples[late], greaterThan(samples[early]!));
     expect(local, closeTo((samples[early]! + samples[late]!) / 2, 1e-9));
-    // The stock session uses all usable differences in each five-minute
-    // window, not one selected minute. It must not replace the sample mean.
+    // The unmasked session also contains awake and unstaged blocks.
     final beats = await primaryHrvIntervals(await LocalDb.instance,
         loSec: early ~/ 1000, hiSec: end ~/ 1000, parentLimitSec: end ~/ 1000);
     final stock = ana.sleepSessionRmssdDetail(
@@ -280,7 +290,7 @@ void main() {
     expect((await repo.getPastNight(day))?.hrvMs, isNull);
   });
 
-  test('Entire Sleep excludes only minutes contradicted by nested wake or missing stages', () async {
+  test('Entire Sleep excludes blocks contradicted by nested wake or missing stages', () async {
     final day = dayLabelBefore(todayLabel(), 1)!;
     final start = localDayStartSec(day)!;
     await record(start * 1000, spread: 20);
@@ -611,7 +621,7 @@ void main() {
     await exporter.exportAll();
     expect(calls, hasLength(4));
     expect(calls.where((s) => s['type'] == 'rmssd'), hasLength(2));
-    expect(calls.where((s) => s['type'] == 'hrv' && s['startTime'] == t + 120000), hasLength(1));
+    expect(calls.where((s) => s['type'] == 'hrv' && s['startTime'] == t), hasLength(1));
     expect(await LocalDb.getCursor(key) == saved, isTrue);
     expect(await LocalDb.getCursor(page) == priorPage, isTrue);
     expect(await db.query('apple_sync_ack'), hasLength(1));
@@ -620,7 +630,7 @@ void main() {
     await exporter.exportAll();
     expect(calls, hasLength(5));
     expect(calls.last['type'], 'hrv');
-    expect(calls.last['startTime'], t + 120000);
+    expect(calls.last['startTime'], t);
     await LocalDb.close();
     await exporter.exportAll();
     expect(calls, hasLength(5));
@@ -710,6 +720,7 @@ void main() {
   });
 
   test('combined receipt keeps the off-center minute through refusal, correction and reopen', () async {
+    await legacyMinute(t + 121000);
     await enable(HealthPermType.hrv);
     await enable(HealthPermType.rmssd);
     await record(t);
@@ -753,6 +764,7 @@ void main() {
   });
 
   test('combined receipt upgrades legacy pending without replaying saved or faking history', () async {
+    await legacyMinute(t + 120000);
     await enable(HealthPermType.hrv);
     await enable(HealthPermType.rmssd);
     await record(t);
@@ -796,22 +808,19 @@ void main() {
       expect(await exporter.exportAll(), 1);
       expect(calls.map((e) => e['type']), unorderedEquals(['hrv', 'rmssd']));
       for (final sample in calls) {
-        expect(
-          sample.keys,
-          unorderedEquals(['type', 'startTime', 'endTime', 'value', 'version']),
-        );
-        expect(sample['startTime'], t + 120000);
-        expect(sample['endTime'], t + 180000);
-        // Ten cycles: 39 nonzero changes and 40 deviations from the mean.
-        final count = sample['type'] == 'rmssd' ? 39 : 40;
-        expect(sample['value'], closeTo(math.sqrt(count * 1600 / 59), 1e-10));
+        expect(sample['startTime'], t);
+        expect(sample['endTime'], t + block);
+        expect(sample['consentFrom'], t);
+        final rmssd = sample['type'] == 'rmssd';
+        expect(sample[rmssd ? 'pairCount' : 'nnCount'], rmssd ? 298 : 299);
+        expect(sample['value'], closeTo(math.sqrt((rmssd ? 198 : 200) * 1600 / 298), 1e-10));
       }
       final noon = t + 10 * Duration.millisecondsPerHour;
       await record(noon);
       clock = noon + block;
       expect(await exporter.exportAll(), 1);
       expect(calls, hasLength(4));
-      expect(calls.last['startTime'], noon + 120000);
+      expect(calls.last['startTime'], noon);
       await LocalDb.close();
       exporter = writer();
       await LocalDb.putSleepOverride(
@@ -831,6 +840,7 @@ void main() {
   test(
     'a late correction replaces only its original minute and survives undo',
     () async {
+      await legacyMinute(t + 120000, types: ['hrv']);
       await enable(HealthPermType.hrv);
       await record(t);
       await record(t + block);
@@ -887,6 +897,167 @@ void main() {
         tonightSleepOnsetSec: tonight);
     await storeDay(stock, onset: onset, offset: offset, source: source);
     return stock;
+  }
+
+  Future<void> sleepingV18(int from, int mean, {bool steps = false, bool ectopic = false}) async {
+    await gen5(from, packed: false, edit: (frames) {
+      var elapsed = 0, beat = 0;
+      for (final (i, frame) in frames.indexed) {
+        final packet = <int>[];
+        while (true) {
+          final rr = ectopic && beat == 150
+              ? 1450
+              : mean + const [-16, -16, 0, 16, 16, 0][beat % 6];
+          if (elapsed + rr > i * 1000) break;
+          elapsed += rr;
+          packet.add(rr);
+          beat++;
+        }
+        final copy = slots(frame, packet)..[14] = (60000 / mean).round();
+        ByteData.sublistView(copy)
+          ..setUint16(11, 8192 + (steps && i.isOdd ? 328 : 0), Endian.little)
+          ..setFloat32(37, 0, Endian.little);
+        frames[i] = copy;
+      }
+    });
+  }
+
+  test('overnight V18 five-minute parity across packed, empty, fast, stepped and corrected frames', () async {
+    await enable(HealthPermType.hrv);
+    await enable(HealthPermType.rmssd);
+    const means = [940, 1080, 730, 940, 1000];
+    clock = t + means.length * block;
+    final expected = <double>[], deviations = <double>[];
+    for (final (i, mean) in means.indexed) {
+      final b = t + i * block;
+      await sleepingV18(b, mean, steps: i == 3, ectopic: i == 4);
+      final rows = await (await LocalDb.instance).query('decoded_rr',
+          where: 'beat_ts_ms >= ? AND beat_ts_ms < ?', whereArgs: [b, b + block],
+          orderBy: 'rec_ts, beat_index');
+      final rr = [for (final r in rows) (r['rr_ms'] as int).toDouble()];
+      final times = [for (final r in rows) (r['beat_ts_ms'] as int).toDouble()];
+      final gaps = [for (var j = 1; j < times.length; j++) times[j] - times[j - 1]];
+      if (i == 0) expect(gaps.any((v) => v > 0 && v < 100), isTrue);
+      if (i == 1) expect(gaps, contains(2000));
+      if (i == 2) expect(gaps, contains(1000));
+      if (i == 3) expect(gaps, containsAll([990, 1010]));
+      final clean = ana.correctRr(rr, rrTsMs: times);
+      if (i == 4) expect(clean.correctedCount, 1);
+      deviations.add(ana.stddev(clean.nn)!);
+      expected.add(ana.sleepSessionRmssdDetail(rr, times,
+          startSec: b ~/ 1000, endSec: (b + block) ~/ 1000).value!.rmssd);
+    }
+    await derive(onset: t ~/ 1000, offset: clock ~/ 1000);
+    await exporter.exportAll();
+    expect(calls, hasLength(2 * means.length));
+    for (final (i, value) in expected.indexed) {
+      final b = t + i * block;
+      for (final type in ['hrv', 'rmssd']) {
+        final c = calls.singleWhere((c) => c['startTime'] == b && c['type'] == type);
+        expect(c['value'], closeTo(type == 'hrv' ? deviations[i] : value, 1e-9));
+        expect(c['endTime'], b + block);
+        expect(c['consentFrom'], t);
+        expect(c['version'], isPositive);
+        expect(c['firstIntervalStart'], inInclusiveRange(math.max(t, b - 2400), c['lastBeatEnd'] - 1));
+        expect(c['lastBeatEnd'], inInclusiveRange(b, b + block - 1));
+        expect(c[type == 'hrv' ? 'nnCount' : 'pairCount'], greaterThanOrEqualTo(type == 'hrv' ? 21 : 20));
+        expect(c.containsKey(type == 'hrv' ? 'pairCount' : 'nnCount'), isFalse);
+      }
+    }
+    final day = dayLabelOf(DateTime.fromMillisecondsSinceEpoch(clock));
+    final mean = await EntireSleepRmssd().read(day, {
+      'date': day, 'sleep_source': 'auto', 'device_family': 'gen5',
+      'sleep': {'window': {'value': {'onset_ms': t, 'offset_ms': clock}}},
+      'series': {'hypnogram': [
+        {'stage': 'light', 'start': t ~/ 1000, 'end': clock ~/ 1000},
+        {'stage': 'awake', 'start': t ~/ 1000 + 320, 'end': t ~/ 1000 + 325},
+        {'stage': 'unobserved', 'start': t ~/ 1000 + 640, 'end': t ~/ 1000 + 650},
+      ]},
+    }, DateTime.fromMillisecondsSinceEpoch(clock));
+    expect(mean, closeTo((expected[0] + expected[3] + expected[4]) / 3, 1e-9));
+    await LocalDb.close();
+    expect(await writer().exportAll(), 0);
+    expect(calls, hasLength(10));
+  });
+
+  test('overnight V18 raw backfill revisits Build 32 stamps without replacing a saved minute', () async {
+    await enable(HealthPermType.hrv);
+    await enable(HealthPermType.rmssd);
+    await record(t);
+    await legacyMinute(t + 120000, types: ['hrv']);
+    grants['rmssd'] = 'denied';
+    expect(await exporter.exportAll(), 1);
+    expect(calls.single['endTime'], t + 180000);
+    final key = 'health_apple_hrv_window:hrv:$t';
+    final saved = await LocalDb.getCursor(key);
+    expect(saved, startsWith('saved:'));
+    calls.clear();
+    grants['rmssd'] = 'authorized';
+    clock = t + 3 * block;
+    for (var i = 1; i < 3; i++) {
+      await sleepingV18(t + i * block, 940);
+    }
+    final page = t ~/ 900000, hi = clock ~/ 1000;
+    final db = await LocalDb.instance;
+    final rev = (await db.query('input_rev', where: 'bucket = ?', whereArgs: [page])).single['rev'];
+    final old = '["adaptive8",[null,$rev,null],$hi,$hi,[]]:raw:$t';
+    await LocalDb.setCursor('health_apple_hrv_page:rmssd:$page', old);
+    await LocalDb.setCursor('health_apple_hrv_page:hrv:$page', 'sdnn5:$old');
+    await LocalDb.close();
+    await writer().exportAll();
+    expect(calls.map((c) => (c['type'], c['startTime'])), unorderedEquals([
+      ('rmssd', t),
+      for (final b in [t + block, t + 2 * block]) ...[('hrv', b), ('rmssd', b)],
+    ]));
+    expect(await LocalDb.getCursor(key), saved);
+    await LocalDb.close();
+    expect(await writer().exportAll(), 0);
+    expect(calls, hasLength(5));
+  });
+
+  test('overnight bins hold thin, overcounted, mixed-source and mixed-family data', () async {
+    await enable(HealthPermType.hrv);
+    await enable(HealthPermType.rmssd);
+    clock = t + 4 * block;
+    for (var i = 0; i < 4; i++) {
+      await record(t + i * block, spread: 0);
+    }
+    final db = await LocalDb.instance;
+    await db.delete('decoded_rr', where: 'beat_ts_ms > ? AND beat_ts_ms < ?',
+        whereArgs: [t + 20000, t + block]);
+    await db.rawUpdate('UPDATE decoded_rr SET rr_ms = 1200 WHERE beat_ts_ms BETWEEN ? AND ?',
+        [t + block, t + 2 * block - 1]);
+    await db.rawUpdate("UPDATE decoded_rr SET source = 'import' WHERE beat_ts_ms = ?",
+        [t + 2 * block + 100000]);
+    for (final table in ['decoded_rr', 'decoded_onehz']) {
+      await db.rawUpdate("UPDATE $table SET device_family = 'gen4' WHERE rec_ts = ?",
+          [t ~/ 1000 + 1000]);
+    }
+    await derive(onset: t ~/ 1000, offset: clock ~/ 1000);
+    expect(await exporter.exportAll(), 0);
+    expect(calls, isEmpty);
+    await record(t, spread: 0);
+    await db.delete('decoded_rr', where: 'beat_ts_ms > ? AND beat_ts_ms < ?',
+        whereArgs: [t + 21000, t + block]);
+    expect(await exporter.exportAll(), 1);
+    expect(calls.map((s) => s['type']), unorderedEquals(['hrv', 'rmssd']));
+    expect(calls.singleWhere((s) => s['type'] == 'rmssd')['pairCount'], 20);
+    expect(calls.singleWhere((s) => s['type'] == 'hrv')['nnCount'], 21);
+    expect(calls.every((s) => s['startTime'] == t && s['value'] == 0.0), isTrue);
+  });
+
+  for (final type in [HealthPermType.hrv, HealthPermType.rmssd]) {
+    test('overnight ${type.key} pre-consent interval holds only that metric', () async {
+      await enable(HealthPermType.hrv, type == HealthPermType.hrv ? t : t - 2400);
+      await enable(HealthPermType.rmssd, type == HealthPermType.rmssd ? t : t - 2400);
+      await gen5(t, packed: false, desk: true);
+      await derive(onset: t ~/ 1000, offset: clock ~/ 1000);
+      expect(await exporter.exportAll(), 1);
+      expect(calls.single['type'], isNot(type.key));
+      expect(calls.single['firstIntervalStart'], t - 100);
+      expect(calls.single['consentFrom'], t - 2400);
+      expect(await LocalDb.getCursor('health_apple_hrv_window:${type.key}:$t'), isNull);
+    });
   }
 
   test('daytime SDNN alone: 21 measured beats qualify without a quiet minute', () async {
@@ -959,7 +1130,7 @@ void main() {
   });
 
   for (final nextDay in [false, true]) {
-    test('edit-only SDNN keeps raw pins and revisits held blocks on first result next=$nextDay', () async {
+    test('edit-only SDNN retains raw bins on first result next=$nextDay', () async {
       await enable(HealthPermType.hrv);
       await record(t);
       await record(t + block, motion: false);
@@ -971,9 +1142,9 @@ void main() {
         dayId: editDay, onsetTs: midnight - 7200, offsetTs: midnight - 1, source: 'manual',
       );
       expect(await exporter.exportAll(), 1);
-      expect(calls, hasLength(1));
-      expect(calls.single['startTime'], t + 120000);
-      expect(calls.single['endTime'], t + 180000);
+      expect(calls, hasLength(2));
+      expect(calls.first['startTime'], t);
+      expect(calls.first['endTime'], t + block);
       final key = 'health_apple_hrv_window:hrv:$t';
       final pin = await LocalDb.getCursor(key);
       expect(pin, startsWith('saved:'));
@@ -981,7 +1152,7 @@ void main() {
       expect(await writer().exportAll(), 0);
       // Same override, sleep masks and input revisions. Only day_result changes.
       await storeDay({});
-      expect(await writer().exportAll(), 1);
+      expect(await writer().exportAll(), 0);
       expect(calls.last['startTime'], t + block);
       expect(calls.last['endTime'], t + 2 * block);
       await LocalDb.deleteSleepOverride(editDay);
@@ -1008,7 +1179,7 @@ void main() {
     };
     expect(await exporter.exportAll(), 1);
     expect(calls, hasLength(1));
-    expect(calls.first['startTime'], t + 120000);
+    expect(calls.first['startTime'], t);
     expect(await LocalDb.getCursor('health_apple_hrv_window:hrv:${t + block}'), isNull);
     await LocalDb.close();
     expect(await writer().exportAll(), 1);
@@ -1166,6 +1337,8 @@ void main() {
   });
 
   test('daytime SDNN: stale Build 19 page, minute pins, denied grant and lost ACK', () async {
+    await legacyMinute(t + 120000, types: ['hrv']);
+    await legacyMinute(t + block + 120000, types: ['hrv']);
     await enable(HealthPermType.hrv);
     await record(t);
     await record(t + block);
@@ -1253,6 +1426,7 @@ void main() {
   }
 
   test('stock quiet bins: wake edit preserves pending minute and independent SDNN', () async {
+    await legacyMinute(t + 120000, types: ['rmssd']);
     await enable(HealthPermType.rmssd);
     await record(t);
     final onset = t ~/ 1000 - 7200;
@@ -1276,7 +1450,7 @@ void main() {
     expect(await writer().exportAll(), 1);
     expect(calls.where((c) => c['type'] == 'rmssd'), [pending, pending]);
     expect(calls.where((c) => c['type'] == 'hrv').map((c) => c['startTime']),
-        [t + 120000]);
+        [t]);
     final key = 'health_apple_hrv_window:rmssd:${t + block}';
     expect(await LocalDb.getCursor(key), isNull);
     await LocalDb.close();
@@ -1655,6 +1829,7 @@ void main() {
 
   for (final saved in [true, false]) {
     test('stock quiet bins: same-start legacy minute saved=$saved survives reopen', () async {
+      await legacyMinute(t, types: ['rmssd']);
       await enable(HealthPermType.rmssd);
       await gen5(t, packed: false, desk: true);
       final db = await LocalDb.instance;
@@ -1700,6 +1875,7 @@ void main() {
   });
 
   Future<void> onlyMinute(int start) async {
+    await legacyMinute(start);
     await enable(HealthPermType.hrv);
     await enable(HealthPermType.rmssd);
     await (await LocalDb.instance).rawUpdate(
@@ -1708,15 +1884,17 @@ void main() {
     );
   }
 
-  Future<void> noReservation(int slot) async {
+  Future<void> expectHeld(int slot) async {
+    final before = [
+      for (final type in ['hrv', 'rmssd'])
+        await LocalDb.getCursor('health_apple_hrv_window:$type:$slot'),
+    ];
     expect(await writer().exportAll(), 0);
     expect(calls, isEmpty);
-    for (final type in ['hrv', 'rmssd']) {
-      expect(
+    expect([
+      for (final type in ['hrv', 'rmssd'])
         await LocalDb.getCursor('health_apple_hrv_window:$type:$slot'),
-        isNull,
-      );
-    }
+    ], before);
   }
 
   test(
@@ -1729,8 +1907,10 @@ void main() {
       await record(t, intervals: [1030, 970]);
       expect(await exporter.exportAll(), 1);
       expect(calls.single['type'], 'hrv');
-      expect(calls.single['value'], closeTo(math.sqrt(60 * 900 / 59), 1e-10));
-      expect(calls.single['startTime'], t + 120000);
+      expect(calls.single['value'], closeTo(ana.stddev([
+        for (var i = 0; i < 299; i++) i.isEven ? 1030.0 : 970.0,
+      ])!, 1e-10));
+      expect(calls.single['startTime'], t);
       expect(
         await LocalDb.getCursor('health_apple_hrv_window:rmssd:$t'),
         isNull,
@@ -1744,7 +1924,7 @@ void main() {
         calls.skip(1).map((c) => c['type']),
         unorderedEquals(['hrv', 'rmssd']),
       );
-      expect(calls.map((c) => c['startTime']), everyElement(t + 120000));
+      expect(calls.map((c) => c['startTime']), everyElement(t));
       expect(await writer().exportAll(), 0);
       expect(calls, hasLength(3));
     },
@@ -1759,6 +1939,7 @@ void main() {
   for (final (second, axis) in [(106, 1), (150, 0), (179, 2)]) {
     for (final quietFirst in [false, true]) {
       test('V18 motion conflict +$second quietFirst=$quietFirst', () async {
+        await legacyMinute(t + 120000);
         late Uint8List quiet, moving;
         await gen5(
           t,
@@ -1779,7 +1960,7 @@ void main() {
         for (final frame in [quietFirst ? moving : quiet, quiet]) {
           await commitFrames([frame]);
           await LocalDb.close();
-          await noReservation(t);
+          await expectHeld(t);
           expect(await writer().exportAll(forceRetry: true), 0);
           expect(calls, isEmpty);
         }
@@ -1794,6 +1975,7 @@ void main() {
     (180, 120),
   ]) {
     test('V18 motion conflict +$second allows clean +$expected', () async {
+      await legacyMinute(t + expected * 1000);
       await enable(HealthPermType.hrv);
       await enable(HealthPermType.rmssd);
       await gen5(
@@ -1820,6 +2002,7 @@ void main() {
   test(
     'V18 motion dispute preserves saved and pending pins without retry',
     () async {
+      await legacyMinute(t + 120000);
       await enable(HealthPermType.hrv);
       await enable(HealthPermType.rmssd);
       late Uint8List quiet;
@@ -1877,7 +2060,7 @@ void main() {
         expect(await writer().exportAll(), 1);
         await expectPair(t + 120000, body.sublist(1));
       } else {
-        await noReservation(t);
+        await expectHeld(t);
       }
     });
   }
@@ -2093,6 +2276,8 @@ void main() {
         if (mode == 'pinned') {
           await LocalDb.setCursor(saved, 'saved:$pin');
           await LocalDb.setCursor(pending, 'pending:$pin');
+        } else {
+          await legacyMinute(t + (mode == 'alternative' ? 42000 : 120000));
         }
         Future<void> rescan() async {
           for (final type in ['hrv', 'rmssd']) {
@@ -2123,11 +2308,11 @@ void main() {
           expect(calls, isEmpty);
           expect(
             await LocalDb.getCursor(saved),
-            mode == 'pinned' ? 'saved:$pin' : isNull,
+            mode == 'pinned' ? 'saved:$pin' : 'pending:$pin',
           );
           expect(
             await LocalDb.getCursor(pending),
-            mode == 'pinned' ? 'pending:$pin' : isNull,
+            'pending:$pin',
           );
         }
       });
@@ -2172,9 +2357,9 @@ void main() {
             ]..removeAt(0),
           );
         } else {
-          await noReservation(t);
+          await expectHeld(t);
           await LocalDb.close();
-          await noReservation(t);
+          await expectHeld(t);
         }
       },
     );
@@ -2227,7 +2412,7 @@ void main() {
         expect(await exporter.exportAll(), 1);
         expect(calls, hasLength(2));
       } else {
-        await noReservation(slot);
+        await expectHeld(slot);
       }
     });
   }
@@ -2253,11 +2438,11 @@ void main() {
           );
           await commitFrames([reverse ? original : alternative]);
           await onlyMinute(t + 51000);
-          await noReservation(t);
+          await expectHeld(t);
           await LocalDb.close();
           await commitFrames([original]);
           await onlyMinute(t + 51000);
-          await noReservation(t);
+          await expectHeld(t);
         },
       );
     }
@@ -2295,7 +2480,7 @@ void main() {
           expect(rows.map((r) => r['beat_ts_ms']), [t + 79100, t + 79900]);
           expect(rows.map((r) => r['rr_ms']), [760, 800]);
           if (split) {
-            await noReservation(t);
+            await expectHeld(t);
           } else {
             expect(await writer().exportAll(), pass == 0 ? 1 : 0);
             expect(calls, hasLength(2));
@@ -2312,7 +2497,7 @@ void main() {
 
   for (final reserved in [false, true]) {
     test(
-      'V18 disagreement holds only the affected minute, reserved=$reserved',
+      'V18 disagreement holds the affected block, legacy minute=$reserved',
       () async {
         await enable(HealthPermType.hrv);
         await enable(HealthPermType.rmssd);
@@ -2327,6 +2512,7 @@ void main() {
         );
         final key = 'health_apple_hrv_window:hrv:$t';
         if (reserved) {
+          await legacyMinute(t + 120000);
           expect(await exporter.exportAll(), 1);
           expect(calls.first['startTime'], t + 120000);
         }
@@ -2336,15 +2522,10 @@ void main() {
           original,
         ]);
         await LocalDb.close();
-        expect(await writer().exportAll(), reserved ? 0 : 1);
-        expect(calls, hasLength(2));
-        if (reserved) {
-          expect(await LocalDb.getCursor(key), pin);
-        } else {
-          expect(calls.first['startTime'], isNot(t + 120000));
-        }
+        expect(await writer().exportAll(), 0);
+        expect(await LocalDb.getCursor(key), pin);
         expect(await writer().exportAll(reset: true), 0);
-        expect(calls, hasLength(2));
+        expect(calls, hasLength(reserved ? 2 : 0));
       },
     );
   }
@@ -2357,14 +2538,14 @@ void main() {
       await (await LocalDb.instance).rawUpdate(
         'UPDATE decoded_onehz SET hrv_v18=NULL',
       );
-      await noReservation(t);
+      await expectHeld(t);
       await record(t + block);
       clock += block;
       expect(await writer().exportAll(), 1);
       expect(calls, hasLength(2));
       expect(
         calls.map((c) => c['startTime']),
-        everyElement(t + block + 120000),
+        everyElement(t + block),
       );
     },
   );
@@ -2372,6 +2553,8 @@ void main() {
   for (final packed in [false, true]) {
     for (final quiet in [false, true]) {
       test('Gen5 desk pulse every minute: packed=$packed quiet=$quiet', () async {
+        final offset = quiet ? 90 : 120;
+        await legacyMinute(t + offset * 1000);
         await enable(HealthPermType.hrv);
         await enable(HealthPermType.rmssd);
         await gen5(t, packed: packed, desk: true);
@@ -2383,7 +2566,7 @@ void main() {
           for (final type in ['hrv', 'rmssd']) {
             expect(
               await LocalDb.getCursor('health_apple_hrv_window:$type:$t'),
-              isNull,
+              'pending:1:prior:${t + offset * 1000}',
             );
           }
         }
@@ -2421,7 +2604,6 @@ void main() {
           );
         }
         expect(await exporter.exportAll(), 1);
-        final offset = quiet ? 90 : 120;
         final wave = packed
             ? [760, 780, 820, 840, 800]
             : [960, 960, 1000, 1040, 1040, 1000];
@@ -2444,6 +2626,8 @@ void main() {
   test(
     'adaptive Gen5 sync recovers quiet runs despite brief movement and missing packets',
     () async {
+      await legacyMinute(t + 50000);
+      await legacyMinute(t + block + 49000);
       await enable(HealthPermType.hrv);
       await enable(HealthPermType.rmssd);
       clock = t + 2 * block;
@@ -2484,6 +2668,9 @@ void main() {
     (240, 189, 110),
   ]) {
     test('packed Gen5 dropout or intact minute at +$start seconds', () async {
+      for (final b in [t, t + block, t + 2 * block]) {
+        await legacyMinute(b + start * 1000);
+      }
       await enable(HealthPermType.hrv);
       await enable(HealthPermType.rmssd);
       clock = t + 3 * block + 12000;
@@ -2517,7 +2704,7 @@ void main() {
         for (final slot in [t, t + block, t + 2 * block]) {
           expect(
             await LocalDb.getCursor('$key:$slot'),
-            slot == clean ? startsWith('saved:') : isNull,
+            slot == clean ? startsWith('saved:') : 'pending:1:prior:${slot + start * 1000}',
           );
         }
       }
@@ -2540,6 +2727,7 @@ void main() {
         await enable(HealthPermType.hrv);
         await enable(HealthPermType.rmssd);
         final end = t + 3 * block, start = end - 60000;
+        await legacyMinute(start);
         clock = end + 1000;
         await gen5(
           start - (48 + phase) * 1000,
@@ -2568,7 +2756,7 @@ void main() {
               await LocalDb.getCursor(
                 'health_apple_hrv_window:$type:${end - block}',
               ),
-              isNull,
+              'pending:1:prior:$start',
             );
           }
         }
@@ -2643,6 +2831,7 @@ void main() {
       await enable(HealthPermType.hrv);
       final db = await LocalDb.instance;
       final end = t + 3 * block;
+      await legacyMinute(end - 60000, types: ['hrv']);
       clock = end + 12000;
       await record(end - block);
       await db.rawUpdate(
@@ -2692,6 +2881,7 @@ void main() {
   test(
     'a missing or replayed packed beat cannot use the Gen5 clock allowance',
     () async {
+      await legacyMinute(t + 49000, types: ['hrv']);
       await enable(HealthPermType.hrv);
       await gen5(t, packed: true);
       final db = await LocalDb.instance;
@@ -2731,8 +2921,11 @@ void main() {
   );
 
   test(
-    'missing lead-in shifts an unreserved minute; distant untimed beats do not',
+    'legacy minutes keep their offsets despite missing lead-in or distant untimed beats',
     () async {
+      for (final b in [t + 121000, t + block + 120000, t + 2 * block + 120000]) {
+        await legacyMinute(b, types: ['rmssd']);
+      }
       await enable(HealthPermType.rmssd);
       await record(t);
       await record(t + block);
@@ -2768,6 +2961,7 @@ void main() {
       await enable(HealthPermType.hrv);
       await enable(HealthPermType.rmssd);
       final end = t + 3 * block, slot = end - block;
+      await legacyMinute(slot + 120000);
       clock = end + 12000;
       await record(slot);
       final db = await LocalDb.instance;
@@ -2798,7 +2992,7 @@ void main() {
       for (final type in ['hrv', 'rmssd']) {
         expect(
           await LocalDb.getCursor('health_apple_hrv_window:$type:$slot'),
-          isNull,
+          'pending:1:prior:${slot + 120000}',
         );
       }
       await record(slot);
@@ -2818,8 +3012,9 @@ void main() {
   );
 
   test(
-    'backfill and a new grant reuse a noncentral minute after a lost acknowledgement',
+    'backfill retries a noncentral minute and gives the new grant its own bin',
     () async {
+      await legacyMinute(t + 121000, types: ['hrv']);
       await enable(HealthPermType.hrv);
       await record(t);
       final db = await LocalDb.instance;
@@ -2839,7 +3034,8 @@ void main() {
       expect(await exporter.exportAll(), 1);
       expect(calls.last, first);
       expect(calls[1]['type'], 'rmssd');
-      expect(calls[1]['startTime'], first['startTime']);
+      expect(calls[1]['startTime'], t);
+      expect(calls[1]['endTime'], t + block);
       await (await LocalDb.instance).rawUpdate(
         'UPDATE decoded_onehz SET ax = NULL WHERE rec_ts = ?',
         [t ~/ 1000 + 180],
@@ -2848,7 +3044,7 @@ void main() {
       await record(t, spread: 30);
       expect(await exporter.exportAll(), 1);
       expect(calls, hasLength(5));
-      expect(calls.every((s) => s['startTime'] == first['startTime']), isTrue);
+      expect(calls.every((s) => s['startTime'] == (s['type'] == 'hrv' ? first['startTime'] : t)), isTrue);
       expect(await exporter.exportAll(), 0);
     },
   );
@@ -2856,6 +3052,7 @@ void main() {
   test(
     'legacy skipped page is reconsidered without moving a legacy receipt',
     () async {
+      await legacyMinute(t + 120000, types: ['hrv']);
       await enable(HealthPermType.hrv);
       await record(t);
       expect(await exporter.exportAll(), 1);
@@ -2884,7 +3081,7 @@ void main() {
       expect(await exporter.exportAll(), 1);
       expect(calls.map((s) => s['startTime']), [
         t + 120000,
-        t + block + 121000,
+        t + block,
       ]);
       expect(await LocalDb.getCursor(key), receipt);
       expect(await exporter.exportAll(), 0);
@@ -2909,6 +3106,7 @@ void main() {
       test(
         '$defect at +$second with only the middle minute supported',
         () async {
+          await legacyMinute(t + 120000);
           final messages = captureCounts();
           await enable(HealthPermType.hrv);
           await enable(HealthPermType.rmssd);
@@ -2953,12 +3151,12 @@ void main() {
           if (second == 150) {
             expect(await exporter.exportAll(), 0);
             expect(messages.last, contains('attempted: 0'));
-            expect(messages.last, contains('beatSupportHeld: 1'));
+            expect(messages.last, contains('reservedHeld: 1'));
             expect(calls, isEmpty);
             for (final type in ['hrv', 'rmssd']) {
               expect(
                 await LocalDb.getCursor('health_apple_hrv_window:$type:$t'),
-                isNull,
+                'pending:1:prior:${t + 120000}',
               );
             }
             return;
@@ -2976,6 +3174,7 @@ void main() {
   }
 
   test('a duplicate at +270 cannot veto +30..90, but one at +60 can', () async {
+    await legacyMinute(t + 30000);
     final messages = captureCounts();
     await enable(HealthPermType.hrv);
     await enable(HealthPermType.rmssd);
@@ -2995,12 +3194,12 @@ void main() {
     }
     expect(await exporter.exportAll(), 0);
     expect(calls, isEmpty);
-    expect(messages.last, contains('beatSupportHeld: 1'));
+    expect(messages.last, contains('reservedHeld: 1'));
     expect(messages.last, contains('attempted: 0'));
     for (final type in ['hrv', 'rmssd']) {
       expect(
         await LocalDb.getCursor('health_apple_hrv_window:$type:$t'),
-        isNull,
+        'pending:1:prior:${t + 30000}',
       );
     }
     expect(
@@ -3025,6 +3224,7 @@ void main() {
     test(
       'single native success, lost receipt, abort=$abort keeps the same pin',
       () async {
+        await legacyMinute(t + 121000, types: ['hrv']);
         final messages = captureCounts();
         await enable(HealthPermType.hrv);
         await record(t);
@@ -3135,10 +3335,10 @@ void main() {
       await exporter.exportAll();
       expect(messages.last, contains('noGrant: 1'));
       grants['hrv'] = 'authorized';
-      await record(t, motion: false);
+      await record(t, timed: false);
       await exporter.exportAll();
       expect(messages.last, contains('qualityHeld: 1'));
-      expect(messages.last, contains('noStillMinute: 1'));
+      expect(messages.last, contains('noTimedBeats: 1'));
       expect(messages.last, contains('attempted: 0'));
       await record(t);
       respond = (_) async => 'failed';
@@ -3221,12 +3421,13 @@ void main() {
     respond = (_) async => 'written';
     expect(await exporter.exportAll(), 1);
     expect(await exporter.exportAll(), 0);
-    expect(calls.map((s) => s['startTime']), [t + 120000, t + block + 120000]);
+    expect(calls.map((s) => s['startTime']), [t, t + block]);
   });
 
   test(
     'page-start warmup needs real adjacent worn frames and rechecks preceding revisions',
     () async {
+      await legacyMinute(t, types: ['hrv']);
       await enable(HealthPermType.hrv);
       await record(t);
       final db = await LocalDb.instance;
@@ -3267,6 +3468,7 @@ void main() {
   test(
     'identical fast beats export once per type at rest, never during sustained motion',
     () async {
+      await legacyMinute(t + 120000);
       await enable(HealthPermType.hrv);
       await enable(HealthPermType.rmssd);
       await record(t, meanRrMs: 400, spread: 20);
@@ -3286,6 +3488,7 @@ void main() {
   test(
     'pulse-policy rescan recovers a skipped block without moving a saved minute',
     () async {
+      await legacyMinute(t + 121000, types: ['hrv']);
       await enable(HealthPermType.hrv);
       await record(t);
       final db = await LocalDb.instance;
@@ -3314,7 +3517,7 @@ void main() {
       exporter = writer();
       expect(await exporter.exportAll(), 1);
       expect(await LocalDb.getCursor(key), saved);
-      expect(calls.last['startTime'], t + block + 120000);
+      expect(calls.last['startTime'], t + block);
       expect(await exporter.exportAll(), 0);
       expect(calls, hasLength(2));
     },
@@ -3323,6 +3526,7 @@ void main() {
   test(
     'intermittent high pulse does not veto quiet packed beats or relax clock checks',
     () async {
+      await legacyMinute(t + 49000, types: ['hrv']);
       await enable(HealthPermType.hrv);
       await gen5(t, packed: true);
       final db = await LocalDb.instance;
@@ -3477,7 +3681,7 @@ void main() {
       expect(await exporter.exportAll(), 1);
       expect(await revision(), before);
       expect(calls, hasLength(1));
-      expect(calls.single['startTime'], t + 120000);
+      expect(calls.single['startTime'], t);
       expect(await LocalDb.getCursor('$window:$t'), startsWith('saved:'));
       expect(await LocalDb.getCursor('$window:${t + block}'), isNull);
       expect(await LocalDb.getCursor(cursor), isNull);
@@ -3490,7 +3694,7 @@ void main() {
       expect(await exporter.exportAll(), 1);
       expect(await exporter.exportAll(), 0);
       expect(calls, hasLength(2));
-      expect(calls.last['startTime'], t + block + 120000);
+      expect(calls.last['startTime'], t + block);
       expect(await LocalDb.getCursor(cursor), isNotNull);
     });
   }
@@ -3542,7 +3746,7 @@ void main() {
   );
 
   test(
-    'only timed, worn primary intervals and aligned motion can authorize writes',
+    'only timed, worn primary intervals can authorize writes without motion',
     () async {
       await enable(HealthPermType.hrv);
       await record(t, id: 'secondary');
@@ -3551,15 +3755,13 @@ void main() {
       expect(await exporter.exportAll(), 0);
       await record(t, timed: false);
       expect(await exporter.exportAll(), 0);
-      await record(t, motion: false);
-      expect(await exporter.exportAll(), 0);
       final db = await LocalDb.instance;
-      await record(t);
+      await record(t, motion: false);
       await db.rawUpdate(
         "UPDATE decoded_rr SET device_family='gen4' WHERE device_id=''",
       );
       expect(await exporter.exportAll(), 0);
-      await record(t);
+      await record(t, motion: false);
       await db.insert('band_events', {
         'event_id': proto.EventId.wristOff,
         'ts': t ~/ 1000 - 1,

@@ -38,11 +38,13 @@ class OxygenNight {
     this.retryUnix,
     this.onset,
     this.wake,
+    this.legacyDigestGrants = const {},
   });
   final double? value;
   final bool shareable;
   final bool pending;
   final int? retryUnix, onset, wake;
+  final Set<int> legacyDigestGrants;
 }
 
 class OxygenState {
@@ -51,10 +53,9 @@ class OxygenState {
     this.busy = false,
     this.failed = false,
     this.pairingIssue = false,
-    this.clearing = false,
     this.nights = const {},
   });
-  final bool enabled, busy, failed, clearing, pairingIssue;
+  final bool enabled, busy, failed, pairingIssue;
   final Map<String, OxygenNight> nights;
 }
 
@@ -82,40 +83,13 @@ Future<String> _oxygenPath() async {
   return p.join(dir, 'local-readings.db');
 }
 
-/// One installation, one paired primary, and one fresh local grant. This
-/// observer never requests a radio transfer. Background collection also
-/// requires the explicit sharing choice that disclosed background sync.
+/// A passive observer of the paired primary. The archive scope identifies
+/// its owner; only a separate Apple Health choice authorizes export.
 final class ExperimentalOxygen extends ValueNotifier<OxygenState>
     implements OxygenReceiver {
   ExperimentalOxygen(this._engine, this._pair, this._revision, this._onReady)
     : super(const OxygenState()) {
     _revision.addListener(invalidate);
-  }
-
-  static const _choice = 'local_oxygen_v1';
-  static const _pendingErase = 'clear-pending';
-  Future<void> restoreForSync() async {
-    if (_disposed || _pair()?.generation != 'gen5') return;
-    try {
-      final prefs = await Prefs.readStored([
-        _choice,
-        oxygenSharingKey,
-        'health_sync',
-      ]);
-      final from = prefs[oxygenSharingKey];
-      if (prefs['health_sync'] == true &&
-          from is int &&
-          from > 0 &&
-          prefs[_choice] is String &&
-          prefs[_choice] != '' &&
-          !_disposed) {
-        await _run(restoreOnly: true);
-      }
-    } on PlatformException {
-      debugPrint('[oxygen] sharing status unavailable');
-    } on MissingPluginException {
-      debugPrint('[oxygen] preference store unavailable');
-    }
   }
 
   final BleEngine _engine;
@@ -124,17 +98,16 @@ final class ExperimentalOxygen extends ValueNotifier<OxygenState>
   final VoidCallback _onReady;
   Map<String, OxygenReading> _scheduled = const {};
   static Future<void>? _queue;
+  Future<void>? _pendingRead;
   String? _grant;
   String? _binding;
   String? _serialHash;
   int? _sharingFrom;
-  int? _backgroundFrom;
   bool _stoppingShare = false;
   bool _stopPending = false;
-  bool get stopPending => _stopPending && !value.clearing;
-  @override
-  int? get backgroundFrom =>
-      _sharingFrom == _backgroundFrom ? _backgroundFrom : null;
+  bool get stoppingShare => _stoppingShare;
+  bool get stopPending => _stopPending;
+  bool get _shareBlocked => _stoppingShare || _stopPending;
   bool get sharing => _sharingFrom != null;
   OxygenReading? reading(String date) {
     final from = _sharingFrom;
@@ -148,7 +121,6 @@ final class ExperimentalOxygen extends ValueNotifier<OxygenState>
         from == null ||
         night?.shareable != true ||
         start == null ||
-        start * 1000 < from ||
         end == null ||
         percent == null ||
         value.busy ||
@@ -169,7 +141,6 @@ final class ExperimentalOxygen extends ValueNotifier<OxygenState>
     if (pair == null ||
         pair.generation != 'gen5' ||
         pair.remoteId.trim().isEmpty ||
-        value.clearing ||
         ResetGate.active ||
         _engine.isBackgroundDrainer) {
       return null;
@@ -198,27 +169,30 @@ final class ExperimentalOxygen extends ValueNotifier<OxygenState>
   }
 
   Future<bool> setSharing(bool on) async {
+    if (_stoppingShare || (on && stopPending)) return false;
     final pair = setupPair;
-    if (_stoppingShare ||
-        (on &&
-            (pair == null ||
-                _grant == null ||
-                stopPending ||
-                value.busy ||
-                sharing))) {
+    if (on && pair != null && (_grant == null || value.busy)) {
+      await refresh();
+      if (!stillPaired(pair)) return false;
+    }
+    if (on &&
+        (pair == null ||
+            _grant == null ||
+            _shareBlocked ||
+            value.busy ||
+            sharing)) {
       return false;
     }
     if (!on) {
       _stoppingShare = true;
       _sharingFrom = null;
-      _backgroundFrom = null;
-      _engine.stopOxygenTransfer();
       try {
         // Never let a rejected platform preference keep the independent
         // installation grant alive. Preserve the local measurement records.
-        final needsArchive = _grant != null || _stopPending;
+        final needsArchive = _grant != null || _stopPending || pair != null;
         if (needsArchive) {
           _stopPending = true;
+          if (!_disposed) notifyListeners();
           try {
             await LocalDb.setCursor(LocalDb.kOxygenShareDenied, '1');
           } on DatabaseException {
@@ -226,13 +200,12 @@ final class ExperimentalOxygen extends ValueNotifier<OxygenState>
           }
         }
         final stopped = await Prefs.setIntAcked(oxygenSharingKey, 0);
-        if (!value.clearing && (needsArchive || !stopped)) {
+        if (needsArchive || !stopped) {
           await _run(share: false);
         }
         if (!stopped ||
             _disposed ||
             value.failed ||
-            value.clearing ||
             sharing ||
             (await Prefs.readStored([oxygenSharingKey]))[oxygenSharingKey] !=
                 0) {
@@ -281,7 +254,24 @@ final class ExperimentalOxygen extends ValueNotifier<OxygenState>
     return pair.matchesPrimary(null, source?.identity?.serial) ? source : null;
   }
 
-  bool get canEnable => setupPair != null;
+  Future<void> restoreForSync() => refresh();
+
+  void disconnectPrimary() {
+    _detach();
+    value = const OxygenState();
+  }
+
+  Future<void> clearForReset() async {
+    if (!ResetGate.active) throw StateError('Oxygen reset outside data wipe');
+    disconnectPrimary();
+    await _queue;
+    final path = await _oxygenPath();
+    await deleteDatabase(path);
+    if (await databaseExists(path)) {
+      throw const FileSystemException('Oxygen archive not cleared');
+    }
+    _stopPending = false;
+  }
 
   void _detach() {
     _epoch++;
@@ -330,21 +320,27 @@ final class ExperimentalOxygen extends ValueNotifier<OxygenState>
   }
 
   Future<void> refresh() {
-    if (_disposed || value.clearing) return Future.value();
+    if (_disposed || ResetGate.active) return Future.value();
     if (_grant == null && !value.enabled && _pair()?.generation != 'gen5') {
       return Future.value();
     }
     return _run();
   }
 
-  Future<void> enable() async {
-    if (!value.busy && !value.enabled && canEnable) await _run(enroll: true);
-  }
-
-  Future<void> disable() {
-    _detach();
-    value = const OxygenState(busy: true, clearing: true);
-    return _run(clear: true);
+  Future<bool> refreshForExport({String? day}) async {
+    final epoch = _epoch, reset = ResetGate.generation, from = _sharingFrom;
+    if (from == null || ResetGate.active) return false;
+    await _run(verifyDay: value.busy || _pendingRead != null ? null : day);
+    // A newer request supersedes the read before it publishes. Follow this
+    // observer's queue tail, not unrelated headless work on the shared queue.
+    while (_epoch == epoch &&
+        _sharingFrom == from &&
+        !ResetGate.changedSince(reset)) {
+      final pending = _pendingRead;
+      if (pending == null) return !value.busy && !value.failed;
+      await pending;
+    }
+    return false;
   }
 
   @override
@@ -352,7 +348,6 @@ final class ExperimentalOxygen extends ValueNotifier<OxygenState>
     String permit,
     List<OxygenSecond> seconds,
     PrimaryHistoryProof proof,
-    int? backgroundFrom,
   ) async {
     if (_disposed || _grant != permit || ResetGate.active) {
       proof.close();
@@ -360,18 +355,14 @@ final class ExperimentalOxygen extends ValueNotifier<OxygenState>
     }
     await _run(
       permit: permit,
-      requiredBackground: backgroundFrom,
       rows: seconds,
       snapshot: _committedRows(proof, seconds),
     );
   }
 
   Future<void> _run({
-    bool enroll = false,
-    bool restoreOnly = false,
-    bool clear = false,
+    String? verifyDay,
     bool? share,
-    int? requiredBackground,
     String? permit,
     List<OxygenSecond>? rows,
     Future<List<Map<String, Object?>>>? snapshot,
@@ -390,14 +381,7 @@ final class ExperimentalOxygen extends ValueNotifier<OxygenState>
           (permit == null || permit == _grant);
     }
 
-    void pendingClear() {
-      if (_disposed || epoch != _epoch) return;
-      _detach();
-      value = const OxygenState(failed: true, clearing: true);
-    }
-
     void failed({bool pairingIssue = false}) {
-      if (clear) return pendingClear();
       if (!live()) return;
       final wasEnabled = _grant != null;
       _detach();
@@ -408,81 +392,35 @@ final class ExperimentalOxygen extends ValueNotifier<OxygenState>
       );
     }
 
-    if (enroll || share != null) {
-      value = OxygenState(busy: true, enabled: !enroll);
+    if (share != null) {
+      value = OxygenState(
+        busy: true,
+        enabled: _grant != null,
+        nights: value.nights,
+      );
     }
     final previous = _queue;
     final done = Completer<void>.sync();
     _queue = done.future;
+    _pendingRead = done.future;
     Future<void> run() async {
       try {
         if (previous != null) await previous;
-        if (clear) {
-          // Persist the denial independently of both stores being cleared.
-          // A failed preference write must not re-arm capture after restart.
-          var marked = false;
-          try {
-            await LocalDb.setCursor(LocalDb.kOxygenClearPending, '1');
-            marked = true;
-          } on DatabaseException {
-            debugPrint('[oxygen] using preference fallback for pending clear');
-          }
-          final bool revoked, deleted;
-          try {
-            await Prefs.ensureLoaded();
-            final stopped = await Prefs.setIntAcked(oxygenSharingKey, 0);
-            final denial = marked ? '' : _pendingErase;
-            final withdrawn = await Prefs.setStringUncached(_choice, denial);
-            final choices = await Prefs.readStored([_choice, oxygenSharingKey]);
-            revoked =
-                stopped &&
-                withdrawn &&
-                choices[_choice] == denial &&
-                choices[oxygenSharingKey] == 0;
-          } finally {
-            // Even a refused or interrupted grant write must not skip erasure.
-            final path = await _oxygenPath();
-            await deleteDatabase(path);
-            deleted = !await databaseExists(path);
-          }
-          if (!revoked ||
-              !deleted ||
-              (!marked &&
-                  (!await Prefs.setStringUncached(_choice, '') ||
-                      (await Prefs.readStored([_choice]))[_choice] != ''))) {
-            pendingClear();
-            return;
-          }
-          await LocalDb.deleteCursor(LocalDb.kOxygenShareDenied);
-          _stopPending = false;
-          await LocalDb.deleteCursor(LocalDb.kOxygenClearPending);
-          if (!_disposed && epoch == _epoch) value = const OxygenState();
-          return;
-        }
         if (!live()) return;
-        final stored = (await Prefs.readStored([_choice]))[_choice];
-        if (stored == _pendingErase ||
-            ((stored != null || enroll) &&
-                await LocalDb.getCursor(LocalDb.kOxygenClearPending) != null)) {
-          pendingClear();
-          return;
-        }
-        if (!enroll && (stored is! String || stored.isEmpty)) {
-          if (live() && (_grant != null || value.busy || value.failed)) {
-            _detach();
-            value = const OxygenState();
-          }
-          return;
-        }
-        if (!_stoppingShare) {
-          _stopPending =
-              await LocalDb.getCursor(LocalDb.kOxygenShareDenied) != null;
+        if (!_shareBlocked) {
+          final denied = await LocalDb.getCursor(LocalDb.kOxygenShareDenied);
           if (!live()) return;
+          // A read started before withdrawal can return an empty cursor
+          // after it starts. Only a confirmed stop may clear the denial.
+          if (denied != null) {
+            _stopPending = true;
+            _sharingFrom = null;
+          }
         }
         if (pair == null ||
             pair.generation != 'gen5' ||
             pair.remoteId.trim().isEmpty) {
-          if (enroll || _grant != null) failed(pairingIssue: true);
+          if (_grant != null || share == true) failed(pairingIssue: true);
           return;
         }
         final primary = await LocalDb.deviceRow();
@@ -493,12 +431,11 @@ final class ExperimentalOxygen extends ValueNotifier<OxygenState>
         if (address == null ||
             !pair.matchesPrimary(address, label) ||
             primary?['role'] != 'primary' ||
-            primary?['adapter_id'] != 'gen5' ||
-            (enroll && !stillPaired(pair))) {
+            primary?['adapter_id'] != 'gen5') {
           failed(pairingIssue: true);
           return;
         }
-        // The saved primary owns the choice. Only corroborating link evidence
+        // The saved primary owns the archive. Only corroborating link evidence
         // can strengthen it; a different session cannot supply an identity.
         final serial = bandSerial(pair.serial) ?? label;
         final source = _source;
@@ -520,13 +457,6 @@ final class ExperimentalOxygen extends ValueNotifier<OxygenState>
                 {address, pair.remoteId, remote, remote.toUpperCase()}.any(
                   (id) => grant.startsWith('${_digest([store, id, serial])}:'),
                 ));
-        // A headless drain may outlive withdrawal and a new local opt-in.
-        final grant = enroll ? '$scope${const Uuid().v4()}' : stored as String;
-        if (!owned(grant) || (permit != null && permit != grant)) {
-          _detach();
-          value = const OxygenState();
-          return;
-        }
         final hardware = hello == null ? null : _hardware(hello);
         final verifiedSerial = serial ?? observed;
         final serialHash = verifiedSerial == null
@@ -534,10 +464,6 @@ final class ExperimentalOxygen extends ValueNotifier<OxygenState>
             : _digest([verifiedSerial]);
         final path = await _oxygenPath();
         if (!live()) return;
-        if (!enroll && !await databaseExists(path)) {
-          failed();
-          return;
-        }
         final archive = await openDatabase(
           path,
           singleInstance: false,
@@ -574,62 +500,58 @@ final class ExperimentalOxygen extends ValueNotifier<OxygenState>
         );
         try {
           if (!live()) return;
-          if (enroll) {
-            if (!stillPaired(pair)) {
-              failed(pairingIssue: true);
-              return;
+          // Recover ownership from the archive itself, even if the obsolete
+          // local preference is missing. Never adopt an unbound receipt.
+          final permission = await archive.transaction((tx) async {
+            final owners = await tx.query('permission');
+            if (!live() || owners.length > 1) return null;
+            final old = owners.singleOrNull;
+            final id = old?['scope'] as String?;
+            if (permit != null && permit != id) return null;
+            if (old == null &&
+                (await tx.query('receipt', limit: 1)).isNotEmpty) {
+              return null;
             }
-            await archive.transaction((tx) async {
-              final old = (await tx.query('permission')).singleOrNull;
-              final preserve =
-                  old != null &&
-                  old['scope'] == stored &&
-                  stored is String &&
-                  owned(stored) &&
-                  (old['hardware'] == null ||
-                      hardware == null ||
-                      old['hardware'] == hardware) &&
-                  (old['serial_hash'] == null ||
-                      serialHash == null ||
-                      old['serial_hash'] == serialHash);
-              if (!preserve) {
-                await tx.delete('receipt');
-              }
+            if (id != null && !id.startsWith('paired:') && serial == null) {
+              return null;
+            }
+            final replaced =
+                id != null &&
+                (!owned(id) ||
+                    (hardware != null &&
+                        old?['hardware'] != null &&
+                        old?['hardware'] != hardware) ||
+                    (serialHash != null &&
+                        old?['serial_hash'] != null &&
+                        old?['serial_hash'] != serialHash));
+            if (old != null && !replaced) return old;
+            if (!live() || permit != null || share != null) return null;
+            if (replaced) {
+              await tx.delete('receipt');
               await tx.delete('permission');
-              await tx.insert('permission', {
-                'scope': grant,
-                'hardware': hardware ?? (preserve ? old['hardware'] : null),
-                'serial_hash':
-                    serialHash ?? (preserve ? old['serial_hash'] : null),
-              });
-            });
-            if (!live() ||
-                !stillPaired(pair) ||
-                !await Prefs.setStringUncached(_choice, grant)) {
-              failed();
-              return;
             }
-          }
-          final permission = (await archive.query('permission')).singleOrNull;
-          if (permission?['scope'] != grant ||
-              (await Prefs.readStored([_choice]))[_choice] != grant) {
-            failed();
+            final owner = {
+              'scope': '$scope${const Uuid().v4()}',
+              'hardware': hardware,
+              'serial_hash': serialHash,
+            };
+            await tx.insert('permission', owner);
+            return owner;
+          });
+          if (!live()) return;
+          if (permission == null) {
+            failed(pairingIssue: true);
             return;
           }
-          if (!live()) return;
-          final binding = permission?['hardware'] as String?;
-          final boundSerial = permission?['serial_hash'] as String?;
-          if ((binding != null && hardware != null && binding != hardware) ||
-              (boundSerial != null &&
-                  serialHash != null &&
-                  boundSerial != serialHash) ||
-              (!grant.startsWith(scope) &&
-                  binding == null &&
-                  source != null &&
-                  (hello == null ||
-                      !grant.endsWith(':${_legacyHardware(hello)}')))) {
-            _detach();
-            value = const OxygenState();
+          final grant = permission['scope'] as String;
+          final binding = permission['hardware'] as String?;
+          final boundSerial = permission['serial_hash'] as String?;
+          if (!grant.startsWith(scope) &&
+              binding == null &&
+              source != null &&
+              (hello == null ||
+                  !grant.endsWith(':${_legacyHardware(hello)}'))) {
+            failed(pairingIssue: true);
             return;
           }
           // Strengthen a pairing when metadata first becomes available.
@@ -655,23 +577,29 @@ final class ExperimentalOxygen extends ValueNotifier<OxygenState>
           final settings = await Prefs.readStored([
             oxygenSharingKey,
             'health_sync',
+            'local_oxygen_v1',
           ]);
           if (!live()) return;
           final saved = settings[oxygenSharingKey];
+          // An interrupted legacy clear was also a withdrawal. Keep its
+          // receipts, but never restore the old Apple Health grant.
+          final legacyStop =
+              settings['local_oxygen_v1'] == 'clear-pending' ||
+              await LocalDb.getCursor(LocalDb.kOxygenClearPending) != null;
+          if (!live()) return;
           _sharingFrom =
-              !_stoppingShare &&
-                  !_stopPending &&
+              !_shareBlocked &&
+                  !legacyStop &&
                   settings['health_sync'] == true &&
                   saved is int &&
                   saved > 0 &&
-                  saved == permission?['health_from']
+                  saved == permission['health_from']
               ? saved
               : null;
           if (!live()) return;
-          _backgroundFrom = permission?['background_from'] == _sharingFrom
-              ? _sharingFrom
-              : null;
-          if (share != null) {
+          // If this read discovered a denial, finish loading local nights
+          // without creating a grant or leaving the choice busy.
+          if (share != null && (!share || !_shareBlocked)) {
             if (share &&
                 (settings['health_sync'] != true ||
                     grant != sharingGrant ||
@@ -680,52 +608,50 @@ final class ExperimentalOxygen extends ValueNotifier<OxygenState>
               return;
             }
             final from = share ? clock.now().millisecondsSinceEpoch : null;
-            final updated = await archive.update('permission', {
-              'health_from': from,
-              'background_from': from,
-            });
+            final updated = await archive.update(
+              'permission',
+              {'health_from': from, 'background_from': null},
+              where: 'scope = ?',
+              whereArgs: [grant],
+            );
             final confirmed = (await archive.query('permission')).singleOrNull;
             if (updated != 1 ||
                 confirmed?['scope'] != grant ||
-                confirmed?['health_from'] != from ||
-                confirmed?['background_from'] != from) {
+                confirmed?['health_from'] != from) {
               failed();
               return;
             }
+            if (share && legacyStop) {
+              // Retire the old denial only after replacing the old grant.
+              if (settings['local_oxygen_v1'] == 'clear-pending' &&
+                  !await Prefs.setStringUncached('local_oxygen_v1', '')) {
+                failed();
+                return;
+              }
+              await LocalDb.deleteCursor(LocalDb.kOxygenClearPending);
+            }
             if (from != null &&
                 (!live() ||
+                    _shareBlocked ||
                     !stillPaired(pair) ||
                     !await Prefs.setIntAcked(oxygenSharingKey, from))) {
-              await archive.update('permission', {
-                'health_from': null,
-                'background_from': null,
-              });
+              await archive.update(
+                'permission',
+                {'health_from': null, 'background_from': null},
+                where: 'scope = ?',
+                whereArgs: [grant],
+              );
               failed();
               return;
             }
             if (!live()) return;
-            _sharingFrom = from;
-            _backgroundFrom = from;
+            _sharingFrom = _shareBlocked ? null : from;
           }
           if (rows != null) {
             final committed = await snapshot!;
             if (!live()) return;
-            if (requiredBackground != null &&
-                requiredBackground != backgroundFrom) {
-              return;
-            }
             if (committed.isEmpty ||
-                !await _bankReceipts(
-                  archive,
-                  rows,
-                  committed,
-                  () =>
-                      live() &&
-                      (requiredBackground == null ||
-                          requiredBackground == backgroundFrom),
-                  _sharingFrom,
-                  requiredBackground,
-                )) {
+                !await _bankReceipts(archive, rows, committed, live, grant)) {
               if (live()) {
                 value = const OxygenState(enabled: true, failed: true);
               }
@@ -735,16 +661,24 @@ final class ExperimentalOxygen extends ValueNotifier<OxygenState>
           if (_engine.isBackgroundDrainer || !live() || request != _read) {
             return;
           }
-          if (restoreOnly) {
-            // A replacement can arrive before Home first loads the nights.
-            if (!value.enabled) value = const OxygenState(enabled: true);
+          // Recheck the pending write against fresh evidence without scanning
+          // every other night again for each day in a historical backfill.
+          if (verifyDay != null) {
+            final night = await LocalDb.withReadExecutor(
+              (db) => _readNight(db, verifyDay, archive),
+            );
+            if (!live() || request != _read) return;
+            final prior = value.nights[verifyDay];
+            if (prior == null ||
+                !night.shareable ||
+                prior.onset != night.onset ||
+                prior.wake != night.wake ||
+                prior.value != night.value ||
+                (await archive.query('permission')).singleOrNull?['scope'] !=
+                    grant) {
+              invalidate();
+            }
             return;
-          }
-          final cut = await LocalDb.getCursorInt(
-            LocalDb.kDecodedPrunedBeforeCursor,
-          );
-          if (cut != null) {
-            await archive.delete('receipt', where: 'end < ?', whereArgs: [cut]);
           }
           final spans = await archive.query(
             'receipt',
@@ -776,7 +710,7 @@ final class ExperimentalOxygen extends ValueNotifier<OxygenState>
             if (!live() || request != _read) return;
             if (!available.contains(date)) continue;
             final night = await LocalDb.withReadExecutor(
-              (db) => _readNight(db, date, archive, _sharingFrom),
+              (db) => _readNight(db, date, archive),
             );
             nights[date] = night;
             final due = night.retryUnix;
@@ -784,7 +718,8 @@ final class ExperimentalOxygen extends ValueNotifier<OxygenState>
           }
           if (!live() || request != _read) return;
           if (await LocalDb.storeIdentity() != store ||
-              (await Prefs.readStored([_choice]))[_choice] != grant) {
+              (await archive.query('permission')).singleOrNull?['scope'] !=
+                  grant) {
             failed();
             return;
           }
@@ -817,6 +752,7 @@ final class ExperimentalOxygen extends ValueNotifier<OxygenState>
       } on MissingPluginException {
         failed();
       } finally {
+        if (identical(_pendingRead, done.future)) _pendingRead = null;
         if (identical(_queue, done.future)) _queue = null;
         done.complete();
       }

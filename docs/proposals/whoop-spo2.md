@@ -12,8 +12,8 @@ oximetry.
 Contrary trends on another strap remain unexplained. Neither accuracy
 across people nor equivalence to the vendor algorithm is established.
 
-- Save the two choices for the saved primary even when offline or another
-  link is active. Replacing the saved primary cancels pending consent.
+- Record locally for the paired primary during ordinary foreground and
+  background syncs. Replacing the saved primary cancels pending consent.
   At capture, match the live Gen5 session to the saved primary and installation.
   Compare Bluetooth IDs without regard to case. A serial or hardware
   identity, when known, must agree; missing metadata never overwrites a
@@ -21,28 +21,32 @@ across people nor equivalence to the vendor algorithm is established.
   HELLO offsets. Setup does not depend on firmware or current wrist state.
   A matching old grant is bound to the stable identity
   on connection. If the old fingerprint cannot be matched, retain local
-  records and require a fresh choice. Imports and Watch data cannot qualify.
+  records but withhold them. Imports and Watch data cannot qualify.
 - Consent is stored twice: a timestamp in the private device-bound
   permission record and the same installation-local preference required by
-  the native writer. Only subsequent acknowledged history and
-  nights beginning on or after that boundary can qualify. A restored
+  the native writer. The timestamp identifies the active sharing choice,
+  not a cutoff: eligible past and new nights qualify. A restored
   preference, an existing HealthKit grant or a local median is insufficient.
-  Ordinary background capture additionally requires a matching timestamp
-  from the notice that covers background sync. Headless recovery saves
+  Headless recovery saves
   evidence only, never requests access or sends to HealthKit. The app
   checks it against the current night on resume.
 - Check intact V18 frames, matching retained primary rows and the current
   sleep proof. Exclude awake, unobserved, charging and off-wrist seconds.
-  Wait for primary heart rate at least 20 minutes after wake or two elapsed hours.
+  A complete primary transfer with a decoded Gen5 record past wake qualifies
+  immediately, even under Preliminary. Without that record, wait two hours
+  after wake. Incomplete or failed transfers never qualify.
 - Deduplicate seconds across the acknowledged data. Ignore zero at inner
   byte 74. Nonzero values outside 70–100 count for timing only. A gap
   greater than two seconds between nonzero samples starts another burst.
   When a sync spans an upgrade, combine the older fragment's value counts
   with the new samples before taking the median. Never split a summary
-  across an edited sleep boundary or share a local-only fragment.
+  across an edited sleep boundary or share an aggregate-only fragment.
   Use each burst with at least five in-range values, even if there is only
   one. Average the burst medians equally and round once to one decimal.
-- Reserve a version before submitting. The wake-date identifier stays
+- Send a point at the sleep midpoint, capped at one second before wake.
+  If the midpoint predates the local wake day, use one second before wake
+  instead. Skip a midnight wake rather than write on the wrong day.
+  Reserve a version before submitting. The wake-date identifier stays
   stable through corrections and undo. Retry an uncertain payload with its
   original version; only `written` can confirm it. Send the percentage
   unchanged to Swift, which divides once by 100 for `HKUnit.percent()`.

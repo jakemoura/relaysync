@@ -154,7 +154,7 @@ enum HealthAuthBridge {
         result(unavailable)
         return
       }
-      let overnight = ["sleep", "wrist_temperature", "resting_hr", "resp_rate"].contains(key)
+      let overnight = ["sleep", "wrist_temperature", "resting_hr", "resp_rate", "oxygen_saturation"].contains(key)
       // Include point samples exactly on the lower boundary. Dart applies
       // the precise half-open window before allocating any new slots.
       let start = Date(timeIntervalSince1970: Double(from) / 1000 - (overnight ? 86400 : 0) - 1)
@@ -308,8 +308,8 @@ enum HealthAuthBridge {
           value.doubleValue.isFinite, (70...100).contains(value.doubleValue),
           let version = oxygenInteger(args["version"]), version > 0,
           consent > 0, oxygenInteger(args["consentFrom"]) == consent,
-          let from = oxygenInteger(args["startTime"]), from >= consent,
-          let to = oxygenInteger(args["endTime"]), to > from, to <= now,
+          let from = oxygenInteger(args["startTime"]), from > 0,
+          let to = oxygenInteger(args["endTime"]), to >= from, to <= now,
           to - from <= 86_400_000 else { return nil }
     let start = Date(timeIntervalSince1970: Double(from) / 1000)
     let end = Date(timeIntervalSince1970: Double(to) / 1000)

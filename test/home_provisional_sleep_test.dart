@@ -371,7 +371,9 @@ void main() {
       expect(glass.night?.isUpdating, isTrue);
       expect(glass.night?.wakeDay, todayLabel());
       expect(glass.sleepMinutes, 360);
-      expect(glass.night?.hrvMs, 11);
+      expect((t['hrv_provisional'] as Map)['rmssd'], 11);
+      expect(glass.night?.hrvMs, isNull,
+          reason: 'Neither recovery scalar is an Entire Sleep measurement');
       expect(glass.night?.sleepWindow, isNull);
     });
   });

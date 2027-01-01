@@ -80,6 +80,41 @@ void main() {
     await batch.commit(noResult: true);
   }
 
+  test('settling preserves a JSON sleep window with integral doubles', () {
+    final decoded = jsonDecode(jsonEncode({
+      'sleep': {'duration_min': 420},
+      'sleep_window': window.map((key, value) => MapEntry(key, value.toDouble())),
+    })) as Map<String, dynamic>;
+    expect(decoded['sleep_window']['onset_ms'], isA<double>());
+    final night = OvernightVitals.fromSettled(prior, decoded, isPrior: false);
+    expect(night.sleepWindow?.start.millisecondsSinceEpoch, window['onset_ms']);
+    expect(night.sleepWindow?.end.millisecondsSinceEpoch, window['offset_ms']);
+  });
+
+  test('settled windows reject invalid or mislabeled milliseconds', () {
+    for (final bad in <Object>[
+      0, -1, double.nan, double.infinity, 8640000000000001, '123',
+    ]) {
+      for (final key in window.keys) {
+        final night = OvernightVitals.fromSettled(prior, {
+          'sleep': {'duration_min': 420},
+          'sleep_window': {...window, key: bad},
+        }, isPrior: false);
+        expect(night.sleepWindow, isNull);
+      }
+    }
+    for (final invalid in [
+      for (final key in window.keys) {...window, key: window[key]! + 0.5},
+      {...window, 'onset_ms': wake * 1000.0},
+      {...window, 'offset_ms': localDayStartSec(today)! * 1000.0},
+    ]) {
+      expect(OvernightVitals.fromSettled(prior, {
+        'sleep': {'duration_min': 420},
+        'sleep_window': invalid,
+      }, isPrior: false).sleepWindow, isNull);
+    }
+  });
+
   test(
     'one overnight supplies measured values without scores or a baseline',
     () async {

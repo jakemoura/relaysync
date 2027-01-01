@@ -81,6 +81,19 @@ void main() {
     expect(await overnightDay(), isNot(todayLabel()));
   });
 
+  test('End Sleep waives the margin, not the wake or its data', () {
+    bool confirmed(int? wake, int edge) => overnightSettled(
+          sleepOffsetSec: wake,
+          dataEdgeSec: edge,
+          userConfirmed: true,
+        );
+    expect(confirmed(null, nowSec), isFalse);
+    expect(confirmed(nowSec, nowSec - 1), isFalse);
+    expect(confirmed(nowSec, nowSec), isTrue);
+    expect(confirmed(nowSec, nowSec + 90), isTrue);
+    expect(overnightSettled(sleepOffsetSec: nowSec, dataEdgeSec: nowSec + 90), isFalse);
+  });
+
   test('edge an hour past the wake → today is the overnight', () async {
     final wake = nowSec - 3 * 3600;
     await seed(wakeSec: wake, edgeSec: wake + 2 * 3600);

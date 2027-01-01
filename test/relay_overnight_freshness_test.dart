@@ -11,6 +11,7 @@ import 'package:openstrap_edge/compute/inputs/canonical.dart'
 import 'package:openstrap_edge/data/day_label.dart';
 import 'package:openstrap_edge/data/db.dart';
 import 'package:openstrap_edge/data/local_repository_impl.dart';
+import 'package:openstrap_edge/data/models.dart';
 import 'package:openstrap_edge/models/overnight_vitals.dart';
 
 import 'support/ed2a_recalc_fixture.dart';
@@ -34,7 +35,13 @@ void main() {
     debugDefaultTargetPlatformOverride = null;
   });
 
-  Future<void> save(int wake, int edge, {int minutes = 360}) async {
+  Future<void> save(
+    int wake,
+    int edge, {
+    int minutes = 360,
+    bool partial = false,
+    bool disputed = false,
+  }) async {
     final window = {
       'onset_ms': (wake - minutes * 60) * 1000,
       'offset_ms': wake * 1000,
@@ -43,6 +50,7 @@ void main() {
       'date': day,
       'sleep_source': 'auto',
       'device_family': 'gen5',
+      if (disputed) 'health_sleep_disputed': true,
       'data_edge_sec': edge,
       'health_primary_edge_sec': await LocalDb.healthPrimaryEdge(
         await LocalDb.instance,
@@ -65,6 +73,7 @@ void main() {
     await LocalDb.putDayResult(
       dayId: day,
       algoVersion: kAlgoVersion,
+      partial: partial,
       payloadJson: jsonEncode(night),
       windowJson: jsonEncode(window),
       source: 'band',
@@ -74,6 +83,132 @@ void main() {
       seriesMethod: seriesMethodFor('gen5'),
     );
   }
+
+  Future<void> burst(int start) async {
+    final seconds = List.generate(5, (i) => start + i);
+    await LocalDb.commitSyncBatch(
+      [
+        for (final ts in seconds)
+          RawRecord(
+            counter: ts,
+            packetType: 47,
+            hex: 'abcd',
+            capturedAt: ts * 1000,
+            recTs: ts,
+          ),
+      ],
+      [
+        for (final ts in seconds)
+          Sample(
+            tsEpoch: ts,
+            counter: ts,
+            hr: 70,
+            rrIntervalsMs: [850],
+            ax: 0,
+            ay: 0,
+            az: 1,
+            spo2RedRaw: 0,
+            spo2IrRaw: 0,
+            skinTempRaw: 0,
+          ),
+      ],
+      deviceFamily: 'gen5',
+    );
+  }
+
+  for (final (elapsed, recovery, overnight, window) in [
+    (3600, 'final', 'ready', 'sleep_window'),
+    (90, 'provisional', 'building', 'sleep_window_provisional'),
+  ]) {
+    morningTest('daytime bursts preserve $recovery before re-derive', () async {
+      final edge = now - 10;
+      final wake = edge - elapsed;
+      await edRows(wake - 59, wake + 1, family: 'gen5');
+      await (await LocalDb.instance).update('decoded_onehz', {'skin_temp_c': 33.4});
+      await burst(edge - 4);
+      await save(wake, edge);
+      await LocalDb.noteDrainedEmpty(atSec: edge, frontierSec: edge);
+
+      Future<void> checkNight(int advanced) async {
+        await LocalDb.refreshComputeFreshness();
+        final row = await LocalDb.computeFreshness('today');
+        final stored = jsonDecode(row!['payload_json'] as String);
+        expect(stored['recovery_state'], recovery, reason: 'edge + $advanced s');
+        expect(stored['overnight_state'], overnight);
+        final t = await repo.getToday();
+        expect(t['status']['recovery_state'], recovery);
+        expect(t['status']['overnight_state'], overnight);
+        expect(t[window]['offset_ms'], wake * 1000);
+        expect(t[elapsed == 3600 ? 'skin_temp_c' : 'skin_temp_c_provisional'], 33.4);
+      }
+
+      await checkNight(0);
+      await burst(edge + 1);
+      expect(await LocalDb.lastDecodedRecTs(), edge + 5);
+      await checkNight(5);
+      await LocalDb.upsertSyncLedgerEntry(status: 'requested');
+      await burst(edge + 6);
+      await LocalDb.close();
+      expect((await repo.getToday())['status']['recovery_state'], recovery);
+      await checkNight(10);
+
+      await edRows(wake, wake + 1, hr: 52, family: 'gen5');
+      expect((await repo.getToday())['status']['recovery_state'], 'night_in_progress');
+    });
+  }
+
+  morningTest('only the derived edge can settle an undrained primary night', () async {
+    final edge = now - 5;
+    final wake = edge - 3599;
+    await burst(edge - 4);
+    await save(wake, edge);
+    await burst(edge + 1);
+    expect((await repo.getToday())['status']['recovery_state'], 'night_in_progress');
+    await save(wake, now);
+    expect((await repo.getToday())['status']['recovery_state'], 'final');
+    await save(wake, now, partial: true);
+    expect((await repo.getToday())['status']['recovery_state'], 'night_in_progress');
+    await save(wake, now, disputed: true);
+    expect((await repo.getToday())['status']['recovery_state'], 'night_in_progress');
+  });
+
+  morningTest('failed batches and manual edits invalidate a confirmed wake', () async {
+    final edge = now - 5;
+    final wake = edge - 90;
+    await burst(edge - 4);
+    await save(wake, edge);
+    await LocalDb.noteDrainedEmpty(atSec: edge, frontierSec: edge);
+    expect((await repo.getToday())['status']['recovery_state'], 'provisional');
+    await LocalDb.upsertSyncLedgerEntry(status: 'requested');
+    expect((await repo.getToday())['status']['recovery_state'], 'provisional');
+    await burst(edge + 1);
+    await LocalDb.upsertSyncLedgerEntry(
+        chunkId: 'batch', kind: 'historical_batch', status: 'commit_failed');
+    expect((await repo.getToday())['status']['recovery_state'], 'night_in_progress');
+    await LocalDb.upsertSyncLedgerEntry(
+        chunkId: 'batch', kind: 'historical_batch', status: 'acked');
+    await LocalDb.upsertSyncLedgerEntry(status: 'complete');
+    await save(wake, now);
+    await LocalDb.noteDrainedEmpty(atSec: now, frontierSec: now);
+    expect((await repo.getToday())['status']['recovery_state'], 'provisional');
+    await LocalDb.putSleepOverride(
+        dayId: day, onsetTs: wake - 20000, offsetTs: now, source: 'manual');
+    expect((await repo.getToday())['status']['recovery_state'], 'night_in_progress');
+  });
+
+  morningTest('a failed tail or a mixed edge cannot reuse a settled wake', () async {
+    final edge = now - 5;
+    await burst(edge - 4);
+    await save(edge - 3600, edge);
+    expect((await repo.getToday())['status']['recovery_state'], 'final');
+    await LocalDb.upsertSyncLedgerEntry(status: 'tail_commit_failed');
+    expect((await repo.getToday())['status']['recovery_state'], 'night_in_progress');
+    await LocalDb.upsertSyncLedgerEntry(status: 'complete');
+    expect((await repo.getToday())['status']['recovery_state'], 'final');
+    await burst(edge + 1);
+    await edRows(now, now + 1, id: 'other');
+    expect((await repo.getToday())['status']['recovery_state'], 'night_in_progress');
+  });
 
   morningTest(
     'a complete primary drain supports the current window and measured wrist temperature immediately',
@@ -206,39 +341,63 @@ void main() {
     },
   );
 
+  Future<void> complete(int frontier, int gap, int at) async {
+    final newest = frontier + gap;
+    await LocalDb.upsertSyncLedgerEntry(
+      status: 'complete',
+      metaPatch: {
+        'strap_history_newest_ts': newest,
+        'history_complete_at': at * 1000,
+      },
+    );
+    if (DrainedEmptyPolicy.shouldStamp(
+      tailDurable: true,
+      hasClockRef: true,
+      bufferedRecords: 0,
+      frontierSec: frontier,
+      newestSec: newest,
+      gapSec: LocalDb.kDrainedEmptyGapSec,
+    )) {
+      await LocalDb.noteDrainedEmpty(
+        atSec: at,
+        frontierSec: frontier,
+        newestSec: newest,
+        completedAtMs: at * 1000,
+      );
+    }
+    await LocalDb.close();
+  }
+
+  for (final gap in [0, 120, 600]) {
+    morningTest('completed daytime burst with $gap seconds of backlog', () async {
+      final edge = now - 900;
+      await burst(edge - 4);
+      await save(edge - 90, edge);
+      await complete(edge, 0, edge);
+      expect((await repo.getToday())['status']['recovery_state'], 'provisional');
+      await LocalDb.upsertSyncLedgerEntry(status: 'requested');
+      await burst(edge + 1);
+      await complete(edge + 5, gap, now);
+      final today = await repo.getToday();
+      expect(today['status']['recovery_state'],
+          gap == 0 ? 'provisional' : 'night_in_progress');
+      expect(today['sleep_window_provisional'], gap == 0 ? isNotNull : isNull);
+      final row = await LocalDb.computeFreshness('today');
+      final stored = jsonDecode(row!['payload_json'] as String);
+      expect(stored['complete_primary_drain'] == true, gap == 0);
+    });
+  }
+
   morningTest(
     'a later backlog invalidates even an unchanged local frontier',
     () async {
       final edge = now - 900;
-      await edRows(edge, edge + 1);
+      await burst(edge - 4);
       await save(edge - 90, edge);
-      Future<void> complete(int gap, int elapsed) async {
-        final newest = edge + gap;
-        final at = edge + elapsed;
-        await LocalDb.upsertSyncLedgerEntry(
-          status: 'complete',
-          metaPatch: {
-            'strap_history_newest_ts': newest,
-            'history_complete_at': at * 1000,
-          },
-        );
-        if (DrainedEmptyPolicy.shouldStamp(
-          tailDurable: true,
-          hasClockRef: true,
-          bufferedRecords: 0,
-          frontierSec: edge,
-          newestSec: newest,
-          gapSec: LocalDb.kDrainedEmptyGapSec,
-        )) {
-          await LocalDb.noteDrainedEmpty(atSec: at, frontierSec: edge);
-        }
-        await LocalDb.close();
-      }
-
       for (final gap in [120, 600]) {
-        await complete(0, gap - 1);
+        await complete(edge, 0, edge + gap - 1);
         expect((await repo.getToday())['sleep_window_provisional'], isNotNull);
-        await complete(gap, gap + 1);
+        await complete(edge, gap, edge + gap + 1);
         expect((await repo.getToday())['sleep_window_provisional'], isNull);
         await LocalDb.refreshComputeFreshness();
         expect(
@@ -246,7 +405,7 @@ void main() {
           'night_in_progress',
         );
       }
-      await complete(0, 900);
+      await complete(edge, 0, now);
       expect((await repo.getToday())['sleep_window_provisional'], isNotNull);
     },
   );

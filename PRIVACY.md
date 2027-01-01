@@ -1,6 +1,6 @@
 # RelaySync for iPhone
 
-Modified December 31, 2026. Pairing and saved strap history use local storage.
+Modified January 1, 2027. Pairing and saved strap history use local storage.
 The iPhone fork disables companion uploads, upstream crash reporting, workout
 tracking and phone steps. A backup does not enable Apple Health sharing.
 Apple Health sharing is optional. Choose measurements in the app and grant
@@ -25,30 +25,28 @@ not request additional read access, inspect workouts, delete old samples or
 block another source's overlapping data. If Health is locked, the check
 must succeed on a later sync before those readings can be sent.
 
-SpO₂ is off by default. Choosing **Allow local estimates** in History
-or Apple Health settings lets the app process primary WHOOP 5.0 history during future
-foreground syncs, including older records and awake periods. Only verified
-sleep contributes. This choice does not turn on sharing. No account or Watch is required.
+RelaySync automatically processes SpO₂ from your paired primary WHOOP 5.0
+during ordinary foreground and background syncs, including older records and
+awake periods. Only verified sleep contributes to the nightly estimate.
+Recording on this phone does not enable sharing.
 
 **Blood Oxygen** in Apple Health settings shares the same nightly estimate
-shown on Home and in History. It requires local estimates, a paired primary
-WHOOP 5.0, an explicit new choice on this installation and HealthKit write
-permission. Both choices can be saved offline. Only a matching primary
-connection can supply new readings. The sharing choice also permits processing strap history
-from ordinary background syncs from that point forward. Local-only and
-older local choices do not.
-Only qualifying sleep starting after consent is shared. Apple
-Health receives a percentage estimate, sleep interval, wake-day sync ID,
+shown on Home and in History. Sharing starts off. Turning it on shares
+all eligible past and future nights, including nights recorded while sharing
+was off. This requires a paired primary WHOOP 5.0, Apple Health sync,
+your choice on this installation and HealthKit write permission. Apple
+Health receives a percentage estimate, a single pre-wake timestamp, wake-day sync ID,
 revision, method and band family, not raw frames or the band serial.
 Other apps with permission may read it. No oxygen read permission is requested.
 
-Stopping sharing, turning off Apple Health writing or clearing local
-estimates stops future submissions. This does not cancel a save already
+Turning off Blood Oxygen or Apple Health writing stops future submissions
+but keeps local recording and history. This does not cancel a save already
 sent to HealthKit or remove previous Health entries. Apple sync history
 retains local acknowledgments and attempts separately. The app excludes
-both consent choices and detailed sync history from portable backups.
-If turning off Blood Oxygen sharing is interrupted, the app blocks sharing
-and shows a retry on that row. Leave Apple Health writing off if you
+the sharing choice and detailed sync history from portable backups.
+While the app saves your choice to stop sharing, the Blood Oxygen row
+shows progress and cannot be tapped. If the save fails, sharing stays
+blocked and the row offers a retry. Leave Apple Health writing off if you
 turned it off. Retrying the Blood Oxygen row only finishes withdrawal.
 It does not reauthorize sharing or delete local estimates.
 
@@ -58,12 +56,8 @@ stay in separate backup-excluded iPhone storage. To handle split syncs and
 sleep edits, RelaySync keeps the times and values of nonzero readings,
 reducing status codes to timing markers. It does not store raw frames there.
 The estimates require matching retained strap records.
-Stop and clear estimates to withdraw access and remove this local storage
-without changing ordinary strap history. Clearing attempts to remove local
-estimates even if saving the permission change fails. If either step fails, this installation
-remembers the pending deletion separately. Retry clearing to finish; a
-refresh cannot turn collection back on. An upgrade leaves the older private
-archive untouched and never uses it to supply data or grant access.
+Resetting all app data clears the local archive. A different primary band
+cannot inherit its readings or its permission to share.
 
 Apple Health sync history is stored on this installation. It records write
 attempts, available values and time ranges, permission denials and confirmed
@@ -337,10 +331,12 @@ configure:
   Active Energy and Resting Energy each have
   a separate switch, off by default, and require Apple Health permission.
   HRV (SDNN) and Recovery HRV (RMSSD on supported systems) have separate
-  switches, off even after an upgrade. Each shares individual readings
-  day and night from complete intervals starting after you opt in. Prior
-  overnight consent does not carry over. During sleep the app can share
-  one qualifying minute per five-minute block. For a completed daytime
+  switches, off even after an upgrade. By default, each shares individual
+  readings day and night from complete intervals starting after you opt in.
+  Prior overnight consent does not carry over. Confirming **Sync past HRV
+  readings** also allows eligible five-minute readings from strap data still
+  on this iPhone for the listed types. Turning sharing off and back on
+  restores the forward-only default. For a completed daytime
   block it calculates SDNN from timed intervals and separately checks
   quiet pairs for RMSSD, without reading workouts. Daytime samples include
   the contributing count and the first and last supporting times.

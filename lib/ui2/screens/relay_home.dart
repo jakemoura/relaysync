@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:flutter/cupertino.dart'
+    show CupertinoActionSheet, CupertinoActionSheetAction, showCupertinoModalPopup;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -13,6 +15,7 @@ import '../../health/health_permission_status.dart' show HealthPermType;
 import '../../l10n/app_localizations.dart';
 import '../../models/overnight_vitals.dart';
 import '../../state/app_state.dart';
+import '../../state/clock_format.dart';
 import '../../state/relay_activity.dart';
 import '../../state/relay_band.dart';
 import '../../state/relay_dashboard_day.dart';
@@ -257,9 +260,11 @@ class RelayHome extends StatefulWidget {
   const RelayHome({
     super.key,
     this.now = DateTime.now,
+    this.endSleep,
   });
 
   final DateTime Function() now;
+  final Future<bool> Function(String date)? endSleep;
 
   @override
   RelayHomeState createState() => RelayHomeState();
@@ -331,11 +336,16 @@ class RelayHomeState extends State<RelayHome>
   ));
 
   RelayDashboardDay? _day;
+  int _dayToken = 0;
+  bool _reviewAfterRead = false;
+  String? _endSleepNotice;
+  VoidCallback? _dismissEndSleepBar;
   num? _sleepSdnn;
   List<SleepStage?> _stages = const [];
   AppleSyncEntry? _latestSdnn;
   Timer? _tick;
   bool _manualSyncPending = false;
+  bool _endingSleep = false;
   bool _foreground = true;
   late String _date = dayLabelOf(widget.now());
   AppState? _source;
@@ -452,7 +462,7 @@ class RelayHomeState extends State<RelayHome>
   }
 
   @override
-  void reload() async {
+  Future<void> reload() async {
     final token = beginRead(#today);
     final repo = context.read<AppState>().repo;
     if (!_foreground || repo == null) return;
@@ -469,11 +479,19 @@ class RelayHomeState extends State<RelayHome>
     if (stillNewest(#today, token) &&
         _foreground &&
         day.activity.dayId == dayLabelOf(widget.now())) {
+      if (day.night?.isUpdating != true || day.night?.sleepWindow != _day?.night?.sleepWindow) {
+        _clearEndSleepNotice();
+      }
       setState(() {
+        _dayToken = token;
         _day = day;
         _sleepSdnn = details?.sdnn;
         _stages = details?.stages ?? const [];
       });
+      if (_reviewAfterRead && day.night?.isUpdating == true && day.night?.sleepWindow != null) {
+        _showEndSleepNotice(AppLocalizations.of(context)!.relaySleepRecordChanged);
+      }
+      _reviewAfterRead = false;
     }
   }
 
@@ -526,6 +544,106 @@ class RelayHomeState extends State<RelayHome>
     }
   }
 
+  Future<bool> _defaultEndSleep(AppState app, String date) => app.endPreliminarySleep(date);
+
+  Future<bool> _runEndSleep(AppState app, String date) async => widget.endSleep != null
+      ? await widget.endSleep!(date)
+      : await _defaultEndSleep(app, date);
+
+  void _clearEndSleepNotice() {
+    _dismissEndSleepBar?.call();
+    _dismissEndSleepBar = null;
+    if (_endSleepNotice != null) setState(() => _endSleepNotice = null);
+  }
+
+  void _showEndSleepNotice(String message, {String? compact}) {
+    _clearEndSleepNotice();
+    if (bigText(context) || MediaQuery.sizeOf(context).height < 680) {
+      setState(() => _endSleepNotice = compact ?? message);
+      return;
+    }
+    // A queued bar cannot be closed until the preceding message has left.
+    var visible = false;
+    late final ScaffoldFeatureController<SnackBar, SnackBarClosedReason> bar;
+    void dismiss() {
+      if (visible) bar.close();
+    }
+    _dismissEndSleepBar = dismiss;
+    bar = ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(message),
+      onVisible: () {
+        visible = true;
+        if (_dismissEndSleepBar != dismiss) bar.close();
+      },
+    ));
+    bar.closed.then((_) {
+      if (_dismissEndSleepBar == dismiss) _dismissEndSleepBar = null;
+    });
+  }
+
+  Future<void> _confirmEndSleep(String date, ({DateTime start, DateTime end}) window) async {
+    if (_endingSleep || ModalRoute.isCurrentOf(context) == false) return;
+    _clearEndSleepNotice();
+    final l = AppLocalizations.of(context)!;
+    String time(DateTime t) => formatClock(t.toLocal().hour, t.toLocal().minute);
+    final range = '${time(window.start)} – ${time(window.end)}';
+    final confirm = await showCupertinoModalPopup<bool>(
+      context: context,
+      builder: (c) => CupertinoActionSheet(
+        title: Text(l.relayEndSleepTitle, style: TextStyle(color: P.of(c).ink)),
+        message: Text(l.relayEndSleepBody(range), style: TextStyle(color: P.of(c).ink2)),
+        actions: [
+          CupertinoActionSheetAction(
+            isDefaultAction: true,
+            onPressed: () => Navigator.pop(c, true),
+            child: Text(l.relayEndSleep),
+          ),
+        ],
+        cancelButton: CupertinoActionSheetAction(
+          onPressed: () => Navigator.pop(c, false),
+          child: Text(l.actionCancel),
+        ),
+      ),
+    );
+    if (!mounted || confirm != true || _endingSleep) return;
+    final app = context.read<AppState>();
+    // A date-only write must never use a superseded or still-refreshing window.
+    if (!_foreground || date != dayLabelOf(widget.now())) return;
+    if (!stillNewest(#today, _dayToken)) {
+      _reviewAfterRead = true;
+      return;
+    }
+    final night = _day?.night;
+    if (night == null || !night.isUpdating || night.wakeDay != date || night.sleepWindow == null) {
+      return;
+    }
+    if (night.sleepWindow != window) {
+      _showEndSleepNotice(l.relaySleepRecordChanged);
+      return;
+    }
+    if (app.syncingNow || _manualSyncPending) {
+      _showEndSleepNotice(l.relayEndSleepError);
+      return;
+    }
+    bool stillCurrent() => mounted && _day?.night?.isUpdating == true &&
+        _day?.night?.sleepWindow == window && date == dayLabelOf(widget.now());
+    setState(() => _endingSleep = true);
+    try {
+      final ended = await _runEndSleep(app, date);
+      if (!mounted) return;
+      if (ended) {
+        await reload();
+      } else if (stillCurrent()) {
+        _showEndSleepNotice(l.relayEndSleepError, compact: l.sleepLiveEndFailed);
+      }
+    } catch (error) {
+      debugPrint('[dashboard] end sleep failed: ${error.runtimeType}');
+      if (stillCurrent()) _showEndSleepNotice(l.sleepLiveEndFailed);
+    } finally {
+      if (mounted) setState(() => _endingSleep = false);
+    }
+  }
+
   Widget _dashboard(BuildContext context) {
     final l = AppLocalizations.of(context)!;
     final now = widget.now();
@@ -558,8 +676,7 @@ class RelayHomeState extends State<RelayHome>
     final day = _day?.activity.dayId == date ? _day : null;
     final night = day?.night;
     final oxygen = app.oxygen.value;
-    final reading = night?.wakeDay == date && night?.isUpdating == false
-        ? oxygen.nights[date] : null;
+    final reading = night?.wakeDay == date ? oxygen.nights[date] : null;
     final activity = day?.activity ?? RelayActivity(date, null);
     final energy = activity.energyAt(now, profile);
     final last = band.lastSync;
@@ -607,7 +724,14 @@ class RelayHomeState extends State<RelayHome>
       },
       isPrior: night?.isPrior ?? false,
       nightUpdating: night?.isUpdating ?? false,
-      hasPreliminaryReadings: night?.hasPreliminaryReadings ?? false,
+      hasPreliminaryReadings: night?.hasPreliminaryReadings == true ||
+          (night?.isUpdating == true && reading?.value != null),
+      onEndSleep: night != null && night.wakeDay == date && night.isUpdating &&
+              night.sleepWindow != null && !syncing && !_endingSleep
+          ? () => _confirmEndSleep(date, night.sleepWindow!)
+          : null,
+      endingSleep: _endingSleep,
+      endSleepNotice: _endSleepNotice,
       readings: readings,
       stale: {
         if (staleActivity) ...[BevelMetric.steps, BevelMetric.activeKcal],
@@ -626,7 +750,7 @@ class RelayHomeState extends State<RelayHome>
             ? l.dayTimelineBandOffWrist
             : l.liveHrNoReadingTitle,
         BevelMetric.sleepMinutes: l.sleepDetailNoNightTitle,
-        BevelMetric.experimentalOxygen: oxygen.enabled &&
+        BevelMetric.experimentalOxygen: reading?.value == null && oxygen.enabled &&
                 (oxygen.busy || night?.isUpdating == true || reading?.pending == true)
             ? l.relayNightPending
             : l.bandFirmwareUnavailable,

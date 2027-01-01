@@ -28,6 +28,7 @@ import 'package:openstrap_edge/notify/notification_service.dart';
 import 'package:openstrap_edge/state/alarm_schedule.dart';
 import 'package:openstrap_edge/state/app_state.dart';
 import 'package:openstrap_edge/state/clock_format.dart';
+import 'package:openstrap_edge/state/experimental_oxygen.dart';
 import 'package:openstrap_edge/state/locale_controller.dart';
 import 'package:openstrap_edge/state/prefs.dart';
 import 'package:openstrap_edge/state/units_controller.dart';
@@ -480,6 +481,11 @@ Future<void> _tap(WidgetTester t, Finder target) async {
   await t.pumpAndSettle();
 }
 
+final _settingsScroll = find.descendant(
+  of: find.byType(RelaySettings),
+  matching: find.byWidgetPredicate((w) => w is Scrollable && w.axisDirection == AxisDirection.down),
+).first;
+
 Future<void> _discloseHealth(WidgetTester t) async {
   final l = AppLocalizations.of(t.element(find.byType(AppleSharingPicker)))!;
   final sleep = find.byKey(const ValueKey(HealthPermType.sleep));
@@ -820,6 +826,50 @@ void main() {
     await t.pumpWidget(const SizedBox.shrink());
   }, variant: ios);
 
+  testWidgets('Preliminary oxygen updates and settled JSON retains stages and SDNN', (t) async {
+    SharedPreferences.setMockInitialValues({'onboard.completed': true});
+    await Prefs.reload();
+    final repo = _SignalRepo();
+    final app = _SignalApp()
+      ..repo = repo
+      ..paired = PairedDevice('primary', 'A');
+    final day = todayLabel();
+    final start = localDayStartSec(day)!;
+    final window = {'onset_ms': (start - 3960) * 1000.0, 'offset_ms': (start + 24300) * 1000.0};
+    repo.morning = {
+      'status': {'today_day': day, 'overnight_state': 'building', 'recovery_state': 'provisional'},
+      'sleep_provisional': {'provisional': true, 'duration_min': 462},
+      'sleep_window_provisional': window,
+    };
+    await _mount(t, app, size: const Size(393, 852));
+    BevelDashboard dashboard() => t.widget(find.byType(BevelDashboard));
+    const metric = BevelMetric.experimentalOxygen;
+    final tile = find.byKey(const ValueKey(metric));
+    app.oxygen.value = OxygenState(enabled: true, nights: {repo.prior: const OxygenNight(value: 99)});
+    await t.pump();
+    expect(dashboard().readings[metric], isNull);
+    expect(dashboard().missingReasons[metric], 'Pending');
+    app.oxygen.value = OxygenState(enabled: true, nights: {day: const OxygenNight(value: 96.1)});
+    await t.pumpAndSettle();
+    expect(dashboard().nightUpdating, isTrue);
+    expect(dashboard().missingReasons[metric], isNot('Pending'));
+    expect(find.descendant(of: tile, matching: find.textContaining('96.1')), findsOneWidget);
+    repo.morning = jsonDecode(jsonEncode({
+      'status': {'today_day': day, 'overnight_day': day, 'overnight_state': 'ready'},
+      'sleep': {'duration_min': 462},
+      'sleep_window': window,
+    })) as Map<String, dynamic>;
+    app.oxygen.value = OxygenState(enabled: true, nights: {day: const OxygenNight(value: 96.4)});
+    app.bumpInsights();
+    await t.pumpAndSettle();
+    expect(dashboard().nightUpdating, isFalse);
+    expect(dashboard().readings[metric], 96.4);
+    expect(dashboard().stages, isNotEmpty);
+    expect(find.text('HRV · SDNN'), findsOneWidget);
+    expect(dashboard().readings[BevelMetric.sleepSdnn], 72);
+    await t.pumpWidget(const SizedBox.shrink());
+  }, variant: ios);
+
   for (final appearance in [AppThemeChoice.dark, AppThemeChoice.light]) {
     testWidgets('Signal destinations return to the live dashboard in ${appearance.name}', (t) async {
       await t.runAsync(loadFonts);
@@ -837,7 +887,7 @@ void main() {
       repo.morning = {
         'status': {'today_day': todayLabel(), 'overnight_day': todayLabel(), 'overnight_state': 'ready'},
         'sleep': {'duration_min': 462},
-        'sleep_window': {'onset_ms': (start - 3960) * 1000, 'offset_ms': (start + 24300) * 1000},
+        'sleep_window': {'onset_ms': (start - 3960) * 1000.0, 'offset_ms': (start + 24300) * 1000.0},
         'sleep_rmssd': 58,
         'daily': {'resting_hr': 54},
       };
@@ -907,7 +957,7 @@ void main() {
       await t.pumpWidget(const SizedBox.shrink());
     }, variant: ios);
   }
-  testWidgets('Blood Oxygen needs separate confirmation, even with old choices', (t) async {
+  testWidgets('Blood Oxygen requires pairing and ignores retired choices', (t) async {
     await t.runAsync(loadFonts);
     SharedPreferences.setMockInitialValues({
       'onboard.completed': true, 'health_sync': true,
@@ -923,16 +973,17 @@ void main() {
     await t.ensureVisible(row);
     await t.pumpAndSettle();
     await _setupFrame(t, 'oxygen-apple-settings');
-    await _tap(t, row);
     expect(find.text('Pair a WHOOP 5.0 to enable estimates.'), findsOneWidget);
     expect(find.textContaining('separate percentage'), findsNothing);
     expect(find.text('Allow sharing'), findsNothing);
     await _setupFrame(t, 'oxygen-apple-unsupported');
-    await _tap(t, find.text('OK'));
     expect(app.healthRequests, 0);
     await t.pumpWidget(const SizedBox.shrink());
   }, variant: ios);
   testWidgets('Settings has no retired experiment or invite on a paired Gen5', (t) async {
+    const db = 'relay_paired_settings.db';
+    await t.runAsync(() => deriveDbSetUp(db));
+    addTearDown(() => deriveDbTearDown(db));
     await t.runAsync(loadFonts);
     SharedPreferences.setMockInitialValues({'onboard.completed': true});
     await Prefs.reload();
@@ -1088,8 +1139,8 @@ void main() {
           return [for (final type in args['types'] as List) {'type': type, 'status': 'authorized'}];
         }
         if (call.method == 'saveHrvWindow') {
-          expect(args['startTime'], from + 121000);
-          expect(args['endTime'], from + 181000);
+          expect(args['startTime'], from);
+          expect(args['endTime'], from + 300000);
           final type = args['type'] as String;
           expect(windows.containsKey(type), isFalse);
           windows[type] = args['value'] as num;
@@ -1116,7 +1167,7 @@ void main() {
             'UPDATE decoded_onehz SET ax = NULL WHERE rec_ts = ?', [from ~/ 1000 + 106]);
         await LocalDb.putDayResult(
           dayId: day, algoVersion: kAlgoVersion,
-          // Minute RMSSD needs a night window on a derived day.
+          // Use an overnight block rather than a daytime quiet-pair bin.
           windowJson: jsonEncode({
             'onset_ms': start.subtract(const Duration(hours: 7)).millisecondsSinceEpoch,
             'offset_ms': start.add(const Duration(minutes: 10)).millisecondsSinceEpoch,
@@ -1180,7 +1231,7 @@ void main() {
       expect(find.textContaining('Measured:'), findsNothing);
       for (final (metric, label) in [('hrv', 'HRV (SDNN)'), ('rmssd', 'Recovery HRV (RMSSD)')]) {
         await _tap(t, find.text(label));
-        expect(find.textContaining('08:02 – 08:03'), findsOneWidget);
+        expect(find.textContaining('08:00 – 08:05'), findsOneWidget);
         expect(find.text('${NumberFormat.decimalPattern('en').format(windows[metric])} ms'),
             findsOneWidget);
         expect(find.text('Sent: 13:00'), findsOneWidget);
@@ -2010,12 +2061,11 @@ void main() {
           await t.scrollUntilVisible(
             find.text(store),
             180,
-            scrollable: find.byType(Scrollable).first,
+            scrollable: _settingsScroll,
           );
           await _tap(t, find.text(store));
           final write = l.settingsWriteToHealthStoreRowTitle(store);
           final control = find.semantics.byLabel(write);
-          expect(find.text(l.settingsAppleHealthSyncNeedsPermission), findsOneWidget);
           expect(find.text(l.relayHealthTypes), findsOneWidget);
           expect(find.byKey(const ValueKey(HealthPermType.sleep)), findsNothing);
           expect(app.healthRequests, 0);
@@ -2033,6 +2083,9 @@ void main() {
           }
           final title = l.settingsHealthRequestPermsTitle;
           final detail = l.relayHealthRequestHint;
+          final permission = find.text(l.settingsAppleHealthSyncNeedsPermission);
+          await t.scrollUntilVisible(permission, 180, scrollable: find.byType(Scrollable).first);
+          expect(permission, findsOneWidget);
           await t.scrollUntilVisible(
             find.text(title),
             180,
@@ -2091,7 +2144,7 @@ void main() {
         final l = AppLocalizations.of(t.element(find.byType(BevelDashboard)))!;
         await _tap(t, find.bySemanticsLabel(l.settingsNavTitle));
         final scroll = find.byType(Scrollable).first;
-        await t.scrollUntilVisible(find.text('Apple Health'), 180, scrollable: scroll);
+        await t.scrollUntilVisible(find.text('Apple Health'), 180, scrollable: _settingsScroll);
         await _tap(t, find.text('Apple Health'));
         await _discloseHealth(t);
         for (final (title, status, hint) in [
@@ -2146,7 +2199,7 @@ void main() {
         await t.scrollUntilVisible(
           find.text('Apple Health'),
           180,
-          scrollable: find.byType(Scrollable).first,
+          scrollable: _settingsScroll,
         );
         await _tap(t, find.text('Apple Health'));
         await _discloseHealth(t);

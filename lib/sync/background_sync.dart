@@ -727,7 +727,7 @@ Future<bool> connectHeadless(
     if (paired?.generation == 'gen5' && engine.isBackgroundDrainer) {
       final observer = ExperimentalOxygen(engine, () => paired, ChangeNotifier(), () {});
       await observer.restoreForSync();
-      if (observer.backgroundFrom == null) observer.dispose();
+      if (engine.oxygenReceiver != observer) observer.dispose();
     }
     connected = await connect();
     return connected;

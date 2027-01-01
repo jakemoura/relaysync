@@ -44,6 +44,14 @@ void main() {
           RecoveryState.provisional);
     });
 
+    test('End Sleep makes a recorded wake final immediately', () {
+      RecoveryState? confirmed(int edge) => recoveryStateOf(
+          wakeSec: wake, dataEdgeSec: edge, userConfirmed: true);
+      expect(confirmed(wake - 1), RecoveryState.nightInProgress);
+      expect(confirmed(wake), RecoveryState.finalReady);
+      expect(confirmed(wake + kWakeConfirmMarginSec), RecoveryState.finalReady);
+    });
+
     test('edge an hour past wake → final', () {
       expect(recoveryStateOf(wakeSec: wake, dataEdgeSec: wake + 3600),
           RecoveryState.finalReady);

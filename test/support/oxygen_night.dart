@@ -45,10 +45,10 @@ void refuseOxygenStop({bool refuseMaster = false}) {
 }
 
 class _AppleApp extends AppState {
-  _AppleApp(Gen5HistoryLink link, this.consentClock)
+  _AppleApp(Gen5HistoryLink link, this.consentClock, {bool checkLegacyWrites = false})
     : super.forTesting(
         engine: link.engine,
-        healthExporter: HealthExporter(isApple: true),
+        healthExporter: HealthExporter(isApple: true, checkLegacyWrites: checkLegacyWrites),
       );
 
   @override
@@ -115,14 +115,14 @@ class OxygenFixture {
     await app.oxygen.refresh();
   }
 
-  Future<void> restartApple() async {
+  Future<void> restartApple({bool checkLegacyWrites = false}) async {
     app.dispose();
     await link.engine.debugDropLink();
     await link.engine.settleShutdownBanks();
     await LocalDb.close();
     await Prefs.reload();
     link = Gen5HistoryLink();
-    app = _AppleApp(link, consentClock)
+    app = _AppleApp(link, consentClock, checkLegacyWrites: checkLegacyWrites)
       ..paired = await PairedDevice.load()
       ..healthSyncEnabled = (await Prefs.readStored())['health_sync'] == true;
     await app.oxygen.restoreForSync();
@@ -202,9 +202,17 @@ class OxygenFixture {
       ),
   ];
 
-  Future<void> saveNight({int shift = 0, bool imported = false}) async {
+  Future<void> saveNight({
+    int shift = 0,
+    int extend = 0,
+    bool imported = false,
+    String? wakeDay,
+  }) async {
+    final day = wakeDay ?? this.day;
+    final start =
+        this.start + localDayStartSec(day)! - localDayStartSec(this.day)!;
     final from = start + shift;
-    final wake = start + seconds - 1;
+    final wake = start + seconds - 1 + extend;
     await LocalDb.putSleepOverride(
       dayId: day,
       onsetTs: from,

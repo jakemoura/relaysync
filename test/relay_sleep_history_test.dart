@@ -1,9 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:clock/clock.dart';
+import 'package:flutter/cupertino.dart' as ios;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -26,9 +28,11 @@ import 'package:openstrap_edge/state/relay_sleep_history.dart';
 import 'package:openstrap_edge/state/units_controller.dart';
 import 'package:openstrap_edge/sync/paired_device.dart';
 import 'package:openstrap_edge/ui2/profile/health_store.dart';
+import 'package:openstrap_edge/ui2/profile/profile.dart' show SetRow;
 import 'package:openstrap_edge/ui2/screens/bevel_dashboard.dart';
 import 'package:openstrap_edge/ui2/screens/day_steps.dart';
 import 'package:openstrap_edge/ui2/screens/relay_home.dart';
+import 'package:openstrap_edge/ui2/screens/relay_oxygen.dart';
 import 'package:openstrap_edge/ui2/screens/relay_sleep_history.dart';
 import 'package:openstrap_edge/ui2/screens/sleep_detail.dart' show SleepData;
 import 'package:openstrap_edge/ui2/ui2.dart';
@@ -48,6 +52,22 @@ final today = todayLabel();
 final prior = dayLabelBefore(today, 1)!;
 final older = dayLabelBefore(today, 3)!;
 const _db = 'relay_sleep_history_synthetic.db';
+
+class _HeldOxygenStop extends RefuseOxygenStop {
+  _HeldOxygenStop(super.delegate) : super(refuseMaster: false);
+
+  final started = Completer<void>();
+  final release = Completer<void>();
+
+  @override
+  Future<bool> setValue(String type, String name, Object value) async {
+    if (name == 'flutter.$key' && value == 0) {
+      started.complete();
+      await release.future;
+    }
+    return delegate.setValue(type, name, value);
+  }
+}
 
 class _Repo extends LocalRepositoryImpl {
   _Repo() : super(getProfileMap: () => null);
@@ -98,6 +118,12 @@ class _Repo extends LocalRepositoryImpl {
   Future<Map<String, num>> pastOxygenBefore(String date) async => {};
   @override
   Future<Map<String, dynamic>> getDaySteps(String date) async => {};
+}
+
+// Keep the two controlled dashboard reads independent of SQLite startup.
+class _MidnightRepo extends _Repo {
+  @override
+  Future<Map<String, dynamic>> getSleepHistoryNight(String date) async => {};
 }
 
 class _PickerRepo extends _Repo {
@@ -289,6 +315,15 @@ Future<void> _home(
     ),
   );
   await t.pumpAndSettle();
+  if (application != null && app.paired?.generation == 'gen5') {
+    // Drain Home's initial archive read while its widget clock is still live.
+    var ready = false;
+    unawaited(app.oxygen.refresh().then((_) => ready = true));
+    for (var i = 0; !ready && i < 300; i++) {
+      await _wait(t);
+    }
+    expect(ready, isTrue);
+  }
 }
 
 Future<void> _open(WidgetTester t, _Repo repo, {bool large = false}) async {
@@ -297,12 +332,39 @@ Future<void> _open(WidgetTester t, _Repo repo, {bool large = false}) async {
   expect(find.byType(RelaySleepHistory), findsOneWidget);
 }
 
-Future<void> _pick(WidgetTester t, String key, DateTime date) async {
+final _picker = find.byType(ios.CupertinoDatePicker);
+final _segments = find.byType(ios.CupertinoSlidingSegmentedControl<bool>);
+
+Future<ios.CupertinoDatePicker> _expand(WidgetTester t, String key) async {
   await _tap(t, find.byKey(ValueKey('sleep-$key')));
-  Navigator.pop(t.element(find.byType(DatePickerDialog)), DateUtils.dateOnly(date));
+  expect(find.byType(CalendarDatePicker), findsNothing);
+  expect(find.byType(TimePickerDialog), findsNothing);
+  final wheel = t.widget<ios.CupertinoDatePicker>(_picker);
+  expect(wheel.mode, ios.CupertinoDatePickerMode.dateAndTime);
+  return wheel;
+}
+
+Future<void> _pick(WidgetTester t, String key, DateTime date) async {
+  final wheel = await _expand(t, key);
+  wheel.onDateTimeChanged(date);
   await t.pumpAndSettle();
-  Navigator.pop(t.element(find.byType(TimePickerDialog)), TimeOfDay.fromDateTime(date));
-  await t.pumpAndSettle();
+  await _tap(t, find.byKey(ValueKey('sleep-$key')));
+}
+
+Finder _column(int count) => find.descendant(
+  of: _picker,
+  matching: find.byWidgetPredicate((w) {
+    if (w is! ios.CupertinoPicker) return false;
+    if (w.childDelegate case ListWheelChildLoopingListDelegate(:final children)) {
+      return children.length == count;
+    }
+    return false;
+  }),
+);
+
+bool _canSave(WidgetTester t) {
+  final save = find.widgetWithText(ios.CupertinoButton, 'Save');
+  return t.widget<ios.CupertinoButton>(save).onPressed != null;
 }
 
 void main() {
@@ -695,7 +757,7 @@ void main() {
     await t.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('Blood Oxygen consent discloses downstream use before the separate write request', (t) async {
+  testWidgets('Blood Oxygen single tap requests write access and supports withdrawal retry', (t) async {
     t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     final f = (await t.runAsync(() async {
       SharedPreferences.setMockInitialValues({'health_sync': true, Prefs.appleCoreTypes: ''});
@@ -703,16 +765,16 @@ void main() {
       final fixture = OxygenFixture(apple: true);
       await fixture.open(identity: Gen5HistoryLink.helloBody()..setAll(91, [50, 43, 2]));
       fixture.app.healthSyncEnabled = true;
-      await fixture.app.oxygen.enable();
       return fixture;
     }))!;
     const channel = MethodChannel('openstrap/health_auth');
     final requests = <Object?>[];
-    var status = 'authorized';
+    var status = 'notDetermined';
     t.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
       final types = (call.arguments as Map)['types'] as List;
       if (call.method == 'requestWrite') {
         requests.add(types);
+        status = 'authorized';
         return true;
       }
       expect(call.method, 'writeStatus');
@@ -726,27 +788,8 @@ void main() {
     await _wait(t);
     final row = find.text('Blood Oxygen');
     await _tap(t, row);
-    expect(requests, isEmpty);
-    expect(find.textContaining('other apps'), findsOneWidget);
-    expect(find.textContaining('background sync'), findsOneWidget);
-    expect(find.textContaining('same'), findsOneWidget);
-    expect(find.textContaining('Home'), findsOneWidget);
-    await _render(t, 'oxygen-apple-consent');
-    await _tap(t, find.text('Cancel'));
-    expect(requests, isEmpty);
-    t.view.physicalSize = const Size(320, 568);
-    t.platformDispatcher.textScaleFactorTestValue = 2;
-    await t.pumpAndSettle();
-    await _tap(t, row);
-    await _render(t, 'oxygen-apple-consent-large');
-    final content = find.descendant(of: find.byType(AlertDialog), matching: find.byType(Scrollable));
-    await t.drag(content.first, const Offset(0, -2400));
-    await t.pumpAndSettle();
-    await _render(t, 'oxygen-apple-consent-large-end');
-    expect(find.text('Cancel').hitTestable(), findsOneWidget);
-    expect(find.text('Allow sharing').hitTestable(), findsOneWidget);
-    await _tap(t, find.text('Allow sharing'));
-    await _settleOxygen(t, f);
+    await _waitForChoice(t, f);
+    expect(find.byType(AlertDialog), findsNothing);
     await _wait(t);
     expect(f.app.oxygen.sharing, isTrue);
     expect(requests, [['oxygen_saturation']]);
@@ -770,20 +813,124 @@ void main() {
     expect(f.app.oxygen.value.enabled, isTrue);
     final retry = find.text('Sharing blocked. Tap to retry turning it off.');
     expect(retry, findsOneWidget);
+    expect(f.app.oxygen.stopPending, isTrue);
+    expect(find.byType(SnackBar), findsNothing);
+    expect(await t.runAsync(() => LocalDb.getCursor(LocalDb.kOxygenShareDenied)), '1');
     await _render(t, 'oxygen-apple-stop-retry');
+    final retryNode = t.getSemantics(find.descendant(
+      of: find.widgetWithText(SetRow, 'Blood Oxygen'), matching: find.byType(Pressable),
+    ).first);
+    expect(retryNode.getSemanticsData().hasAction(ui.SemanticsAction.tap), isTrue);
+    expect(retryNode.flagsCollection.isExpanded, ui.Tristate.none);
     SharedPreferencesStorePlatform.instance = original;
-    await _tap(t, retry);
+    retryNode.owner!.performAction(retryNode.id, ui.SemanticsAction.tap);
+    await t.pump();
     await _waitForChoice(t, f);
     expect(retry, findsNothing);
     expect(find.byType(SnackBar), findsNothing);
-    expect(find.text('Off · New nights only'), findsOneWidget);
+    expect(find.text('Off · New nights only'), findsNothing);
     expect(find.text('Allow sharing'), findsNothing);
     expect(requests, [['oxygen_saturation']]);
     expect(f.app.oxygen.sharing, isFalse);
+    expect(f.app.oxygen.stopPending, isFalse);
+    expect(await t.runAsync(() => LocalDb.getCursor(LocalDb.kOxygenShareDenied)), isNull);
+    expect((await Prefs.readStored())['health_oxygen_saturation_from_ms'], 0);
     expect(f.app.oxygen.value.enabled, isTrue);
     await _render(t, 'oxygen-apple-stop-complete');
     await t.pumpWidget(const SizedBox.shrink());
   });
+
+  for (final german in [false, true]) {
+    testWidgets('slow Blood Oxygen stop shows progress, never retry, German=$german', (t) async {
+      const channel = MethodChannel('openstrap/health_auth');
+      final calls = <String>[];
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        return [{'type': 'oxygen_saturation', 'status': 'denied'}];
+      });
+      addTearDown(() => t.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, null));
+      final f = (await t.runAsync(() async {
+        SharedPreferences.setMockInitialValues({'health_sync': true, Prefs.appleCoreTypes: 'steps'});
+        await Prefs.reload();
+        final fixture = OxygenFixture(apple: true, date: prior);
+        await fixture.open();
+        fixture.app.healthSyncEnabled = true;
+        await fixture.link.sync(fixture.rows);
+        await fixture.saveNight();
+        expect(await fixture.app.oxygen.setSharing(true), isTrue);
+        await fixture.app.healthSyncNow();
+        return fixture;
+      }))!;
+      await _home(t, _Repo(), application: f.app, large: german,
+          brightness: german ? Brightness.light : Brightness.dark);
+      t.view.physicalSize = const Size(320, 568);
+      t.platformDispatcher.textScaleFactorTestValue = 2;
+      await t.pumpAndSettle();
+      final context = t.element(find.byType(RelayHome));
+      final l = AppLocalizations.of(context)!;
+      Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) => const HealthStoreScreen()));
+      await _wait(t);
+      final original = SharedPreferencesStorePlatform.instance;
+      final held = _HeldOxygenStop(original);
+      SharedPreferencesStorePlatform.instance = held;
+      addTearDown(() => SharedPreferencesStorePlatform.instance = original);
+      final row = find.widgetWithText(SetRow, l.appleOxygenTitle);
+      await t.scrollUntilVisible(row, 120, scrollable: find.byType(Scrollable).first);
+      await t.pumpAndSettle();
+      await t.tap(find.text(l.appleOxygenTitle));
+      try {
+        for (var i = 0; i < 300 && !held.started.isCompleted; i++) {
+          await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
+          await t.pump();
+        }
+        expect(held.started.isCompleted, isTrue);
+        await t.pump(const Duration(seconds: 2));
+        expect(f.app.oxygen.sharing, isFalse);
+        expect(t.widget<SetRow>(row).onTap, isNull);
+        expect(find.text(l.appleOxygenRetryStop), findsNothing);
+        expect(find.text(l.logWorkoutSaving), findsOneWidget);
+        await _render(t, 'oxygen-saving-${german ? "de" : "en"}');
+        final saving = t.getSemantics(find.descendant(of: row, matching: find.byType(Pressable)).first);
+        final label = '${l.appleOxygenTitle}. ${l.logWorkoutSaving}';
+        final position = t.getRect(row);
+        saving.owner!.performAction(saving.id, ui.SemanticsAction.tap);
+        await t.pumpAndSettle();
+        expect(find.text(l.profileSetupOptional), findsNothing);
+        expect(t.getRect(row), position);
+        expect(saving.label, label);
+        expect(find.semantics.byLabel(label), findsOneWidget);
+        expect(saving.flagsCollection.isLiveRegion, isTrue);
+        expect(saving.flagsCollection.isExpanded, ui.Tristate.none);
+        for (final action in [ui.SemanticsAction.tap, ui.SemanticsAction.expand, ui.SemanticsAction.collapse]) {
+          expect(saving.getSemanticsData().hasAction(action), isFalse);
+        }
+        final measurements = find.widgetWithText(SetRow, l.relayHealthTypes);
+        await t.ensureVisible(measurements);
+        await t.pumpAndSettle();
+        final picker = t.getSemantics(find.descendant(of: measurements, matching: find.byType(Pressable)).first);
+        expect(picker.id, isNot(saving.id));
+        expect(picker.flagsCollection.isExpanded, ui.Tristate.isFalse);
+        expect(picker.getSemanticsData().hasAction(ui.SemanticsAction.tap), isTrue);
+        picker.owner!.performAction(picker.id, ui.SemanticsAction.tap);
+        await t.pumpAndSettle();
+        expect(find.text(l.profileSetupOptional), findsOneWidget);
+      } finally {
+        held.release.complete();
+        await _waitForChoice(t, f);
+      }
+      expect(find.text(l.appleOxygenRetryStop), findsNothing);
+      expect(find.text(l.logWorkoutSaving), findsNothing);
+      expect(find.byType(SnackBar), findsNothing);
+      expect(f.app.oxygen.stopPending, isFalse);
+      expect(f.app.oxygen.sharing, isFalse);
+      expect(f.app.oxygen.value.nights[prior]?.value, 94.5);
+      expect(f.app.healthCore, {HealthPermType.steps});
+      expect((await Prefs.readStored())['health_sync'], isTrue);
+      expect((await Prefs.readStored())['health_oxygen_saturation_from_ms'], 0);
+      expect(calls, everyElement('writeStatus'));
+      await t.pumpWidget(const SizedBox.shrink());
+    });
+  }
 
   testWidgets('mixed Blood Oxygen denial only counts reviewable measurements', (t) async {
     final f = (await t.runAsync(() async {
@@ -794,7 +941,6 @@ void main() {
       final fixture = OxygenFixture(apple: true);
       await fixture.open();
       fixture.app.healthSyncEnabled = true;
-      await fixture.app.oxygen.enable();
       expect(await fixture.app.oxygen.setSharing(true), isTrue);
       return fixture;
     }))!;
@@ -829,26 +975,26 @@ void main() {
   for (final refuseMaster in [false, true]) {
     testWidgets('master off with pending oxygen retry refusedMaster=$refuseMaster', (t) async {
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      const channel = MethodChannel('openstrap/health_auth');
+      final calls = <String>[];
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        expect(call.method, 'writeStatus');
+        return [{'type': 'oxygen_saturation', 'status': 'denied'}];
+      });
+      addTearDown(() => t.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, null));
       final f = (await t.runAsync(() async {
         SharedPreferences.setMockInitialValues({'health_sync': true, Prefs.appleCoreTypes: ''});
         await Prefs.reload();
         final fixture = OxygenFixture(apple: true, date: prior);
         await fixture.open(identity: Gen5HistoryLink.helloBody()..setAll(91, [50, 43, 2]));
         fixture.app.healthSyncEnabled = true;
-        await fixture.app.oxygen.enable();
         await fixture.link.sync(fixture.rows);
         await fixture.saveNight();
         expect(await fixture.app.oxygen.setSharing(true), isTrue);
+        await fixture.app.healthSyncNow();
         return fixture;
       }))!;
-      const channel = MethodChannel('openstrap/health_auth');
-      final calls = <String>[];
-      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
-        calls.add(call.method);
-        expect(call.method, 'writeStatus');
-        return [{'type': 'oxygen_saturation', 'status': 'authorized'}];
-      });
-      addTearDown(() => t.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, null));
       await _home(t, _Repo(), application: f.app);
       Navigator.of(t.element(find.byType(RelayHome))).push<void>(
         MaterialPageRoute(builder: (_) => const HealthStoreScreen()),
@@ -907,9 +1053,10 @@ void main() {
       );
       await _wait(t);
       await _tap(t, find.textContaining('Blood Oxygen'));
+      await _waitForChoice(t, f);
       final reconnect = find.text('Connect your paired WHOOP 5.0 to enable estimates.');
       expect(reconnect, findsNothing);
-      expect(find.text('Allow local estimates'), findsOneWidget);
+      expect(find.text('Allow local estimates'), findsNothing);
       await t.pumpWidget(const SizedBox.shrink());
     });
   }
@@ -923,34 +1070,6 @@ void main() {
     await t.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('Blood Oxygen cancels consent if the saved primary changes', (t) async {
-    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    final f = (await t.runAsync(() async {
-      SharedPreferences.setMockInitialValues({'health_sync': true, Prefs.appleCoreTypes: ''});
-      await Prefs.reload();
-      final fixture = OxygenFixture(apple: true);
-      await fixture.open();
-      fixture.app.healthSyncEnabled = true;
-      return fixture;
-    }))!;
-    await _home(t, _Repo(), application: f.app);
-    Navigator.of(t.element(find.byType(RelayHome))).push<void>(
-      MaterialPageRoute(builder: (_) => const HealthStoreScreen()),
-    );
-    await _wait(t);
-    await _tap(t, find.text('Blood Oxygen'));
-    expect(find.text('Allow local estimates'), findsOneWidget);
-    await t.runAsync(() async {
-      await PairedDevice.save('AA:BB:CC:DD:EE:02', 'OTHER', generation: 'gen5');
-      f.app.paired = await PairedDevice.load();
-    });
-    await _tap(t, find.text('Allow local estimates'));
-    expect(f.app.oxygen.value.enabled, isFalse);
-    expect(f.app.oxygen.sharing, isFalse);
-    expect(find.textContaining('Check your paired WHOOP 5.0'), findsOneWidget);
-    await _render(t, 'paired-replaced');
-    await t.pumpWidget(const SizedBox.shrink());
-  });
 
   for (final layout in ['current', 'original', 'shifted', 'offline', 'unrelated link']) {
   testWidgets('Blood Oxygen row to scheduled single burst, $layout', (t) async {
@@ -1024,45 +1143,10 @@ void main() {
       requests.clear();
     }
     await _tap(t, row);
-    if (layout == 'unrelated link') await _render(t, 'unrelated-local');
-    expect(find.text('Allow local estimates'), findsOneWidget);
-    expect(find.text('Allow sharing'), findsNothing);
-    await _render(t, 'oxygen-apple-local');
-    t.view.physicalSize = const Size(320, 568);
-    t.platformDispatcher.textScaleFactorTestValue = 2;
-    await t.pumpAndSettle();
-    expect(find.text('Allow local estimates').hitTestable(), findsOneWidget);
-    expect(find.text('Cancel').hitTestable(), findsOneWidget);
-    await _render(t, 'oxygen-apple-local-large');
-    final notice = find.descendant(of: find.byType(AlertDialog), matching: find.byType(Scrollable));
-    await t.drag(notice.first, const Offset(0, -2400));
-    await t.pumpAndSettle();
-    expect(t.state<ScrollableState>(notice.first).position.extentAfter, 0);
-    await _render(t, 'oxygen-apple-local-large-end');
-    await _tap(t, find.text('Cancel'));
-    t.view.physicalSize = const Size(390, 844);
-    t.platformDispatcher.textScaleFactorTestValue = 1;
-    await t.pumpAndSettle();
-    expect(f.app.oxygen.value.enabled, isFalse);
-    await _tap(t, row);
-    await _tap(t, find.text('Allow local estimates'));
-    await _settleOxygen(t, f);
-    expect(f.app.oxygen.value.enabled, isTrue);
-    expect(requests, isEmpty);
-    for (var i = 0; i < 100 && find.text('Allow sharing').evaluate().isEmpty; i++) {
-      await _wait(t);
-    }
-    expect(find.text('Allow sharing'), findsOneWidget);
-    if (layout == 'shifted') await _render(t, 'paired-sharing');
-    if (layout == 'offline') await _render(t, 'offline-sharing');
-    if (layout == 'unrelated link') await _render(t, 'unrelated-sharing');
-    await _tap(t, find.text('Cancel'));
-    expect(f.app.oxygen.sharing, isFalse);
-    expect(requests, isEmpty);
-    await _tap(t, row);
-    await _tap(t, find.text('Allow sharing'));
     await _waitForChoice(t, f);
-    expect(requests, [['oxygen_saturation']]);
+    expect(requests, isEmpty);
+    expect(f.app.oxygen.sharing, isTrue);
+    expect(find.byType(AlertDialog), findsNothing);
     now = DateTime.now();
     Future<void> syncAndWait() async {
       var settled = false;
@@ -1117,7 +1201,50 @@ void main() {
   });
   }
 
-  testWidgets('oxygen requires an explicit action in detail', (t) async {
+  for (final german in [false, true]) {
+    testWidgets('compact oxygen history and Apple Health row at 200%, German=$german', (t) async {
+      final f = (await t.runAsync(() async {
+        SharedPreferences.setMockInitialValues({'health_sync': true, Prefs.appleCoreTypes: ''});
+        await Prefs.reload();
+        final fixture = OxygenFixture(apple: true, date: prior);
+        await fixture.open();
+        fixture.app.healthSyncEnabled = true;
+        await fixture.link.sync(fixture.rows);
+        await fixture.saveNight();
+        return fixture;
+      }))!;
+      await _home(t, _Repo(), application: f.app, large: german);
+      t.view.physicalSize = const Size(320, 568);
+      t.platformDispatcher.textScaleFactorTestValue = 2;
+      await _wait(t);
+      final context = t.element(find.byType(RelayHome));
+      final l = AppLocalizations.of(context)!;
+      final navigator = Navigator.of(context);
+      navigator.push<void>(MaterialPageRoute(builder: (_) =>
+          RelayOxygen(controller: f.app.oxygen, today: prior)));
+      await _wait(t);
+      expect(find.byType(BevelTrend), findsOneWidget);
+      final reading = find.text(BevelMetric.formatOxygen(l, 94.5)!);
+      await t.scrollUntilVisible(reading, 100, scrollable: find.byType(Scrollable).first);
+      await _wait(t);
+      expect(reading.hitTestable(), findsOneWidget);
+      expect(find.byType(BigButton), findsNothing);
+      expect(find.byType(TextButton), findsNothing);
+      expect(t.takeException(), isNull);
+      navigator.push<void>(MaterialPageRoute(builder: (_) => const HealthStoreScreen()));
+      await _wait(t);
+      final row = find.text(l.appleOxygenTitle);
+      await t.scrollUntilVisible(row, 100, scrollable: find.byType(Scrollable).first);
+      await _wait(t);
+      expect(row.hitTestable(), findsOneWidget);
+      expect(find.text(l.healthApplePastNights), findsOneWidget);
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(t.takeException(), isNull);
+      await t.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets('oxygen history is available immediately after pairing', (t) async {
     final f = (await t.runAsync(() async {
       final fixture = OxygenFixture();
       await fixture.open();
@@ -1126,36 +1253,19 @@ void main() {
     await _home(t, _Repo(), application: f.app);
     await _tap(t, find.bySemanticsLabel('History'));
     await select(t, BevelMetric.experimentalOxygen);
-    expect(find.text('Allow local estimates'), findsOneWidget);
-    expect(f.app.oxygen.value.enabled, isFalse);
-    expect(f.archiveRequests, 0);
-    await _render(t, 'history-oxygen-consent');
-    await t.binding.handlePopRoute();
-    await _wait(t);
-    await _tap(t, find.byKey(const ValueKey(BevelMetric.experimentalOxygen)));
-    expect(f.app.oxygen.value.enabled, isFalse);
-    expect(f.archiveRequests, 0);
-    expect(find.text('SpO₂'), findsOneWidget);
-    expect(find.bySemanticsLabel(RegExp('Unverified|experimental')), findsNothing);
-    await _render(t, 'oxygen-consent');
-    await _tap(t, find.text('Allow local estimates'));
-    await _settleOxygen(t, f);
     expect(f.app.oxygen.value.enabled, isTrue);
-    expect(find.text('Unavailable'), findsOneWidget);
-    await _tap(t, find.text('Stop and clear estimates'));
-    await _tap(t, find.text('Clear local estimates'));
-    await _settleOxygen(t, f);
-    expect(f.app.oxygen.value.enabled, isFalse);
+    expect(find.text('Allow local estimates'), findsNothing);
+    expect(find.text('Stop and clear estimates'), findsNothing);
+    expect(find.byType(BevelTrend), findsOneWidget);
     await t.pumpWidget(const SizedBox.shrink());
   });
 
   for (final zoom in [false, true]) {
-  testWidgets('oxygen from primary frames to one dated row, then withdraw zoom=$zoom', (t) async {
+  testWidgets('oxygen from primary frames to one dated row without local controls zoom=$zoom', (t) async {
     final suffix = zoom ? '-large' : '';
     final f = (await t.runAsync(() async {
       final fixture = OxygenFixture(date: prior, seconds: 7 * 3600);
       await fixture.open().timeout(const Duration(seconds: 12));
-      await fixture.app.oxygen.enable().timeout(const Duration(seconds: 10));
       final rows = fixture.rows;
       fixture.link.engine.debugClaimHistoryTask();
       for (var i = 0; i < rows.length; i += 900) {
@@ -1176,6 +1286,10 @@ void main() {
     };
     await _home(t, repo, application: f.app, now: () => DateTime.parse(prior).copyWith(hour: 12));
     final tile = find.byKey(const ValueKey(BevelMetric.experimentalOxygen));
+    // Home reads sleep details from SQLite after the first frame.
+    for (var i = 0; i < 300 && find.text('94.5%').evaluate().isEmpty; i++) {
+      await _wait(t);
+    }
     expect(find.text('SpO₂'), findsOneWidget);
     expect(f.link.acknowledgements, hasLength(28));
     if (!zoom) {
@@ -1189,8 +1303,6 @@ void main() {
       expect(oxygenLine.axis!.max, lessThanOrEqualTo(100));
       expect(find.textContaining('97.0'), findsNothing);
       await _render(t, 'history-oxygen');
-      await _tap(t, find.text('Stop and clear estimates'));
-      await _tap(t, find.text('Cancel'));
       expect(f.app.oxygen.value.enabled, isTrue);
       await t.binding.handlePopRoute();
       await _wait(t);
@@ -1209,50 +1321,16 @@ void main() {
     }
     await _render(t, 'oxygen-populated-home$suffix');
     await _tap(t, tile);
-    if (zoom) {
-      await t.scrollUntilVisible(find.text('94.5%'), 120, scrollable: find.byType(Scrollable).first);
-      await t.pumpAndSettle();
-    }
-    expect(find.text('94.5%'), findsOneWidget);
     expect(find.text('RelaySync uses data from your WHOOP 5.0 while you sleep. '
         'Incomplete nights may have no reading.'), findsOneWidget);
+    await t.scrollUntilVisible(find.text('94.5%'), 120, scrollable: find.byType(Scrollable).first);
+    await t.pumpAndSettle();
+    expect(find.text('94.5%').hitTestable(), findsOneWidget);
     expect(t.getSemantics(find.text('94.5%')).label, contains('94.5%'));
     await _render(t, 'oxygen-populated-detail$suffix');
-    await t.scrollUntilVisible(find.text('Stop and clear estimates'), 120,
-        scrollable: find.byType(Scrollable).first);
-    await _tap(t, find.text('Stop and clear estimates'));
-    expect(find.text('Cancel'), findsOneWidget);
-    await _render(t, 'oxygen-clear-confirm$suffix');
-    final clear = find.text('Clear local estimates');
-    final dialog = t.widget<Material>(find.ancestor(of: clear, matching:
-        find.byWidgetPredicate((w) => w is Material && w.type == MaterialType.card)));
-    final ink = DefaultTextStyle.of(t.element(clear)).style.color!;
-    final bg = dialog.color!;
-    final contrast = P.contrast(ink, bg);
-    debugPrint('Oxygen confirm contrast $contrast foreground=$ink background=$bg');
-    expect(contrast, greaterThanOrEqualTo(4.5));
-    await _tap(t, find.text('Cancel'));
-    expect(f.app.oxygen.value.nights[prior]?.value, 94.5);
-    f.failNextDirectory = true;
-    await _tap(t, find.text('Stop and clear estimates'));
-    await _tap(t, find.text('Clear local estimates'));
-    await _settleOxygen(t, f, failed: true);
+    expect(find.text('Stop and clear estimates'), findsNothing);
     expect(find.text('Allow local estimates'), findsNothing);
-    expect(find.text('94.5%'), findsNothing);
-    expect(f.link.engine.oxygenReceiver, isNull);
-    await t.scrollUntilVisible(find.text('Retry clearing'), 120, scrollable: find.byType(Scrollable).first);
-    await t.pumpAndSettle();
-    await _render(t, 'oxygen-clear-error$suffix');
-    await _tap(t, find.text('Retry clearing'));
-    await _settleOxygen(t, f);
-    await t.scrollUntilVisible(find.text('Allow local estimates'), 120, scrollable: find.byType(Scrollable).first);
-    expect(find.text('Allow local estimates'), findsOneWidget);
-    expect(await t.runAsync(() => File('${f.folder.path}/local-readings.db').exists()), isFalse);
-    await _render(t, 'oxygen-clear-complete$suffix');
-    expect(find.text('94.5%'), findsNothing);
-    await t.binding.handlePopRoute();
-    await _wait(t);
-    expect(find.text('94.5%'), findsNothing);
+    expect(f.app.oxygen.value.nights[prior]?.value, 94.5);
     await t.pumpWidget(const SizedBox.shrink());
   }, timeout: const Timeout(Duration(minutes: 2)));
   }
@@ -1310,6 +1388,20 @@ void main() {
   });
 
   for (final large in [false, true]) {
+    void expectEntireSleepInterval() {
+      expect(find.textContaining(large ? 'Fünf-Minuten-Messungen' : 'five-minute readings'), findsOneWidget);
+      expect(find.textContaining(large ? 'Ein-Minuten' : 'one-minute'), findsNothing);
+    }
+
+    testWidgets('Entire Sleep explains the interval with empty history, large: $large', (t) async {
+      await _home(t, _Repo(), large: large, paired: true);
+      await _tap(t, find.byKey(const ValueKey(BevelMetric.hrvMs)));
+      final l = AppLocalizations.of(t.element(find.byType(BevelHistory)))!;
+      expect(find.text(l.metricDetailNoHistoryYet(l.healthRowHrv)), findsOneWidget);
+      expectEntireSleepInterval();
+      await t.pumpWidget(const SizedBox.shrink());
+    });
+
     testWidgets('Entire Sleep from stored samples to Home and detail, large: $large', (t) async {
       final repo = _Repo();
       final midnight = localDayStartSec(today)!;
@@ -1324,9 +1416,14 @@ void main() {
       }));
       await _home(t, repo, now: () => noon, large: large, paired: true);
       final dashboard = find.byType(BevelDashboard);
+      // Home awaits the database-backed stage read after loading the snapshot.
+      for (var i = 0; i < 300 && t.widget<BevelDashboard>(dashboard).wakeDay == null; i++) {
+        await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
+        await t.pump();
+      }
       final l = AppLocalizations.of(t.element(dashboard))!;
       final ms = t.widget<BevelDashboard>(dashboard).readings[BevelMetric.hrvMs];
-      expect(ms, inInclusiveRange(28, 30));
+      expect(ms, closeTo(math.sqrt(198 / 298) * 35, 1e-9));
       final label = '${ms!.round()} ${l.wearableUnitMs}';
       expect(find.text(label), findsOneWidget);
       expect(find.text(l.bandFirmwareUnavailable), findsOneWidget);
@@ -1339,6 +1436,7 @@ void main() {
       await _render(t, 'entire-$size');
       await _tap(t, find.byKey(const ValueKey(BevelMetric.hrvMs)));
       expect(find.text(l.relayEntireSleepHrv), findsOneWidget);
+      expectEntireSleepInterval();
       if (large) {
         await t.scrollUntilVisible(find.text(label), 140, scrollable: find.byType(Scrollable).first);
         await t.pumpAndSettle();
@@ -1357,7 +1455,7 @@ void main() {
 
   testWidgets('midnight clears Home on the first frame even with two outstanding reads', (t) async {
     var now = DateTime.parse('${today}T23:59:59');
-    final repo = _Repo()..updating = true;
+    final repo = _MidnightRepo()..updating = true;
     final before = _early(await repo.getToday());
     repo.snapshot = before;
     await _home(t, repo, now: () => now);
@@ -1977,6 +2075,123 @@ void main() {
     expect(refreshed?['nap_min'], automatic ? 75 : 45);
   }
 
+  for (final brightness in Brightness.values) {
+    for (final scale in [1.0, 2.0]) {
+      testWidgets('iOS sleep editor ${brightness.name} ${scale}x: inline wheels and validation', (t) async {
+        t.platformDispatcher.alwaysUse24HourFormatTestValue = brightness == Brightness.light;
+        addTearDown(t.platformDispatcher.clearAlwaysUse24HourTestValue);
+        await _home(t, _Repo(), brightness: brightness);
+        await _tap(t, find.byKey(const ValueKey(BevelMetric.sleepMinutes)));
+        await _tap(t, find.text('Add sleep or nap'));
+        t.view.physicalSize = Size(scale == 2 ? 375 : 390, 812);
+        t.platformDispatcher.textScaleFactorTestValue = scale;
+        await t.pumpAndSettle();
+        expect(find.text('Cancel'), findsOneWidget);
+        expect(find.text('Add sleep'), findsOneWidget);
+        expect(_canSave(t), isTrue);
+        expect(t.widget<ios.CupertinoSlidingSegmentedControl<bool>>(_segments).groupValue, isFalse);
+        for (final control in ['Cancel', 'Save']) {
+          final button = find.widgetWithText(ios.CupertinoButton, control);
+          expect(t.getSize(button).shortestSide, greaterThanOrEqualTo(S.tap));
+        }
+        final name = 'editor-${brightness.name}-$scale';
+        await _render(t, '$name-sleep');
+        final sleep = await _expand(t, 'start');
+        expect(sleep.minimumDate, DateTime(1970));
+        expect(sleep.use24hFormat, brightness == Brightness.light);
+        expect(sleep.maximumDate!.isAfter(DateTime.now()), isFalse);
+        await _tap(t, find.text('Nap'));
+        expect(find.text('30m'), findsOneWidget);
+        final start = t.widget<ios.CupertinoDatePicker>(_picker).initialDateTime;
+        expect(start, isNot(sleep.initialDateTime));
+        await _render(t, '$name-nap');
+        final end = await _expand(t, 'end');
+        expect(end.initialDateTime.difference(start), const Duration(minutes: 30));
+        expect(end.initialDateTime.isAfter(DateTime.now()), isFalse);
+        expect(t.getBottomRight(_picker).dy, lessThanOrEqualTo(812));
+        await _render(t, '$name-end');
+        await _expand(t, 'start');
+        await t.drag(_column(60), Offset(0, start.minute < 5 ? -55 : 55));
+        await t.pumpAndSettle();
+        expect(find.text('30m'), findsNothing);
+        final changed = t.widget<ios.CupertinoDatePicker>(_picker).initialDateTime;
+        final endWheel = await _expand(t, 'end');
+        endWheel.onDateTimeChanged(changed);
+        await t.pumpAndSettle();
+        expect(_canSave(t), isFalse);
+        expect(find.textContaining('A nap is between'), findsOneWidget);
+        endWheel.onDateTimeChanged(DateTime.now().add(const Duration(minutes: 5)));
+        await t.pumpAndSettle();
+        expect(_canSave(t), isFalse);
+        expect(find.textContaining("That nap hasn't finished"), findsOneWidget);
+        await _tap(t, find.text('Sleep'));
+        expect(_canSave(t), isFalse);
+        expect(find.textContaining('Enter sleep that has already ended'), findsOneWidget);
+        expect(t.takeException(), isNull);
+        await _tap(t, find.text('Cancel'));
+        expect(await t.runAsync(LocalDb.napEditDays), isEmpty);
+        await t.pumpWidget(const SizedBox());
+      });
+    }
+  }
+
+  testWidgets('iOS sleep editor rejects skipped hours only on a local spring-forward', (t) async {
+    final spring = DateTime(2025, 3, 9, 1, 30);
+    final gap = DateTime(2025, 3, 9, 2, 30).hour != 2;
+    await _open(t, _Repo());
+    await _tap(t, find.text('Add sleep or nap'));
+    await _pick(t, 'start', spring);
+    await _pick(t, 'end', DateTime(2025, 3, 9, 4, 30));
+    expect(find.text(gap ? '2h 0m' : '3h 0m'), findsOneWidget);
+    await _expand(t, 'start');
+    final hour = t.widget<ios.CupertinoPicker>(_column(24)).scrollController!;
+    hour.jumpToItem(2);
+    await t.pumpAndSettle();
+    expect(_canSave(t), !gap);
+    hour.jumpToItem(3);
+    await t.pumpAndSettle();
+    expect(_canSave(t), isTrue);
+    expect(find.text('1h 0m'), findsOneWidget);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('iOS sleep editor keeps the wheel reachable and reveals conflicts at 200% German', (t) async {
+    await t.runAsync(() => _night(prior, partial: false));
+    await _open(t, _Repo(), large: true);
+    await _tap(t, find.text('Schlaf oder Nickerchen hinzufügen'));
+    await _tap(t, find.text('Nickerchen'));
+    await _pick(t, 'start', DateTime.parse('${prior}T14:10'));
+    await _pick(t, 'end', DateTime.parse('${prior}T14:15'));
+    await _expand(t, 'end');
+    final save = find.widgetWithText(ios.CupertinoButton, 'Speichern');
+    final minute = _column(60);
+    final center = t.getCenter(minute);
+    final viewport = t.getRect(find.ancestor(of: _picker, matching: find.byType(SingleChildScrollView)));
+    await t.drag(minute, const Offset(0, 55));
+    await t.pumpAndSettle();
+    expect(t.widget<ios.CupertinoButton>(save).onPressed, isNull);
+    expect(t.getCenter(minute).dy, closeTo(center.dy, 1));
+    expect(minute.hitTestable(), findsOneWidget);
+    final rule = t.getRect(find.textContaining('5 Min. – 3 Std.'));
+    expect(viewport.intersect(rule), rule);
+    await _render(t, 'editor-invalid-de');
+    await t.drag(minute, const Offset(0, -55));
+    await t.pumpAndSettle();
+    expect(t.widget<ios.CupertinoButton>(save).onPressed, isNotNull);
+    await _render(t, 'editor-corrected-de');
+
+    await _pick(t, 'start', DateTime.parse('${prior}T02:00'));
+    await _pick(t, 'end', DateTime.parse('${prior}T02:30'));
+    await _expand(t, 'end');
+    await t.tap(save);
+    await _wait(t);
+    final conflict = find.textContaining('Ein Nickerchen dauert zwischen');
+    expect(t.getTopLeft(conflict).dy, inInclusiveRange(viewport.top, viewport.bottom - S.tap));
+    expect(await t.runAsync(LocalDb.napEditDays), isEmpty);
+    await _render(t, 'editor-conflict-de');
+    await t.pumpWidget(const SizedBox());
+  });
+
   testWidgets('empty History, manual edits, saved refresh retry and pruned night rejection', (
     t,
   ) async {
@@ -2001,6 +2216,18 @@ void main() {
     await _tap(t, find.byKey(const ValueKey(BevelMetric.sleepMinutes)));
     await _tap(t, find.byKey(ValueKey('sleep-$older-main')));
     expect(find.text('No stages recorded for this session.'), findsOneWidget);
+    await _tap(t, find.text('Change the times'));
+    expect(_segments, findsNothing);
+    expect((await _expand(t, 'start')).initialDateTime, wake.subtract(const Duration(hours: 8)));
+    expect((await _expand(t, 'end')).initialDateTime, wake);
+    t.widget<ios.CupertinoPicker>(_column(60)).scrollController!.jumpToItem(12);
+    await t.pumpAndSettle();
+    expect(find.text('8h 12m'), findsOneWidget);
+    await _render(t, 'editor-change-times');
+    await _tap(t, find.text('Save'));
+    final edited = await t.runAsync(() => LocalDb.getSleepOverride(older));
+    expect(edited?['onset_ts'], wake.subtract(const Duration(hours: 8)).millisecondsSinceEpoch ~/ 1000);
+    expect(edited?['offset_ts'], wake.add(const Duration(minutes: 12)).millisecondsSinceEpoch ~/ 1000);
     await _tap(t, find.text('Back to automatic'));
     await _tap(t, find.text('Back to automatic').last);
     expect(await t.runAsync(LocalDb.sleepOverrideDays), isEmpty);
@@ -2023,12 +2250,19 @@ void main() {
     final start = DateTime.parse(older).add(const Duration(hours: 23, minutes: 55));
     await _pick(t, 'start', start);
     await _pick(t, 'end', start);
-    await _tap(t, find.text('Save'));
+    expect(_canSave(t), isFalse);
     expect(find.textContaining('A nap is between'), findsOneWidget);
     expect(await t.runAsync(LocalDb.napEditDays), isEmpty);
-    await _pick(t, 'end', start.add(const Duration(minutes: 25)));
+    await _pick(t, 'end', start.add(const Duration(minutes: 30)));
+    await _expand(t, 'end');
+    final minutes = t.widget<ios.CupertinoPicker>(_column(60)).scrollController!;
+    minutes.jumpToItem(minutes.selectedItem - 5);
+    await t.pumpAndSettle();
+    expect(find.text('25m'), findsOneWidget);
     await _tap(t, find.text('Save'));
     expect(await t.runAsync(LocalDb.napEditDays), {older});
+    final nap = await t.runAsync(() => LocalDb.napEdits(older));
+    expect(nap!.single['end_ts'], start.add(const Duration(minutes: 25)).millisecondsSinceEpoch ~/ 1000);
     await _tap(t, add);
     await _tap(t, find.text('Nap'));
     await _pick(t, 'start', start);

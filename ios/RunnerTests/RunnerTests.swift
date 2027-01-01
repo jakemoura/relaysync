@@ -22,7 +22,7 @@ class RunnerTests: XCTestCase {
   private func oxygenArgs(_ end: Int) -> [String: Any] {
     [
       "type": "oxygen_saturation", "day": "2026-08-01", "value": 97.5,
-      "startTime": end - 28_800_000, "endTime": end, "consentFrom": end - 28_800_000,
+      "startTime": end - 14_400_000, "endTime": end - 14_400_000, "consentFrom": end - 28_800_000,
       "source": "band", "deviceFamily": "gen5", "method": "overnight_spo2_v2",
       "version": end
     ]
@@ -33,12 +33,19 @@ class RunnerTests: XCTestCase {
     let consent = end - 28_800_000
     let args = oxygenArgs(end)
     let utc = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+    var past = args
+    past["consentFrom"] = end
+    XCTAssertNotNil(HealthAuthBridge.oxygenNight(past, consent: end, now: end, timeZone: utc))
+    XCTAssertNil(HealthAuthBridge.oxygenNight(past, consent: consent, now: end, timeZone: utc))
     for percent in [70.0, 97.5, 100.0] {
       var input = args
       input["value"] = percent
       let night = try XCTUnwrap(HealthAuthBridge.oxygenNight(input, consent: consent,
         now: end, timeZone: utc))
       XCTAssertEqual(night.fraction, percent / 100, accuracy: 1e-12)
+      XCTAssertEqual(night.start, night.end)
+      XCTAssertEqual(night.start, Date(timeIntervalSince1970: Double(end - 14_400_000) / 1000))
+      XCTAssertLessThan(night.end, Date(timeIntervalSince1970: Double(end) / 1000))
       XCTAssertEqual(night.identifier, "relaysync.oxygen_saturation.2026-08-01")
       XCTAssertEqual(night.version, end)
     }
@@ -56,7 +63,7 @@ class RunnerTests: XCTestCase {
       "deviceFamily": ["gen4", "unknown"], "method": ["raw", "score", "comparison"],
       "day": ["2026-08-02", "2026-02-30", "2026-08-01.extra"],
       "consentFrom": [0, consent - 1, true], "version": [0, -1, true, "1"],
-      "startTime": [0, consent - 1, end], "endTime": [consent, end + 1],
+      "startTime": [0, -1, end], "endTime": [consent, end + 1],
       "synthetic": [true], "userEntered": [true], "syncIdentifier": ["other"]
     ]
     for (key, values) in invalid {
@@ -67,6 +74,7 @@ class RunnerTests: XCTestCase {
       }
     }
     var long = args
+    long["endTime"] = end
     long["startTime"] = end - 86_400_001
     long["consentFrom"] = end - 86_400_001
     XCTAssertNil(HealthAuthBridge.oxygenNight(long, consent: end - 86_400_001, now: end, timeZone: utc))
@@ -167,8 +175,10 @@ class RunnerTests: XCTestCase {
     let sample = try XCTUnwrap(samples.first)
     XCTAssertEqual(sample.quantityType, type)
     XCTAssertEqual(sample.quantity.doubleValue(for: .percent()), 0.975, accuracy: 1e-12)
-    XCTAssertEqual(sample.endDate, wake)
-    XCTAssertEqual(sample.startDate, wake.addingTimeInterval(-28_800))
+    XCTAssertEqual(sample.startDate, wake.addingTimeInterval(-14_400))
+    XCTAssertEqual(sample.endDate, sample.startDate)
+    XCTAssertLessThan(sample.endDate, wake)
+    XCTAssertTrue(calendar.isDate(sample.startDate, inSameDayAs: wake))
     XCTAssertNil(sample.metadata?[HKMetadataKeyWasUserEntered])
     XCTAssertEqual(sample.metadata?["relaysync.oxygenMethod"] as? String,
                    "overnight_spo2_v2")
@@ -179,8 +189,12 @@ class RunnerTests: XCTestCase {
 
     // Dart missed the successful callback. A retry reuses the exact slot and
     // version; only a corrected reading advances the reserved version.
-    for revision in [end, end + 1] {
-      if revision > end { args["value"] = 98.0 }
+    for revision in [end, end + 1, end + 2] {
+      if revision == end + 1 {
+        args["startTime"] = end - 12_600_000
+        args["endTime"] = end - 12_600_000
+      }
+      if revision == end + 2 { args["value"] = 98.0 }
       args["version"] = revision
       let ack = expectation(description: "revision \(revision)")
       send(ack)
@@ -189,13 +203,17 @@ class RunnerTests: XCTestCase {
       XCTAssertEqual(replies.last, "written")
     }
     XCTAssertEqual(samples.compactMap { $0.metadata?[HKMetadataKeySyncVersion] as? Int },
-                   [end, end, end + 1])
+                   [end, end, end + 1, end + 2])
     XCTAssertEqual(samples.compactMap { $0.metadata?[HKMetadataKeySyncIdentifier] as? String },
-                   Array(repeating: "relaysync.oxygen_saturation.2026-08-01", count: 3))
+                   Array(repeating: "relaysync.oxygen_saturation.2026-08-01", count: 4))
+    XCTAssertEqual(samples.map(\.startDate), [sample.startDate, sample.startDate,
+      wake.addingTimeInterval(-12_600), wake.addingTimeInterval(-12_600)])
+    XCTAssertTrue(samples.allSatisfy { $0.startDate == $0.endDate && $0.endDate < wake })
+    XCTAssertEqual(samples.last?.quantity.doubleValue(for: .percent()), 0.98)
     grant = .sharingDenied
     send()
     XCTAssertEqual(replies.last, "denied")
-    XCTAssertEqual(samples.count, 3)
+    XCTAssertEqual(samples.count, 4)
   }
 
   func testHrvWindowsUseOnlyClosedConsentedBlocksAndStablePerTypeIDs() {

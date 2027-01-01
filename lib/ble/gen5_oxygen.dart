@@ -10,14 +10,12 @@ final class OxygenSource {
 }
 
 abstract interface class OxygenReceiver {
-  int? get backgroundFrom;
   void linkChanged();
   String? permit(OxygenSource source);
   Future<void> accepted(
     String permit,
     List<OxygenSecond> seconds,
     PrimaryHistoryProof proof,
-    int? backgroundFrom,
   );
 }
 
@@ -97,16 +95,9 @@ extension OxygenLink on BleEngine {
     final receiver = oxygenReceiver;
     final source = s.oxygenSource;
     if (!identical(s, _session) || receiver == null || source == null) return;
-    final background = _backgrounded || isBackgroundDrainer;
-    if (background && receiver.backgroundFrom == null) return;
     final grant = receiver.permit(source);
     if (grant != null) {
-      s.oxygen = _OxygenTransfer(
-        receiver,
-        grant,
-        _oxygenLosses(s),
-        background ? receiver.backgroundFrom : null,
-      );
+      s.oxygen = _OxygenTransfer(receiver, grant, _oxygenLosses(s));
     }
   }
 }
@@ -114,14 +105,13 @@ extension OxygenLink on BleEngine {
 // No additional radio work. Only an owned, fully acknowledged
 // transfer can contribute. The packet bytes never leave the reduction step.
 final class _OxygenTransfer {
-  _OxygenTransfer(this.receiver, this.grant, this.losses, this.backgroundFrom) {
+  _OxygenTransfer(this.receiver, this.grant, this.losses) {
     proof = PrimaryHistoryProof(kMinPlausibleUnix, end, onInvalidated: discard);
     expiry = Timer(const Duration(minutes: 15), discard);
   }
   final OxygenReceiver receiver;
   final String grant;
   final int losses;
-  int? backgroundFrom;
   final end = DateTime.now().millisecondsSinceEpoch ~/ 1000 + 900;
   final rows = <int, OxygenSecond>{};
   final indices = <int, String>{};
@@ -190,14 +180,6 @@ final class _OxygenTransfer {
       return;
     }
     expiry.cancel();
-    final from = backgroundFrom;
-    final eligible = rows.values
-        .where((r) => from == null || r.unix * 1000 >= from)
-        .toList();
-    if (eligible.isEmpty || (from != null && receiver.backgroundFrom != from)) {
-      discard();
-      return;
-    }
-    await receiver.accepted(grant, eligible, proof, from);
+    await receiver.accepted(grant, rows.values.toList(), proof);
   }
 }
