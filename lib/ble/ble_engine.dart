@@ -38,6 +38,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' show max;
 import 'package:clock/clock.dart';
 import 'package:crypto/crypto.dart' show sha256;
 import 'package:flutter/foundation.dart';
@@ -6330,6 +6331,9 @@ class BleEngine {
     // just stores directly if a frame somehow arrives before setup completed.
     final d = target;
     if (d != null) {
+      if (_relayHistoryChecks && isGen5 && recType == 18 && !d._burstTallyClosed) {
+        d._v18.add(sample.tsEpoch, counter);
+      }
       d.onHistoricalRecord(raw, sample, recType);
       _session?.oxygen?.observe(frame, raw, sample, owned: into == null);
     } else {
@@ -7357,6 +7361,19 @@ class BleEngine {
     required int droppedThisBurst,
   }) async {
     // Store what did arrive, without the token.
+    if (_relayHistoryChecks && session.band.isGen5 && expected != null) {
+      try {
+        await d._v18.hold(session.device.remoteId.str, tokenHex, expected);
+      } catch (error) {
+        _log('[SYNC] Cannot persist the incomplete offer: $error');
+        if (!_sessionIsStale(session) && _historyTaskGen == taskGen) {
+          await _endHistoryTaskWithAbort(session: session, kind: _HpsTerminalKind.preempted,
+              reason: 'incomplete_history');
+        }
+        return;
+      }
+      if (_sessionIsStale(session) || _historyTaskGen != taskGen) return;
+    }
     final durable = await d.commit(null);
     if (!durable) {
       _log('[SYNC] short-count burst ALSO failed to commit — bouncing the '
@@ -8033,12 +8050,29 @@ class BleEngine {
       // once the ACK is link-layer confirmed, so a crash before the ACK
       // re-delivers the chunk. Echo the 8-byte slice the band acks verbatim —
       // a mangled echo is the "Groundhog Day" re-flood bug.
-      // Like Edge, counter order alone does not veto trim. Keep the iOS
-      // loss checks: a duplicate console can hide a missing reading.
+      // A different console or a repeated reading can hide a missing second
+      // even when the total traffic count matches the END marker.
       final summaries = burstSnapshot._sequenceByRevision[18];
-      final readOnly = _relayHistoryChecks && (!session.band.isGen5 ||
+      final guarded = _relayHistoryChecks && session.band.isGen5;
+      final coverage = d._v18;
+      var readOnly = _relayHistoryChecks && (!session.band.isGen5 ||
           d._consoleFrames.length != burstSnapshot.consoleCount ||
           shortfall > 0 || droppedThisBurst > 0 || _crcFailuresData != _burstCrcAtStart);
+      if (guarded) {
+        try {
+          final remote = session.device.remoteId.str;
+          if (readOnly || !coverage.consistent(burstSnapshot.totalTrafficPacketCount)) {
+            readOnly = true;
+            await coverage.hold(remote, tokenHex, expected ?? d.currentBurstTrafficCount);
+          } else {
+            readOnly = !await coverage.canClear(remote, tokenHex, expected);
+          }
+        } catch (error) {
+          _log('[SYNC] Cannot verify history continuity: $error');
+          readOnly = true;
+        }
+        if (_sessionIsStale(session) || _historyTaskGen != taskGen) return;
+      }
       final durable = await d.commit(readOnly ? null : m.token);
       // The task ended while the commit was parked (idle-watchdog abort above
       // all): the rows are durable — that is never undone — but this
@@ -8076,6 +8110,15 @@ class BleEngine {
           batchId: m.batchId,
         );
         return;
+      }
+      if (guarded && !readOnly) {
+        try {
+          await coverage.recordDurable();
+        } catch (error) {
+          _log('[SYNC] Cannot persist history continuity: $error');
+          readOnly = true;
+        }
+        if (_sessionIsStale(session) || _historyTaskGen != taskGen) return;
       }
       if (readOnly) {
         if (session.band.isGen5) {
@@ -8295,10 +8338,11 @@ class BleEngine {
       }
       if (_relayHistoryChecks) {
         var incomplete = !tailDurable || d.consecutiveValidationFailures > 0;
-        if (!incomplete && session.band.isGen5 && d.recordsThisOffload == 0) {
+        if (!incomplete && session.band.isGen5) {
           // A bare COMPLETE on reconnect cannot repair a failed transaction.
           try {
-            incomplete = await LocalDb.lastHistoryBatchFailed();
+            incomplete = (d.recordsThisOffload == 0 && await LocalDb.lastHistoryBatchFailed()) ||
+                await _ReadingCoverage.pending(session.device.remoteId.str);
           } catch (error) {
             _log('[SYNC] Cannot check the last history write: $error');
             incomplete = true;
@@ -10268,6 +10312,7 @@ class DrainController {
   // merged into the session totals when a burst validates.
   final BurstStats burstStats = BurstStats();
   final _consoleFrames = <String>{};
+  var _v18 = _ReadingCoverage();
 
   int records = 0; // total this connection
 
@@ -10603,6 +10648,7 @@ class DrainController {
     _markProgress();
     burstStats.reset();
     _consoleFrames.clear();
+    _v18 = _ReadingCoverage();
     _burstTallyClosed = false;
     _burstFlushedDurable = 0;
     _burstFlushedGateDrops = 0;
@@ -11152,6 +11198,144 @@ class BurstStats {
     _revision22Count = 0;
     _revision25Count = 0;
     _revision26Count = 0;
+  }
+}
+
+class _RefusedOffer {
+  _RefusedOffer(this.token, this.expected, this.readings);
+
+  final String token;
+  int expected;
+  final Map<String, int> readings;
+
+  factory _RefusedOffer.fromJson(Map<String, dynamic> data) => _RefusedOffer(
+    data['token'] as String,
+    data['expected'] as int,
+    Map<String, int>.from(data['readings'] as Map),
+  );
+
+  Map<String, Object> toJson() => {
+    'token': token,
+    'expected': expected,
+    'readings': readings,
+  };
+
+  void merge(_RefusedOffer retry) {
+    expected = max(expected, retry.expected);
+    for (final row in retry.readings.entries) {
+      readings.putIfAbsent(row.key, () => row.value);
+    }
+  }
+
+  bool accepts(String replayToken, int? count) =>
+      token == replayToken && count != null && count >= expected;
+}
+
+// Keep the marker-to-marker evidence even across tokenless buffer flushes.
+// An index is monotonic, not a promise that separate offers will be adjacent.
+class _ReadingCoverage {
+  final _seen = <int, int>{};
+  bool _duplicate = false;
+  (String, _RefusedOffer)? _recovered;
+
+  static String _cursor(String remote) =>
+      'relay_pending_offer:${sha256.convert(utf8.encode(remote.toLowerCase()))}';
+
+  static List<_RefusedOffer> _offers(String? raw, {_RefusedOffer? incoming}) {
+    // A strap may resize a retry without changing the trim token. Merge both
+    // new retries and old duplicate entries at the token's original position.
+    final byToken = <String, _RefusedOffer>{};
+    void add(_RefusedOffer offer) {
+      final previous = byToken[offer.token];
+      if (previous == null) {
+        byToken[offer.token] = offer;
+      } else {
+        previous.merge(offer);
+      }
+    }
+
+    if (raw != null) {
+      final saved = jsonDecode(raw) as Map<String, dynamic>;
+      // R2 stored just one offer directly in the cursor.
+      final entries = saved.containsKey('offers') ? saved['offers'] as List : [saved];
+      for (final entry in entries.cast<Map<String, dynamic>>()) {
+        add(_RefusedOffer.fromJson(entry));
+      }
+    }
+    if (incoming != null) add(incoming);
+    return byToken.values.toList();
+  }
+
+  static Future<bool> pending(String remote) async =>
+      _offers(await LocalDb.getCursor(_cursor(remote))).isNotEmpty;
+
+  void add(int time, int counter) {
+    if (_seen.containsKey(time)) _duplicate = true;
+    _seen[time] = counter;
+  }
+
+  bool consistent(int traffic) {
+    if (_duplicate) return false;
+    // In a mixed offer a non-reading frame can mask a missing second.
+    // Withhold on matching time AND index holes inside this offer, not a
+    // warning from arrival order, a reboot, or a jump between checkpoints.
+    if (_seen.length == traffic) return true;
+    final times = _seen.keys.toList()..sort();
+    for (var i = 1; i < times.length; i++) {
+      final before = times[i - 1];
+      final after = times[i];
+      final seconds = after - before;
+      if (seconds > 1 && ((_seen[after]! - _seen[before]!) & 0xffffffff) == seconds) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  // Only a refused offer creates a durable obligation. Neither a later
+  // checkpoint nor a bare COMPLETE may erase it after a reconnect.
+  Future<void> hold(String remote, String token, int expected) async {
+    final key = _cursor(remote);
+    await (await LocalDb.instance).transaction((txn) async {
+      final readings = {for (final row in _seen.entries) '${row.key}': row.value};
+      final offers = _offers(await LocalDb.getCursor(key, txn: txn),
+          incoming: _RefusedOffer(token, expected, readings));
+      await LocalDb.setCursor(key, jsonEncode({'offers': offers}), txn: txn);
+    });
+  }
+
+  bool _covers(_RefusedOffer offer) => offer.readings.entries.every(
+    (row) => _seen[int.parse(row.key)] == row.value,
+  );
+
+  Future<bool> canClear(String remote, String token, int? expected) async {
+    _recovered = null;
+    final key = _cursor(remote);
+    final offers = _offers(await LocalDb.getCursor(key));
+    if (offers.isEmpty) return true;
+    final head = offers.first;
+    if (!head.accepts(token, expected) || !_covers(head)) return false;
+    _recovered = (key, head);
+    return true;
+  }
+
+  Future<void> recordDurable() async {
+    final recovered = _recovered;
+    if (recovered == null) return;
+    final (key, matched) = recovered;
+    // The commit awaited storage. Never replace a newer queue with an old tail.
+    final offers = _offers(await LocalDb.getCursor(key));
+    if (offers.isEmpty || !offers.first.accepts(matched.token, matched.expected) ||
+        !_covers(offers.first)) {
+      throw StateError('Pending history offer changed during commit');
+    }
+    offers.removeAt(0);
+    if (offers.isEmpty) {
+      await LocalDb.deleteCursor(key);
+    } else {
+      await LocalDb.setCursor(key, jsonEncode({'offers': offers}));
+    }
+    _recovered = null;
   }
 }
 

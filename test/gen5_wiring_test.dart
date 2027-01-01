@@ -1571,6 +1571,239 @@ void _freshHistory() {
       });
     });
 
+    for (final scenario in [
+      'sparse', 'declared gap', 'short then cold retry', 'restart',
+      'R2 reordered BOOT', 'R2 stale replay', 'R2 two short offers',
+      'R3 out-of-order repair', 'R3 repeated short A', 'R3 legacy pending offer',
+      'R4 shrink 50 to 10', 'R4 grow 10 to 50', 'R4 larger intact replay',
+      'R4 legacy duplicate tokens',
+    ]) {
+      test('Gen5 continuity across batches: $scenario', () async {
+        late BleEngine engine;
+        final expected = <int, int>{};
+        String? cursor;
+        final results = <(int, String?, int, String?)>[];
+        Future<List<Map<String, Object?>>> rows() async =>
+            (await LocalDb.instance).rawQuery('SELECT s.rec_ts,s.counter,r.rr_ms '
+                'FROM decoded_onehz s LEFT JOIN decoded_rr r USING(device_id,ts_ms) ORDER BY s.rec_ts');
+        Future<void> verify() async {
+          expect(await rows(), [
+            for (final i in expected.keys.toList()..sort())
+              {'rec_ts': base + i, 'counter': expected[i], 'rr_ms': 810 + i},
+          ]);
+          expect(await LocalDb.getCursor('strap_trim'), cursor);
+          expect(await LocalDb.getCursorInt('counter_hw'), expected.values.reduce((a,b) => a > b ? a : b));
+          expect(await LocalDb.getCursorInt('rec_ts_hw'), base + expected.keys.reduce((a,b) => a > b ? a : b));
+        }
+        void connect() {
+          engine = BleEngine(relayHistoryChecks: true,
+              onRecord: (_, _) async => fail('unbuffered'), onState: (_) {});
+          engine.debugInstallFakeLink(
+            band: band,
+            onCommit: (raws, samples, token, {archives, ecgRawPackets, deviceFamily}) =>
+                LocalDb.commitSyncBatch(raws, samples, trimToken: token,
+                    archives: archives, ecgRawPackets: ecgRawPackets, deviceFamily: 'gen5'),
+            onWrite: (bytes) async {
+              final cmd = parseFrame(bytes, profile: band)!;
+              if (cmd.opcode == Cmd.historicalDataResult && cmd.valid) {
+                results.add((cmd.inner[3], cmd.inner[3] == 1 ? hex(cmd.inner.sublist(4)) : null,
+                    (await rows()).length, await LocalDb.getCursor('strap_trim')));
+              }
+              return cmd.valid;
+            },
+          );
+          engine.debugClaimHistoryTask();
+        }
+        Uint8List sample(int i, [int? counter]) {
+          expected[i] = counter ?? i;
+          final row = _gen5V18Inner(ts: base + i, counter: expected[i]!)..[15] = 1;
+          ByteData.sublistView(row).setUint16(16, 810 + i, Endian.little);
+          return row;
+        }
+        Future<void> send(List<Uint8List> frames) async {
+          for (final inner in frames) {
+            final event = inner[0] == PacketType.consoleLogs || inner[0] == PacketType.event;
+            engine.debugReceiveChunk(wire(inner), role: event ? 'events' : 'data');
+          }
+          final watch = Stopwatch()..start();
+          while (engine.offloadSnapshot['queue_draining'] == true) {
+            if (watch.elapsed > const Duration(seconds: 8)) fail('stalled');
+            await Future<void>.delayed(const Duration(milliseconds: 2));
+          }
+        }
+        Future<void> batch(int page, List<Uint8List> frames, {int missing = 0, bool held = false}) async {
+          final short = missing > 0;
+          final end = _historyEnd(expected: frames.length + missing, token: page);
+          final token = hex(parseMetadata(end)!.token!);
+          final count = results.length;
+          await send([_historyStart(), ...frames, end]);
+          if (held) {
+            expect(results, hasLength(count));
+            await verify();
+            return;
+          }
+          if (!short) cursor = token;
+          expect(results, hasLength(count + 1));
+          expect(results.last, (short ? 0 : 1, short ? null : token, expected.length, cursor));
+          await verify();
+        }
+        Future<void> reopen({required bool complete}) async {
+          if (complete) await send([_historyComplete()]);
+          await engine.debugDropLink();
+          await engine.settleShutdownBanks();
+          await LocalDb.close();
+          await verify();
+          final ledger = await LocalDb.syncLedgerEntry();
+          final stamp = ledger == null ? null : jsonDecode(ledger['meta_json'] as String)['history_complete_at'];
+          expect(stamp != null, complete);
+        }
+        connect();
+        final counts = switch (scenario) {
+          'R4 shrink 50 to 10' => [50, 50, 50, 50, 50, 10],
+          'R4 grow 10 to 50' => [10, 50],
+          'R4 larger intact replay' => [10],
+          _ => null,
+        };
+        if (counts != null) {
+          for (final count in counts) {
+            await batch(0x7654, [for (var i = 135; i < 142; i++) sample(i)], missing: count - 7);
+          }
+          if (counts.contains(50)) {
+            await batch(0x7654, [for (var i = 135; i < 145; i++) sample(i)], held: true);
+          }
+          await reopen(complete: false);
+          connect();
+          await batch(0x7654, [for (var i = 135; i < 185; i++) sample(i)]);
+          await reopen(complete: true);
+          expect(await rows(), hasLength(50));
+          return;
+        }
+        if (scenario == 'R2 reordered BOOT') {
+          await batch(0x7654, [
+            for (var i = 0; i < 8; i++) sample(i, 5000 + i),
+            for (var i = 0; i < 19; i++)
+              _eventInner(i == 0 ? EventId.boot : 29, List.filled(11, 0), ts: base + i),
+            for (var i = 0; i < 56; i++) _consoleInner(i, ts: base + i),
+            for (final i in [9, 8, 10, 11, 12, 13, 14, 15, 16]) sample(i, i - 7),
+          ]);
+          await batch(0x7655, [sample(17, 10)]);
+          await reopen(complete: true);
+          return;
+        }
+        if (scenario == 'restart') {
+          await batch(0x7654, [for (var i = 0; i < 8; i++) sample(i, 5000 + i)]);
+          await batch(0x7655, [
+            for (var i = 0; i < 19; i++)
+              _eventInner(i == 0 ? EventId.boot : 29, List.filled(11, 0), ts: base + 8 + i),
+            for (var i = 0; i < 56; i++) _consoleInner(i, ts: base + 8 + i),
+            for (var i = 8; i < 17; i++) sample(i, i - 7),
+          ]);
+          await reopen(complete: false);
+          connect();
+          await batch(0x7656, [_consoleInner(60, ts: base + 17)]);
+          await batch(0x7657, [sample(17, 10), sample(19, 12), sample(18, 11)]);
+          await reopen(complete: true);
+          return;
+        }
+        await batch(0x7656, [for (var i = 135; i <= 152; i++) sample(i)]);
+        await batch(0x7657, [
+          for (var i = 0; i < 48; i++) _consoleInner(i, ts: base + 152),
+          for (var i = 0; i < 4; i++) _eventInner(29, [i], ts: base + 152),
+        ]);
+        if (scenario == 'R2 stale replay' || scenario == 'R2 two short offers' ||
+            scenario.startsWith('R3 ') || scenario == 'R4 legacy duplicate tokens') {
+          List<Uint8List> ten(int first) => [
+            for (var i = first; i < first + 10; i++) sample(i),
+          ];
+          Future<void> refusedReplay(int page, List<Uint8List> frames) async {
+            await batch(page, frames, held: true);
+            await send([_historyComplete()]);
+            await reopen(complete: false);
+            connect();
+          }
+          await batch(0x7658, [sample(153)], missing: 9);
+          await reopen(complete: false);
+          connect();
+          if (scenario == 'R2 stale replay') {
+            await refusedReplay(0x7658, ten(143));
+            await batch(0x7658, ten(153));
+            await reopen(complete: true);
+            return;
+          }
+          Future<String> pendingKey() async {
+            final db = await LocalDb.instance;
+            return (await db.query('sync_cursor', columns: ['name'],
+                where: 'name LIKE ?', whereArgs: ['relay_pending_offer:%'])).single['name'] as String;
+          }
+          Map<String, Object> savedOffer(int page, int count, int i) => {
+            'token': hex(parseMetadata(_historyEnd(expected: count, token: page))!.token!),
+            'expected': count,
+            'readings': {'${base + i}': i},
+          };
+          if (scenario == 'R3 legacy pending offer') {
+            await LocalDb.setCursor(await pendingKey(), jsonEncode(savedOffer(0x7658, 10, 153)));
+          }
+          await batch(0x7659, [sample(163)], missing: 9);
+          await send([_historyComplete()]);
+          await reopen(complete: false);
+          connect();
+          if (scenario == 'R4 legacy duplicate tokens') {
+            // R3 could leave two sizes of A on either side of B.
+            await LocalDb.setCursor(await pendingKey(), jsonEncode({'offers': [
+              savedOffer(0x7658, 2, 153),
+              savedOffer(0x7659, 10, 163),
+              savedOffer(0x7658, 10, 162),
+            ]}));
+            await refusedReplay(0x7658, [sample(153), sample(162)]);
+            await refusedReplay(0x7658, ten(144));
+            await refusedReplay(0x7658, ten(154));
+          } else if (scenario == 'R3 out-of-order repair') {
+            await refusedReplay(0x7659, ten(163));
+          } else if (scenario == 'R3 repeated short A') {
+            await batch(0x7658, [sample(154)], missing: 9);
+            await reopen(complete: false);
+            connect();
+            // Neither the original nor the additional evidence can be lost.
+            await refusedReplay(0x7658, ten(144));
+            await refusedReplay(0x7658, ten(154));
+          }
+          await batch(0x7658, ten(153));
+          await reopen(complete: false);
+          connect();
+          await refusedReplay(0x765a, [sample(173)]);
+          await batch(0x7659, ten(163));
+          await batch(0x765a, [sample(173)]);
+          await reopen(complete: true);
+          expect((await rows()).map((r) => r['counter']), orderedEquals([
+            for (var i = 135; i <= 173; i++) i,
+          ]));
+          return;
+        }
+        // Only the declared-gap case has a marker for the ten intervening
+        // records. The other transfers never promised those counters.
+        if (scenario == 'declared gap') {
+          await batch(0x7658, [sample(153)], missing: 9);
+          await reopen(complete: false);
+          connect();
+          await batch(0x7659, [for (var i = 163; i <= 212; i++) sample(i)], held: true);
+          await send([_historyComplete()]);
+          await reopen(complete: false);
+          connect();
+          await batch(0x7658, [_consoleInner(60, ts: base + 212)], held: true);
+          await reopen(complete: false);
+          connect();
+          await batch(0x7658, [for (var i = 153; i <= 162; i++) sample(i)]);
+        } else if (scenario == 'short then cold retry') {
+          await batch(0x7658, [for (var i = 163; i <= 211; i++) sample(i)], missing: 1);
+          await reopen(complete: false);
+          connect();
+        }
+        await batch(scenario == 'declared gap' ? 0x7659 : 0x7658,
+            [for (var i = 163; i <= 212; i++) sample(i)]);
+        await reopen(complete: true);
+      });
+    }
+
     Future<void> pull(int first, {String? fault, bool init = false, bool reordered = false}) async {
       final before = await LocalDb.getCursor('strap_trim');
       Future<Object?> stamp() async {
@@ -1627,6 +1860,16 @@ void _freshHistory() {
       if (fault == 'missing' || fault == 'short') {
         expect(sent.removeLast(), reading(first + 16));
         if (fault == 'missing') sent.insert(42, console(31));
+      }
+      final missingMiddle = fault == 'duplicateReading' || fault == 'extraConsole';
+      if (missingMiddle) {
+        expect(sent.removeAt(7), reading(first + 5));
+        if (fault == 'duplicateReading') {
+          sent.insert(7, reading(first + 4));
+        } else {
+          sent.insert(42, console(32));
+        }
+        expect(sent, hasLength(52));
       }
       var batch = 0;
       void offer() {
@@ -1714,7 +1957,12 @@ void _freshHistory() {
       expect(db.path, LocalDb.dbName);
       final trim = await LocalDb.getCursor('strap_trim');
       final saveFailed = fault == 'save' || fault == 'cursor';
-      final last = first + (fault == null ? 17 : saveFailed ? (fault == 'cursor' ? 16 : -1) : 15);
+      final last = first + switch (fault) {
+        null => 17,
+        'save' => -1,
+        'cursor' || 'duplicateReading' || 'extraConsole' => 16,
+        _ => 15,
+      };
       debugPrintSynchronously('first=$first init=$init fault=$fault $trace '
           'trim=$trim complete=${report.complete}');
       if (fault == null) {
@@ -1745,12 +1993,16 @@ void _freshHistory() {
           await db.execute(fault == 'save' ? 'DROP TRIGGER reject_reading' : 'DROP TRIGGER reject_trim');
         }
       }
-      expect(await db.rawQuery('SELECT counter,rec_ts,hr FROM decoded_onehz ORDER BY counter'), [
+      final saved = [
         for (var n = 135; n <= last; n++)
+          if (!missingMiddle || n != first + 5) n,
+      ];
+      expect(await db.rawQuery('SELECT counter,rec_ts,hr FROM decoded_onehz ORDER BY counter'), [
+        for (final n in saved)
           {'counter': n, 'rec_ts': base + n, 'hr': n == 152 ? 71 : 64},
       ]);
       expect(await db.rawQuery('SELECT ts_ms,beat_ts_ms,beat_index,rr_ms FROM decoded_rr ORDER BY ts_ms'), [
-        for (var n = 135; n <= last; n++)
+        for (final n in saved)
           {'ts_ms': (base + n) * 1000, 'beat_ts_ms': (base + n) * 1000,
            'beat_index': 0, 'rr_ms': n == 152 ? 812 : 900},
       ]);
@@ -1769,6 +2021,12 @@ void _freshHistory() {
     test('complete reordered Gen5 history is durable at ACK and after reopen', () async {
       await pull(135, reordered: true);
     });
+    for (final replacement in ['duplicateReading', 'extraConsole']) {
+      test('Gen5 missing middle masked by $replacement holds until intact replay', () async {
+        await pull(135, fault: replacement);
+        await pull(135, reordered: true);
+      });
+    }
     test('reordering does not excuse a duplicated console masking a lost tail', () async {
       await pull(135, reordered: true, fault: 'missing');
     });
