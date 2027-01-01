@@ -1,131 +1,173 @@
-# RelaySync
+<img src="assets/images/icon.png" width="96" height="96" alt="">
 
-**Live WHOOP 4.0 & 5.0 / MG → Apple Health bridge for Bevel** — a lightweight, dark-mode iOS 17+ companion app with auto-detected 4.0/5.0 support, guided onboarding, on-wrist smart haptic alarms, WHOOP-matched RMSSD HRV, local SQLite backup, and zero cloud dependency.
+# RelaySync for iPhone
 
-**[Latest release and download](https://github.com/jakemoura/relaysync/releases/latest)** · **[Installation options](#installation)**
+Connect a WHOOP strap over Bluetooth, see your readings on your iPhone and
+choose what to send to Apple Health for apps like Bevel. RelaySync is free.
+You don't need a RelaySync account, a server or a subscription to RelaySync.
 
-> **Attribution & License:** RelaySync is built directly on the open-source Swift packages from **[`ryanbr/noop`](https://github.com/ryanbr/noop)** (`Copyright 2026 NoopApp`) and is released under the **[PolyForm Noncommercial License 1.0.0](LICENSE)** (personal / noncommercial use only). See [`ATTRIBUTION.md`](ATTRIBUTION.md) for complete provenance.
+**2.5 is a rewrite.** The app now uses [OpenStrap Edge](https://github.com/OpenStrap/edge)
+for Bluetooth, storage and on-device analysis, with a Flutter interface and
+native iOS integrations. It no longer uses the NOOP Swift packages from 1.x.
+This repository contains the source. Publishing source and making a build
+available in TestFlight are separate steps.
 
----
+[Upgrading from 1.x](#upgrading-from-1x) · [Setup](#setup) · [Apple Health](#apple-health-and-bevel) · [Build from source](#build-from-source) · [Privacy](PRIVACY.md)
 
-## Why RelaySync?
+## Upgrading from 1.x
 
-WHOOP straps record continuous 1 Hz heart rate, beat-to-beat R-R intervals, sleep, steps, and overnight vitals — but official Apple Health sync only updates after sleep and omits beat-to-beat `HKHeartbeatSeriesSample` data.
+**In-app history starts fresh the day you upgrade.** Your 1.x history won't
+appear in RelaySync 2.5. Anything already saved to Apple Health stays there.
+Readings that never synced to Apple Health won't be added from the old app.
+Your strap may still supply earlier readings when you sync.
 
-**RelaySync** connects directly to your WHOOP 4.0 or 5.0 / MG over Bluetooth. It records data on your iPhone throughout the day and sends it to Apple Health for **Bevel**, either directly or through Apple Shortcuts, while coexisting with the official WHOOP app and an Apple Watch.
+Update in place rather than uninstalling. Pairing, alarms and sharing choices
+don't transfer from 1.x. Choose what to share again during setup.
 
----
+If the 1.x database is still on this iPhone, use **Settings → Backup →
+Export 1.x data**. Choose a passphrase, save the encrypted ZIP privately
+and keep the passphrase separately. Use an AES-compatible ZIP reader.
+Neither this archive nor a 1.x diagnostic ZIP is a 2.5 restore file.
+For a new 2.5 copy use **Settings → Backup → Export** instead.
 
-## Key Features
+The old Apple Health entries stay in place. When sharing is enabled,
+RelaySync checks its own earlier writes before sending past readings.
+If a 1.x entry overlaps a new interval of the same type, RelaySync skips
+that interval rather than estimating a partial value. Another app’s
+overlapping readings do not block sharing.
 
-### Live Biometric Sync to Apple Health
-- **1 Hz Cardiac Stream & Live Waveform:** Real-time heart rate, rolling beat-to-beat RMSSD, windowed SDNN, and live rhythm graph.
-- **HRV:** Direct sync writes SDNN and heartbeat series. On iOS 27 or later, separate permission allows Recovery HRV (RMSSD) from recorded sleep. The Shortcut route keeps its RMSSD/SDNN selector.
-- **Optional calories:** In Settings → Calorie profile, choose Active Energy, Resting Energy or both. Resting Energy can cover strap time, strap time plus sleep, or all day starting at the next full minute. These are estimates. RelaySync keeps its own estimates when Watch data or workouts overlap. Compare each source separately in Health.
-- **`SleepStagerV2` + Motion-Aware Wake:** Uses `noop`'s V2 cardiorespiratory HMM sleep stager and motion-aware wake refinement for accurate **Deep / REM / Core / Awake** staging.
-- **Full Overnight Vitals & Sleep:** Exports staged Sleep Analysis (`In Bed`, `Awake`, `REM`, `Core`, `Deep`), Resting Heart Rate, Respiratory Rate, Blood Oxygen (SpO₂), incremental Steps, and optional Skin Temperature (`Body Temperature`).
-- **1-Tap Diagnostic Data Export (`.zip`):** Exports your WAL-checkpointed local SQLite backup plus a 14-day metrics & 5-min HRV diagnostic summary directly via the iOS Share Sheet (zero credentials).
+The public beta uses the original **RelaySynced** listing in TestFlight.
+When an update is available, use **TestFlight → RelaySynced → Update**.
+GitHub downloads labeled 1.x contain the previous app, not this rewrite.
 
-### Coexistence-First Design
-- **Companion App Mode (default on):** Let the official WHOOP app download history. Only turn this off for direct downloads: RelaySync can clear saved readings before the official app receives them. WHOOP 4.0 downloads now verify stored readings before acknowledging them.
-- **Apple Watch Workout Friendly:** Auto-detected workout export is **OFF** by default so Apple Watch owns workouts cleanly with zero duplicates in Bevel or Apple Fitness.
-- **On-Device SQLite Backup:** Retains 100% of your raw beat-to-beat R-R, HR, steps, and vitals locally in `whoop_bevel_sync.sqlite` — pruning only affects overnight Apple Health HRV exports, never your raw database.
+**Strap history works differently.** There is no Companion App Mode.
+On WHOOP 5.0 and MG, confirming a saved batch can let the strap
+clear it before another app downloads it. **If the band is disconnected
+from the WHOOP app, do not reconnect it to sync.** An automatic firmware
+update could block data access. If WHOOP is already syncing, let it finish
+before pairing with RelaySync. WHOOP 4.0 history is read-only.
+Firmware and strap access restrictions can affect what is available. A live
+heart rate does not mean every past reading has transferred.
 
-### On-Wrist Smart Haptic Alarms & Utilities
-- **One-Time Alarms & Quick Timers:** 1-tap `20m Nap`, `45m`, `60m`, or custom labeled one-time alarms (date, time, optional smart wake window) that auto-disarm after firing without disturbing recurring routines.
-- **Weekday & Weekend Smart Alarms:** Independent Mon–Fri and Sat–Sun schedules with selectable light-sleep wake windows (`Exact`, `15m`, `20m`, `30m`).
-- **Built-In Strap Clock Fail-Safe (`On Strap`):** Arms your earliest upcoming alarm directly on the WHOOP 5.0 hardware clock (`SET_ALARM_TIME`) so your wrist still buzzes even if iOS suspends the app overnight.
-- **Haptic Clock (`Buzz Time`):** Buzzes the current 12-hour time silently on your wrist.
-- **Strap Health Watchdog:** Quiet local notifications at ≤20% / ≤10% battery and 8h+ stale sync, plus Lock Screen & Home Screen widgets (`RelaySyncWidget`).
+## Setup
 
----
+The one-time setup opens for new installs **and when you upgrade from 1.x**,
+even if you finished setup in the old app. If interrupted, it resumes at the
+last saved step. Once you finish or select **Skip setup**, it won't appear
+again on the next launch.
 
-## What Syncs to Apple Health
+1. Open RelaySync and follow the Bluetooth pairing steps. Check the band shown.
+2. Review your profile and units. Weight is needed for active calories.
+   Resting energy also uses height, age and sex.
+3. Pick individual Apple Health measurements, or continue without sharing.
+4. Choose a background sync interval. iOS schedules background work, so an
+   interval is a preference, not a guaranteed delivery time.
 
-The table describes **direct Apple Health sync**. With Apple Shortcuts, supported metrics are written when the shortcut runs, for example when you open Bevel. Shortcuts does not export raw beat-to-beat samples. See the [Apple Shortcuts setup guide](SHORTCUTS_GUIDE.md) for supported metrics.
+You can revisit these choices in **Settings**. The app also includes local
+backup, import and app lock. Keep exports private: they can contain health data.
 
-| Metric | Apple Health Type | Sync Cadence | Bevel Usage |
-|---|---|---|---|
-| **Heart Rate** | `.heartRate` (1-min mean) | Live (`1m` / `5m` / `15m`) | Strain, Stress, Sleep HR |
-| **Beat-to-Beat R-R** | `HKHeartbeatSeriesSample` | Live (5-min clean buckets) | Apple Health Beat-to-Beat |
-| **HRV** | SDNN and optional Recovery HRV on iOS 27+ | Live SDNN / overnight RMSSD | Recovery & Stress HRV |
-| **Steps** | `.stepCount` (5.0 / MG) | Live | Daily Steps |
-| **Sleep Stages** *(toggle)* | `.sleepAnalysis` | On offload / wake | Sleep Score & Recovery window |
-| **Resting Heart Rate** | `.restingHeartRate` | On offload / wake | Recovery & Health Monitor |
-| **Respiratory Rate** | `.respiratoryRate` | On offload / wake | Health Monitor |
-| **Blood Oxygen** | `.oxygenSaturation` | On offload / wake | Health Monitor |
-| **Skin Temp** *(opt-in)* | `.bodyTemperature` | On offload / wake | Bevel Temperature (**Body**)* |
-| **Workouts** *(default OFF)* | `HKWorkout` | On offload | Strain (keep OFF w/ Apple Watch) |
-| **Calories** *(opt-in)* | Active Energy and Resting Energy | On sync | Separate from workout export |
+## What's new in 2.5
 
-*\*Apple restricts `.appleSleepingWristTemperature` to Apple Watch only and throws an uncatchable runtime exception if requested by third-party apps. Enable **Export overnight skin temperature** in RelaySync Settings and set **Bevel → Settings → Calculation → Temperature Method → Body**.*
+| Tab | What you can do |
+| --- | --- |
+| **Today** | See live heart rate and a moving trace, strap steps and calorie estimates. **Last Night** groups sleep stages, overnight HRV, resting heart rate, breathing, oxygen and wrist temperature when available. |
+| **History** | Tap the metric name to switch between sleep, heart rate, HRV, respiratory rate, blood oxygen, resting heart rate, steps and calories. Compare 7, 30 or 90 days and select a day to inspect its reading. |
+| **Alarms** | Set and manage alarms on a supported strap. |
+| **Settings** | Manage your band, profile, units, background sync, data and sharing permissions. |
 
----
+Tap a tab to switch immediately, or swipe left or right across a main screen.
+Swipe right inside a detail page to go back. Charts and sliders keep their
+own gestures. The native tab bar stays in place and uses Liquid Glass on
+iOS 26 and later. The app icon now matches the coral mark beside RelaySync.
 
-## Recommended Bevel Configuration
+History keeps your selected metric, date and range between tabs. Saving a
+profile change refreshes the affected calorie readings and chart without
+requiring a new strap sync. Active energy is estimated from strap steps and
+weight, not workouts. Resting energy is estimated from your body profile.
+Missing data is different from a measured zero.
 
-1. **Bevel → Data Sources → Heart Rate Variability → Apple Health**
-   - **HRV Method:** `RMSSD`
-   - Make sure **RelaySync** (direct sync) or **Shortcuts** (Shortcut sync) is visible *(eye icon ON)*
-2. **Bevel → Settings → Customization → Calculation**
-   - **Temperature Method:** `Body` *(reads RelaySync's overnight skin temperature)*
-3. **Bevel → Data Sources → Sleep**
-   - Drag **RelaySync** or **Shortcuts**, whichever writes your data, to `#1` *(keep official **WHOOP** below as backup if using Companion App Mode)*
-4. **Workouts & Active Energy:** Keep **Apple Watch** at `#1` *(and leave RelaySync's **Export auto-detected workouts** OFF)*
+## Apple Health and Bevel
 
----
+Sharing starts off. In **Settings → Apple Health**, select only the
+measurements you want, confirm the choice and grant iOS permission.
+RelaySync can share eligible heart rate, resting heart rate, breathing rate,
+sleep stages, steps, HRV, temperature, blood oxygen and energy estimates.
+You don't need an Apple Shortcut for this flow.
 
-## Installation
+- **Sleep:** Overnight readings can appear while sleep is still provisional.
+  If you go back to sleep, a later sync can revise the night. Sleep is grouped
+  by the local wake date. An interrupted transfer does not confirm wake-up.
+- **HRV:** History distinguishes overnight RMSSD and SDNN. Today's **Latest
+  SDNN** is a completed five-minute value from the local sync history, not a
+  live measurement. Apple Health SDNN and Recovery HRV (RMSSD, iOS 27 or later)
+  have independent switches. One is never sent in place of the other.
+- **Blood oxygen:** On supported WHOOP 5.0 straps, local nightly estimates
+  and Apple Health sharing are separate choices. Only qualifying sleep that
+  starts after sharing is enabled can be sent. No Apple Watch reading is
+  substituted for a missing strap reading.
+- **Temperature:** Wrist skin temperature is shared as Body Temperature.
+  It is not a core temperature measurement.
+- **Apple Watch:** Keep workouts on your watch. RelaySync does not read,
+  record or edit workouts. It does not drop its own readings because another
+  source overlaps. Choose the sources you prefer in Bevel.
 
-Starting with [v1.4.1](https://github.com/jakemoura/relaysync/releases/tag/v1.4.1), there is one RelaySync app, not separate Free and Full builds. It uses direct Apple Health sync when the installed app is signed with HealthKit access. If that signing permission is missing, it guides you through Apple Shortcuts instead. Denying Apple Health access in iOS does not switch the app to Shortcuts.
+Eligible updates are sent as data becomes available, subject to iOS background
+limits. **Apple Health sync history** shows attempts, failures and confirmed
+sends. A confirmation does not prove a sample is still in Health or that Bevel
+has imported it. Turning off sharing does not delete previously sent samples.
 
-### Recommended — TestFlight
+## History safety and troubleshooting
 
-Install RelaySync from a TestFlight invitation. No sideloading or developer account is needed for testers. Allow RelaySync to access Apple Health during setup for direct sync.
+RelaySync saves readings locally before acknowledging a history batch.
+On iPhone it withholds clearance when the transfer shows a count shortfall,
+duplicate console frames, a checksum failure or dropped frames. Out-of-order
+counters alone do not prevent a complete batch from saving. These checks
+cannot guarantee recovery of data that is no longer on the strap.
 
-### Optional — Sideload the Unsigned `.ipa`
+If data is missing, check the selected day and metric, then compare the local
+reading with the sync history and your iOS permissions. Don't reset the strap
+or delete the app to troubleshoot a gap. When reporting a problem, include
+the app build, iOS version, strap model and steps to reproduce. **Never post
+raw logs, backups, device identifiers or health records in a public issue.**
 
-1. Download `RelaySync-v*-unsigned.ipa` from the [latest GitHub release](https://github.com/jakemoura/relaysync/releases/latest). The file must be signed before it can be installed; it is not a TestFlight upload.
-2. With a free Apple ID, use a sideloader that removes unsupported signing permissions. If your signer cannot sign the included widget, remove the widget extension if your signer offers that option.
-3. Follow RelaySync's setup prompts. For a free-ID install without HealthKit, use the [Apple Shortcuts setup guide](SHORTCUTS_GUIDE.md), including how to sync automatically when Bevel opens. A paid Apple Developer account can use direct sync and the widget if the signing profiles include HealthKit and App Groups, respectively.
+## Build from source
 
-### Build from Source (Xcode + XcodeGen)
-```bash
-brew install xcodegen
-cp Config/BundleIdSecrets.example.xcconfig Config/BundleIdSecrets.xcconfig
-# Edit Config/BundleIdSecrets.xcconfig with your BUNDLE_ID_PREFIX & DEVELOPMENT_TEAM
-xcodegen generate
-open RelaySync.xcodeproj
+Use macOS, a stable Xcode with the iOS and watchOS SDKs, Flutter **3.41.6**
+and CocoaPods. The iOS project uses the shared `Runner` scheme. For your own
+device, copy `ios/Config/Signing.xcconfig.example` to `ios/Config/Signing.xcconfig`
+and set your own team, app, widget and shared group identifiers. Enable the
+corresponding capabilities, including HealthKit and App Groups. Never commit
+the local signing file.
+
+```sh
+flutter pub get --enforce-lockfile
+flutter gen-l10n
+(cd ios && pod install --deployment)
+open ios/Runner.xcworkspace
 ```
-Select your Team under **Signing & Capabilities** for both `RelaySync` and `RelaySyncWidget`, then run (**⌘R**).
 
-The app bundles the signed `WhoopBevelSync/Resources/RelaySyncImport.shortcut`. GitHub releases use that same file. When changing the Shortcut, run `./scripts/sign-shortcut.sh` on macOS and commit both the generated template and the signed resource. Keep the setup question's folder blank so each user can choose their own.
+Use `lib/main.dart` for the app. Run the `Runner` test action in Xcode for
+native integration. For focused Flutter checks:
 
----
-
-## Developer Workflow (Simulator Preview & Automated QA)
-
-### Instant Mac iOS Simulator Preview (no signing required)
-Launch RelaySync directly in the macOS iOS Simulator with realistic live 1 Hz telemetry (`-PREVIEW_MOCK`) in seconds:
-```bash
-./scripts/preview-sim.sh
+```sh
+flutter test test/relay_shell_test.dart test/relay_sleep_history_test.dart
+flutter test test/gen5_wiring_test.dart
 ```
 
-### Automated Unit Tests & Release Pipeline
-Every release is gated by `RelaySyncTests`, covering the choice between direct HealthKit and Shortcuts, export and onboarding, strap detection, HRV filtering, and alarm planning:
-```bash
-./scripts/qa-and-release.sh            # Run all unit tests + build unsigned IPA
-./scripts/qa-and-release.sh --publish  # Run tests + build + publish GitHub Release
-```
+The simulator cannot establish real Bluetooth transfers or Apple Health
+delivery. The upstream guides describe Edge and may include features that
+are not exposed in RelaySync.
 
----
+## Source and attribution
 
-## Built on NOOP (`ryanbr/noop`)
+RelaySync 2.5 is a modified fork of [OpenStrap Edge at f1bfd8d](https://github.com/OpenStrap/edge/tree/f1bfd8dd88ab9babca7c787951ece4001fd91551),
+modified December 31, 2026. The current code is licensed under the
+[GNU AGPL v3](LICENSE). See [NOTICE](NOTICE), [asset and data credits](NOTICE.md)
+and [trademarks](TRADEMARKS.md). Third-party assets retain their own licenses.
+The app is free to use. RelaySync is independent of OpenStrap, WHOOP, Apple
+and Bevel. It is not a medical device.
 
-All WHOOP 5.0 BLE protocol framing, CRC16-Modbus decoding, historical offload parsing, haptic payloads, GRDB/SQLite storage, sleep staging, HRV analysis, and HealthKit sleep merging live in `Packages/` lifted from **[`ryanbr/noop`](https://github.com/ryanbr/noop)**:
-- `WhoopProtocol` · `WhoopStore` · `StrandAnalytics` · `StrandImport` · `OuraProtocol`
-
-## Disclaimer & License
-
-- **Independent, unaffiliated project:** RelaySync is not affiliated with, endorsed by, or sponsored by WHOOP, Inc., Bevel, or Apple Inc.
-- **License:** [PolyForm Noncommercial License 1.0.0](LICENSE) (`Required Notice: Copyright 2026 NoopApp`).
+The [previous Swift source](https://github.com/jakemoura/relaysync/tree/5fe65210776358079daba47535d05d9d38e934c0)
+retains its [original license](https://github.com/jakemoura/relaysync/blob/5fe65210776358079daba47535d05d9d38e934c0/LICENSE)
+and [NOOP attribution](https://github.com/jakemoura/relaysync/blob/5fe65210776358079daba47535d05d9d38e934c0/ATTRIBUTION.md).
+The license for this rewrite does not relicense earlier versions.

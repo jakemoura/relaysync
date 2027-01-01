@@ -1,0 +1,251 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CADisableMinimumFrameDurationOnPhone</key>
+	<true/>
+	<!-- ── ZERO-COLLECTION BY DEFAULT (privacy tier 1) ──
+	     Every Firebase SDK auto-starts collecting the moment
+	     Firebase.initializeApp runs: Analytics logs first_open/session_start,
+	     Performance opens app-start + network traces, Crashlytics uploads any
+	     startup crash. That is long before Dart has read the user's stored
+	     telemetry consent (an async SharedPreferences load off the startup
+	     critical path), so the runtime setters alone meant a fresh install
+	     collected before consent existed.
+
+	     These are the "Enabled = false" variants (NOT the permanent
+	     ...Deactivated ones), so TelemetryService can still switch collection
+	     ON at runtime once — and only once — affirmative consent has loaded.
+	     Do NOT flip any of these to true: consent is the only thing allowed
+	     to. Keep in sync with android/app/src/main/AndroidManifest.xml. -->
+	<key>FIREBASE_ANALYTICS_COLLECTION_ENABLED</key>
+	<false/>
+	<key>FirebaseCrashlyticsCollectionEnabled</key>
+	<false/>
+	<key>firebase_performance_collection_enabled</key>
+	<false/>
+	<!-- No ad/measurement signals, ever — never consent-gated back on. -->
+	<key>GOOGLE_ANALYTICS_DEFAULT_ALLOW_AD_PERSONALIZATION_SIGNALS</key>
+	<false/>
+	<key>GOOGLE_ANALYTICS_IDFV_COLLECTION_ENABLED</key>
+	<false/>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>$(DEVELOPMENT_LANGUAGE)</string>
+	<key>CFBundleDisplayName</key>
+	<string>RelaySync</string>
+	<key>CFBundleExecutable</key>
+	<string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIdentifier</key>
+	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>RelaySync</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>$(FLUTTER_BUILD_NAME)</string>
+	<key>CFBundleSignature</key>
+	<string>????</string>
+	<key>CFBundleVersion</key>
+	<string>$(FLUTTER_BUILD_NUMBER)</string>
+	<key>LSRequiresIPhoneOS</key>
+	<true/>
+	<!-- GENERATED from lib/ble/adapters/_registry.dart — do not hand-edit.
+	     `dart run tool/gen_ios_ask_plist.dart` rewrites this array and the
+	     OSBandLabels dict below; test/ios_ask_plist_test.dart fails CI if
+	     they drift. On iOS 18+ the ASK picker is the pairing path, so a band
+	     missing here cannot be paired on iPhone at all. -->
+	<key>NSAccessorySetupBluetoothServices</key>
+	<array>
+		<string>61080001-8D6D-82B8-614A-1C8CB0F8DCC6</string>
+		<string>FD4B0001-CCE1-4033-93CE-002D5875F58A</string>
+		<string>180D</string>
+		<string>98ED0001-A541-11E4-B6A0-0002A5D5C51B</string>
+		<string>FEEE</string>
+		<string>6E40FFF0-B5A3-F393-E0A9-E50E24DCCA9E</string>
+		<string>86F65000-F706-58A0-95B2-1FB9261E4DC7</string>
+		<string>FEE1</string>
+		<string>FEE1</string>
+		<string>FED9</string>
+		<string>6A4E2800-667B-11E3-949A-0800200C9A66</string>
+		<string>1809</string>
+		<string>181B</string>
+		<string>181D</string>
+		<!-- 16-bit SIG member UUID. Distinct from the 128-bit vendor service
+		     above, and NOT the Bluetooth-base expansion
+		     0000FD4B-0000-1000-8000-00805F9B34FB (no band advertises that).
+		     A 128-bit UUID often does not fit the 31-byte advertisement. -->
+		<string>FD4B</string>
+	</array>
+	<!-- Last net for ASK: MG advertises as WHOOP MGB…, 5.0 as WHOOP 5A…,
+	     4.0 as WHOOP 4…. Criteria inside one descriptor AND-combine, so the
+	     name lives on its own ASPickerDisplayItem, not on the UUID items. -->
+	<key>NSAccessorySetupBluetoothNames</key>
+	<array>
+		<string>WHOOP</string>
+		<string>Helio Strap</string>
+	</array>
+	<key>NSAccessorySetupKitSupports</key>
+	<array>
+		<string>Bluetooth</string>
+	</array>
+	<key>NSFaceIDUsageDescription</key>
+	<string>RelaySync uses Face ID to unlock the app when App lock is on.</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>RelaySync connects to your wearables and sensors over Bluetooth to sync your health data.</string>
+	<!-- GENERATED (see above): service UUID -> ASK picker row label. Cosmetic
+	     only; AccessorySetup.swift falls back to a generic name. -->
+	<key>OSBandLabels</key>
+	<dict>
+		<key>61080001-8D6D-82B8-614A-1C8CB0F8DCC6</key>
+		<string>WHOOP 4</string>
+		<key>FD4B0001-CCE1-4033-93CE-002D5875F58A</key>
+		<string>WHOOP 5</string>
+		<key>180D</key>
+		<string>Bluetooth heart rate sensor</string>
+		<key>98ED0001-A541-11E4-B6A0-0002A5D5C51B</key>
+		<string>Oura Ring</string>
+		<key>FEEE</key>
+		<string>Polar Loop</string>
+		<key>6E40FFF0-B5A3-F393-E0A9-E50E24DCCA9E</key>
+		<string>Colmi ring</string>
+		<key>86F65000-F706-58A0-95B2-1FB9261E4DC7</key>
+		<string>Ultrahuman Ring Air</string>
+		<key>FEE1</key>
+		<string>Mi Band 2/3</string>
+		<key>FEE1</key>
+		<string>Amazfit Helio Strap</string>
+		<key>FED9</key>
+		<string>Pebble</string>
+		<key>6A4E2800-667B-11E3-949A-0800200C9A66</key>
+		<string>Garmin watch</string>
+		<key>1809</key>
+		<string>Bluetooth thermometer</string>
+		<key>181B</key>
+		<string>Mi Body Composition Scale</string>
+		<key>181D</key>
+		<string>Mi Smart Scale 2</string>
+	</dict>
+	<!-- GENERATED (see above): the declared services that belong to a SENSOR
+	     paired through its own ASK picker, not to a band. AccessorySetup.swift
+	     subtracts these from the WHOOP picker. -->
+	<!-- GENERATED (see above): Bluetooth company identifiers of the ASK sensors,
+	     declared so the picker finds a sensor whose advertisement carries
+	     manufacturer data. Never set on a descriptor: that traps on iOS 27. -->
+	<key>NSAccessorySetupBluetoothCompanyIdentifiers</key>
+	<array>
+		<string>0x02B2</string>
+		<string>0x0157</string>
+		<string>0x0087</string>
+	</array>
+	<key>OSAskSensorServices</key>
+	<array>
+		<string>180D</string>
+		<string>98ED0001-A541-11E4-B6A0-0002A5D5C51B</string>
+		<string>FEEE</string>
+		<string>6E40FFF0-B5A3-F393-E0A9-E50E24DCCA9E</string>
+		<string>86F65000-F706-58A0-95B2-1FB9261E4DC7</string>
+		<string>FEE1</string>
+		<string>FEE1</string>
+		<string>FED9</string>
+		<string>6A4E2800-667B-11E3-949A-0800200C9A66</string>
+		<string>1809</string>
+		<string>181B</string>
+		<string>181D</string>
+	</array>
+	<!-- Documents can contain a private 1.x store. Share only a chosen export. -->
+	<key>UIFileSharingEnabled</key>
+	<false/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<false/>
+	<key>NSHealthShareUsageDescription</key>
+	<string>When you choose an import, RelaySync can read profile details, resting heart rate, blood pressure, blood glucose or body temperature. It does not read workouts or steps.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>RelaySync uses the camera to read the barcode on a food packet, so logging a meal does not mean typing its nutrition panel out by hand. It reads the barcode digits and nothing else — no photo is taken, kept, or sent anywhere.</string>
+	<key>NSHealthUpdateUsageDescription</key>
+	<string>RelaySync can share heart rate, resting heart rate, breathing rate, sleep stages and strap steps. Choose separately to share new overnight Blood Oxygen estimates, individual HRV (SDNN) and Recovery HRV (RMSSD) readings day and night, wrist skin temperature saved as Body Temperature (not core temperature), Active Energy estimated from steps and weight, and Resting Energy estimated from your profile.</string>
+	<key>NSBluetoothPeripheralUsageDescription</key>
+	<string>RelaySync connects to your wearables and sensors over Bluetooth to sync your health data.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>If you enable local weather, RelaySync uses your approximate location to look it up.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>When you turn on Calendar in Connected apps, the AI coach can read your upcoming events to plan training and rest around them, and add events you approve.</string>
+	<key>NSCalendarsUsageDescription</key>
+	<string>When you turn on Calendar in Connected apps, the AI coach can read your upcoming events to plan training and rest around them, and add events you approve.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>RelaySync talks to your Philips Hue bridge on your home network to brighten the lights before your alarm and dim them at wind-down.</string>
+	<!-- The linked location plugin references the always-on permission API. -->
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>RelaySync does not require always-on location. Optional weather uses your approximate location.</string>
+	<!-- NSPhotoLibraryUsageDescription: not used by app code — import_screen.dart's
+	     only FilePicker call uses FileType.any (Files app / UIDocumentPicker),
+	     never .image/.media. file_picker's iOS podspec unconditionally bundles
+	     DKImagePickerController/PhotoGallery + DKPhotoGallery, which link
+	     PHPhotoLibrary APIs and trip the same ITMS-90683 static scan. -->
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>RelaySync does not access your photo library. This permission is linked by a dependency but unused — importing your own exported WHOOP data uses the Files app, not Photos.</string>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
+	<key>OpenStrapAppGroupIdentifier</key>
+	<string>$(APP_GROUP_IDENTIFIER)</string>
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<false/>
+		<key>UISceneConfigurations</key>
+		<dict>
+			<key>UIWindowSceneSessionRoleApplication</key>
+			<array>
+				<dict>
+					<key>UISceneClassName</key>
+					<string>UIWindowScene</string>
+					<key>UISceneConfigurationName</key>
+					<string>flutter</string>
+					<key>UISceneDelegateClassName</key>
+					<string>$(PRODUCT_MODULE_NAME).SceneDelegate</string>
+				</dict>
+			</array>
+		</dict>
+	</dict>
+	<key>UIApplicationSupportsIndirectInputEvents</key>
+	<true/>
+	<!-- BGTaskSchedulerPermittedIdentifiers: the BGProcessingTask used by
+	     BgSyncScheduler.swift for opportunistic headless sync + heavy derivation,
+	     plus the lighter BGAppRefreshTask (sync-only, no heavy derive) that uses
+	     the separate app-refresh budget iOS grants alongside processing tasks.
+	     "processing" enables BGProcessingTask; "fetch" enables BGAppRefreshTask. -->
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>$(PRODUCT_BUNDLE_IDENTIFIER).bgsync</string>
+		<string>$(PRODUCT_BUNDLE_IDENTIFIER).refresh</string>
+	</array>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>audio</string>
+		<string>bluetooth-central</string>
+		<string>processing</string>
+		<string>fetch</string>
+	</array>
+	<key>UILaunchStoryboardName</key>
+	<string>LaunchScreen</string>
+	<key>UISupportedInterfaceOrientations</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
+	</array>
+	<key>UISupportedInterfaceOrientations~ipad</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationPortraitUpsideDown</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
+	</array>
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>x-apple-health</string>
+		<string>app-settings</string>
+	</array>
+</dict>
+</plist>

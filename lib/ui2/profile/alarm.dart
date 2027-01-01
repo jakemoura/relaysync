@@ -1,0 +1,1648 @@
+// The band alarm.
+//
+// This screen exists because the alarm is the one thing in the app that keeps
+// working when the app does not. It is armed on the STRAP's own real-time
+// clock, so it survives the app being killed, the phone rebooting, and the
+// phone being out of range entirely.
+//
+// The strap itself holds ONE armed alarm epoch at a time. The unified alarms
+// list below (recurring multi-day rules and specific one-time alarms) is
+// orchestrated phone-side: `AppState` and headless background sync compute the
+// single earliest upcoming occurrence and send SET_ALARM_TIME (or DISABLE_ALARM
+// when none are active).
+//
+// The honesty problem is confirmation. Writing SET_ALARM to the band is not
+// evidence that the band latched it; the strap says so separately, by emitting
+// event 56 (or echoing the wake time in the reply), and it might never arrive.
+// Three different states, and the screen says which one it is rather than
+// drawing a confident green tick over all three.
+
+import 'dart:async';
+
+import 'package:clock/clock.dart';
+import 'package:flutter/cupertino.dart'
+    show CupertinoDatePicker, CupertinoDatePickerMode, CupertinoTextThemeData,
+        CupertinoTheme, CupertinoThemeData;
+import 'package:flutter/material.dart';
+import 'package:intl/intl.dart' show DateFormat;
+import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:provider/provider.dart';
+
+import '../../data/day_label.dart' show calendarDaysBetween, dayLabelOf;
+import '../../l10n/app_localizations.dart';
+import '../../l10n/display_text.dart';
+import '../../state/alarm_schedule.dart';
+import '../../state/app_state.dart';
+import '../../state/clock_format.dart' show formatClock, use24HourClock;
+import '../../state/relay_features.dart';
+import '../screens/home_screen.dart' show go, weekdayShortName;
+import '../screens/metric_detail.dart' show detailLinkRow;
+import '../screens/signal.dart';
+import '../skeleton/shown.dart' show Fast;
+import '../ui2.dart';
+import 'profile.dart' show OnOffSwitch, SetRow;
+
+/// What we actually know about the armed alarm.
+enum AlarmArmState {
+  /// Nothing armed.
+  none,
+
+  /// Written to the band; its confirmation event may still be in flight.
+  pending,
+
+  /// The band emitted ALARM_SET (or echoed the wake time) — it latched.
+  confirmed,
+
+  /// Armed, but unconfirmed: either the band never acknowledged the write, or
+  /// this is an alarm from a previous run of the app and there is no live
+  /// confirmation to read. Both mean the same thing to the user — we cannot
+  /// promise it will fire — so they share one state rather than being dressed
+  /// up as two.
+  unknown,
+}
+
+/// The armed instant and what we know about it. Shared by this screen and
+/// Home's door so the two can never disagree. Reading it arms nothing.
+(DateTime?, AlarmArmState) alarmArmOf(AppState app) {
+  final epoch = app.alarmEpoch;
+  if (epoch == null) return (null, AlarmArmState.none);
+  return (
+    DateTime.fromMillisecondsSinceEpoch(epoch * 1000),
+    app.alarmConfirmed
+        ? AlarmArmState.confirmed
+        : app.alarmPending
+            ? AlarmArmState.pending
+            : AlarmArmState.unknown,
+  );
+}
+
+/// A saved edit and the last alarm sent to the band can differ while offline.
+class RelayAlarmEntry extends StatelessWidget {
+  const RelayAlarmEntry({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final (at, state) = context.select<AppState, (DateTime?, AlarmArmState)>(
+      alarmArmOf,
+    );
+    final alarms = context.select<AppState, List<AlarmItem>>((a) => a.alarms);
+    final l = AppLocalizations.of(context);
+    return _AlarmTick(at, (now) {
+      final next = nextAlarmHit(alarms, now);
+      final lines = <String>[];
+      String displayTime(DateTime time) => calendarDaysBetween(now, time) < 7
+          ? AlarmScreenView._dayAndTime(context, time)
+          : '${AlarmScreenView._shortDate(context, time)} ${AlarmScreenView._hhmm(time)}';
+      if (next != null && next.at != at) {
+        final time = displayTime(next.at);
+        lines.add(l?.relayAlarmNeedsSync(time) ?? 'Saved: $time · Sync needed');
+      } else if (next == null && at != null && at.isAfter(now)) {
+        lines.add(l?.relayAlarmNoneSaved ??
+            'No upcoming alarm on phone · Sync needed');
+      }
+      if (at != null && at.isAfter(now)) {
+        final time = displayTime(at);
+        final status = AlarmScreenView._localizedStateLabel(context, state);
+        lines.add(l?.relayAlarmBandStatus(time, status) ??
+            'Band: $time · $status');
+      } else if (next == null) {
+        lines.add(at == null
+            ? l?.alarmSetAnAlarm ?? 'Set an alarm'
+            : l?.alarmGlanceInThePast ?? 'Fired or missed');
+      }
+      final window = armedSmartWakeWindowForAlarms(
+        epoch: next == null ? null : next.at.millisecondsSinceEpoch ~/ 1000,
+        alarms: alarms,
+      );
+      final title = window == null
+          ? l?.relaySmartAlarm ?? 'Smart alarm'
+          : l?.alarmSmartWakeTag(window.minutes) ??
+              'Smart wake · ${window.minutes} min';
+      final status = lines.join('\n');
+      void open() => go(context, const AlarmScreen());
+      final p = P.of(context);
+      return Pressable(
+        semanticLabel: '$title: $status',
+        onTap: open,
+        child: ExcludeSemantics(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: S.x3),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              Row(children: [
+                Icon(LucideIcons.alarmClock, size: 19, color: p.on(RelayInk.amber)),
+                const SizedBox(width: S.x2),
+                Expanded(child: Text(title, style: F.head.copyWith(color: p.ink))),
+                Icon(LucideIcons.chevronRight, size: 17, color: p.ink3),
+              ]),
+              const SizedBox(height: S.x2),
+              Text(status, style: F.body.copyWith(color: p.ink2)),
+            ]),
+          ),
+        ),
+      );
+    }, alarms: alarms);
+  }
+}
+
+/// Home's door onto the alarm: the next armed day and time plus its state,
+/// or "Set an alarm". A plain [detailLinkRow], not a card. An epoch already
+/// behind [now] fired or was missed while the link was down (only a live
+/// event or the next connect clears it), so it says so instead of passing a
+/// spent alarm off as the next one.
+Widget alarmDoor(BuildContext c, DateTime? at, AlarmArmState state,
+        {DateTime? now}) =>
+    _AlarmTick.wrap(at, now, (n) {
+      final l = AppLocalizations.of(c);
+      final String sub;
+      if (at == null) {
+        sub = l?.alarmSetAnAlarm ?? 'Set an alarm';
+      } else {
+        final what = at.isAfter(n)
+            ? AlarmScreenView._localizedStateLabel(c, state)
+            : (l?.alarmInThePast ??
+                'In the past — it has already fired or been missed');
+        sub = '${AlarmScreenView._dayAndTime(c, at)} · $what';
+      }
+      return detailLinkRow(c, LucideIcons.alarmClock,
+          l?.alarmNavTitle ?? 'Alarm', sub, () => go(c, const AlarmScreen()));
+    });
+
+/// The same facts as [alarmDoor], as an "At a glance" tile: the armed time
+/// (or "Not set") and, under it, which day and what we know about it. The
+/// icon takes the state's colour, so an unconfirmed alarm is not drawn in the
+/// same calm tone as a confirmed one.
+Widget alarmGlanceCard(BuildContext c, DateTime? at, AlarmArmState state,
+        {DateTime? now}) =>
+    _AlarmTick.wrap(at, now, (n) {
+      final l = AppLocalizations.of(c);
+      // Read from app state, not a screen's load model: never slow.
+      return Fast(child: SignalCard(
+        LucideIcons.alarmClock,
+        AlarmScreenView._stateColor(state),
+        l?.alarmNavTitle ?? 'Alarm',
+        at == null
+            ? (l?.alarmStateNotSet ?? 'Not set')
+            : AlarmScreenView._hhmm(at),
+        sub: at == null
+            ? (l?.alarmSetAnAlarm ?? 'Set an alarm')
+            : at.isAfter(n)
+                ? '${AlarmScreenView._whichDay(c, at, n)} · '
+                    '${AlarmScreenView._localizedStateLabel(c, state)}'
+                : (l?.alarmGlanceInThePast ?? 'Fired or missed'),
+        onTap: () => go(c, const AlarmScreen()),
+      ));
+    });
+
+/// Rebuilds [build] at the two moments its text goes stale on its own: when
+/// the armed alarm passes (upcoming → fired or missed) and at local midnight
+/// (Tomorrow → Later today). Home rebuilds only on new data or a changed
+/// alarm, so with the band out of range nothing else would — and the row
+/// went on calling an alarm that had already passed the next one.
+class _AlarmTick extends StatefulWidget {
+  final DateTime? at;
+  final Widget Function(DateTime now) build;
+  final List<AlarmItem> alarms;
+
+  const _AlarmTick(this.at, this.build, {this.alarms = const []});
+
+  /// A pinned [now] (tests, goldens) is a frozen clock: nothing to wait for.
+  static Widget wrap(DateTime? at, DateTime? now,
+          Widget Function(DateTime now) build) =>
+      now != null ? build(now) : _AlarmTick(at, build);
+
+  @override
+  State<_AlarmTick> createState() => _AlarmTickState();
+}
+
+class _AlarmTickState extends State<_AlarmTick> {
+  Timer? _t;
+
+  @override
+  void initState() {
+    super.initState();
+    _schedule();
+  }
+
+  @override
+  void didUpdateWidget(_AlarmTick old) {
+    super.didUpdateWidget(old);
+    if (old.at != widget.at || old.alarms != widget.alarms) _schedule();
+  }
+
+  void _schedule() {
+    final now = clock.now();
+    final midnight = DateTime(now.year, now.month, now.day + 1);
+    final at = widget.at;
+    var next =
+        at != null && at.isAfter(now) && at.isBefore(midnight) ? at : midnight;
+    final saved = nextAlarmHit(widget.alarms, now)?.at;
+    if (saved != null && saved.isBefore(next)) next = saved;
+    _t?.cancel();
+    _t = Timer(next.difference(now), () {
+      if (!mounted) return;
+      setState(() {});
+      _schedule();
+    });
+  }
+
+  @override
+  Widget build(BuildContext c) => widget.build(clock.now());
+
+  @override
+  void dispose() {
+    _t?.cancel();
+    super.dispose();
+  }
+}
+
+class AlarmScreen extends StatefulWidget {
+  const AlarmScreen({super.key});
+
+  @override
+  State<AlarmScreen> createState() => _AlarmScreenState();
+}
+
+class _AlarmScreenState extends State<AlarmScreen> {
+  Timer? _onceExpiryTimer;
+  DateTime? _scheduledExpiryAt;
+  bool _expiryInFlight = false;
+  // A timer that fires while an expiry is awaiting BLE arming must not be
+  // dropped: if that arm is rejected nothing else notifies, so the due alarm
+  // would stay enabled. Run once more after the in-flight one completes.
+  bool _expiryPending = false;
+
+  // Failed expiries (a reload that throws after SQLite already disabled the
+  // row) retry a few times while the screen is open; a clean pass resets it.
+  int _expiryRetries = 0;
+  Timer? _expiryRetryTimer;
+
+  void _triggerOnceExpiry() {
+    if (!mounted) return;
+    if (_expiryInFlight) {
+      _expiryPending = true;
+      return;
+    }
+    _expiryInFlight = true;
+    final app = context.read<AppState>();
+    unawaited(() async {
+      var failed = false;
+      try {
+        await app.expireSpentOneTimeAlarms();
+        _expiryRetries = 0;
+      } catch (e) {
+        failed = true;
+        debugPrint('[alarm] one-time expiry failed: $e');
+      }
+      _expiryInFlight = false;
+      if (!mounted) return;
+      if (failed && _expiryRetries < 3) {
+        _expiryRetries++;
+        _expiryRetryTimer?.cancel();
+        _expiryRetryTimer =
+            Timer(alarmExpiryRetryDelay(_expiryRetries), _triggerOnceExpiry);
+      }
+      if (_expiryPending) {
+        _expiryPending = false;
+        _triggerOnceExpiry();
+      }
+    }());
+  }
+
+  void _syncOnceExpiryTimer(AppState app) {
+    final now = clock.now();
+    final preserve = armedEpochWithinSkewGrace(
+      connected: app.isConnected,
+      armedEpoch: app.alarmEpoch,
+      now: now,
+    );
+    DateTime? soonestFireAt;
+    var hasImmediatelyExpired = false;
+    for (final a in app.alarms) {
+      if (!a.enabled || !a.isOneTime) continue;
+      final at = a.onceDateTime();
+      if (at == null) {
+        hasImmediatelyExpired = true;
+        continue;
+      }
+      final epoch = at.millisecondsSinceEpoch ~/ 1000;
+      final isArmedOnStrap = app.isConnected && app.alarmEpoch == epoch;
+      // On a connected strap, wait out the skew grace before expiring the
+      // currently-armed alarm so a slightly slow RTC always fires first.
+      final expireAt = isArmedOnStrap ? at.add(kAlarmSkewGrace) : at;
+      if (!expireAt.isAfter(now) && preserve != epoch) {
+        hasImmediatelyExpired = true;
+      } else if (expireAt.isAfter(now) &&
+          (soonestFireAt == null || expireAt.isBefore(soonestFireAt))) {
+        soonestFireAt = expireAt;
+      }
+    }
+    if (hasImmediatelyExpired) {
+      _onceExpiryTimer?.cancel();
+      _onceExpiryTimer = null;
+      _scheduledExpiryAt = null;
+      if (_expiryInFlight) {
+        // seen mid-pass: run again when it finishes, nothing else will notify
+        _expiryPending = true;
+      } else {
+        WidgetsBinding.instance.addPostFrameCallback((_) => _triggerOnceExpiry());
+      }
+      return;
+    }
+    if (soonestFireAt == _scheduledExpiryAt) return;
+    _onceExpiryTimer?.cancel();
+    _scheduledExpiryAt = soonestFireAt;
+    if (soonestFireAt == null) return;
+    _onceExpiryTimer = Timer(
+      soonestFireAt.difference(now) + Motion.tick,
+      () {
+        if (!mounted) return;
+        _scheduledExpiryAt = null;
+        _triggerOnceExpiry();
+      },
+    );
+  }
+
+  @override
+  void dispose() {
+    _onceExpiryTimer?.cancel();
+    _expiryRetryTimer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext c) {
+    final app = c.watch<AppState>();
+    _syncOnceExpiryTimer(app);
+    final (armedAt, state) = alarmArmOf(app);
+    final l = AppLocalizations.of(c);
+    final notOnBand = l?.alarmSavedNotOnBand ??
+        "Saved, but the band hasn't taken it yet — it's sent again on the next sync";
+    Future<void> onBand(Future<bool> write) async {
+      if (!await write) throw Exception(notOnBand);
+    }
+    return AlarmScreenView(
+      armedAt: armedAt,
+      state: state,
+      firedAt: app.alarmFiredAt,
+      connected: app.isConnected,
+      alarms: app.alarms,
+      onSaveAlarm: (alarm) => onBand(app.saveAlarm(alarm)),
+      onToggleAlarm: (id, enabled) => onBand(app.toggleAlarm(id, enabled)),
+      onDeleteAlarm: (id) => onBand(app.deleteAlarm(id)),
+      onDisableAll: () => onBand(app.disableAllAlarms()),
+      onTest: app.testAlarmBuzz,
+      backToSleep: app.backToSleepEnabled,
+      onToggleBackToSleep: () async =>
+          app.setBackToSleepEnabled(!app.backToSleepEnabled),
+    );
+  }
+}
+
+class AlarmScreenView extends StatelessWidget {
+  final DateTime? armedAt;
+  final AlarmArmState state;
+  final bool connected;
+
+  /// When the band last fired the alarm, shown for the rest of that day.
+  final DateTime? firedAt;
+
+  /// Injectable clock. "Tomorrow" vs "Later today" is relative, so tests pin
+  /// this for deterministic output.
+  final DateTime? now;
+
+  /// Unified list of recurring and one-time alarms, sorted by time of day.
+  final List<AlarmItem> alarms;
+
+  final Future<void> Function(AlarmItem alarm)? onSaveAlarm;
+  final Future<void> Function(String id, bool enabled)? onToggleAlarm;
+  final Future<void> Function(String id)? onDeleteAlarm;
+  final Future<void> Function()? onDisableAll;
+  final Future<void> Function()? onTest;
+
+  /// Re-buzz if the heart rate settles back to sleep after the alarm fired.
+  final bool backToSleep;
+  final Future<void> Function()? onToggleBackToSleep;
+
+  const AlarmScreenView({
+    super.key,
+    this.armedAt,
+    this.state = AlarmArmState.none,
+    this.connected = false,
+    this.firedAt,
+    this.now,
+    this.alarms = const [],
+    this.onSaveAlarm,
+    this.onToggleAlarm,
+    this.onDeleteAlarm,
+    this.onDisableAll,
+    this.onTest,
+    this.backToSleep = false,
+    this.onToggleBackToSleep,
+  });
+
+  @override
+  Widget build(BuildContext c) => RelayGlass.page(c, _content, enabled: kRelayBevel);
+
+  Widget _content(BuildContext c) {
+    final p = P.of(c);
+    final l = AppLocalizations.of(c);
+    final currentNow = now ?? clock.now();
+    final at = armedAt;
+    final fired = firedAt;
+    final anyEnabled = alarms.any((a) => a.enabled);
+    final armedLabel = labelForArmedAlarm(at, alarms);
+    final showSameDayNote = hasMultipleAlarmsSameDay(alarms, currentNow);
+    final savedList = kRelayBevel && alarms.isNotEmpty;
+    return Scaffold(
+      backgroundColor: p.bg,
+      body: SafeArea(
+        bottom: false,
+        child: Column(children: [
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: S.x4),
+            child: NavBar(
+              savedList ? l?.alarmListGroup ?? 'Alarms' : l?.alarmNavTitle ?? 'Alarm',
+              trailing: savedList ? null : Pressable(
+                semanticLabel: l?.alarmNewTitle ?? 'New alarm',
+                onTap: () => _openEditor(c, null, currentNow),
+                child: Icon(
+                  LucideIcons.plus,
+                  size: 22,
+                  color: p is RelayInk ? p.hot : p.on(C.domSleep),
+                ),
+              ),
+            ),
+          ),
+          Expanded(
+            child: ListView(
+              padding: EdgeInsets.fromLTRB(S.x4, 0, S.x4, S.x10 + MediaQuery.paddingOf(c).bottom),
+              children: [
+                Text(
+                  l?.alarmNavSub ?? 'Wakes you on the band, not the phone',
+                  style: F.over.copyWith(color: p.ink3),
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: S.x3),
+                if (fired != null &&
+                    calendarDaysBetween(fired, currentNow) == 0) ...[
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Pill(
+                      l?.alarmFiredAt(_hhmm(fired)) ??
+                          'Fired at ${_hhmm(fired)}',
+                      C.green,
+                      icon: LucideIcons.alarmClockCheck,
+                    ),
+                  ),
+                  const SizedBox(height: S.x3),
+                ],
+                if (at != null) ...[
+                  Surface(
+                    pad: EdgeInsets.symmetric(
+                      horizontal: bigText(c) ? S.x2 : S.x4,
+                      vertical: S.x4,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          _dayAndTime(c, at),
+                          style: F.n48.copyWith(color: p.ink),
+                        ),
+                        Text(
+                          armedLabel != null
+                              ? '${_whichDay(c, at, currentNow)} · $armedLabel'
+                              : _whichDay(c, at, currentNow),
+                          style: F.cap.copyWith(color: p.ink2),
+                        ),
+                        const SizedBox(height: S.x3),
+                        Pill(
+                          _localizedStateLabel(c, state),
+                          _stateColor(state),
+                          icon: _stateIcon(state),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (_stateDetail(c, state) case final detail?) ...[
+                    const SizedBox(height: S.x3),
+                    StatusCard(
+                      _stateHeadline(c, state),
+                      detail,
+                      icon: _stateIcon(state),
+                    ),
+                  ],
+                  const SizedBox(height: S.x4),
+                ],
+                if (!connected) ...[
+                  StatusCard(
+                    l?.alarmNotConnectedTitle ?? 'The band is not connected',
+                    l?.alarmNotConnectedOfflineBody ??
+                        'Changes save now and sync when the band reconnects. Testing the buzz needs a live connection.',
+                    icon: LucideIcons.bluetoothOff,
+                  ),
+                  const SizedBox(height: S.x4),
+                ],
+                _alarmSection(
+                  c,
+                  currentNow,
+                  alarms.isEmpty
+                      ? Surface(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Text(
+                                l?.alarmEmptyBody ??
+                                    'Add a recurring schedule for chosen days, or a one-time alarm.',
+                                style: F.body.copyWith(color: p.ink2),
+                              ),
+                              const SizedBox(height: S.x4),
+                              BigButton(
+                                l?.alarmAdd ?? 'Add alarm',
+                                icon: LucideIcons.plus,
+                                color: C.domSleep,
+                                onTap: () => _openEditor(c, null, currentNow),
+                              ),
+                            ],
+                          ),
+                        )
+                      : Surface(
+                          color: kRelayBevel ? p.bg : null,
+                          elevation: kRelayBevel ? 0 : 1,
+                          pad: EdgeInsets.symmetric(horizontal: kRelayBevel ? S.x1 : S.x4),
+                          child: Column(children: [
+                            for (var i = 0; i < alarms.length; i++) ...[
+                              _AlarmRow(
+                                alarm: alarms[i],
+                                now: currentNow,
+                                onEdit: () =>
+                                    _openEditor(c, alarms[i], currentNow),
+                                onToggle: () => _run(
+                                  c,
+                                  onToggleAlarm == null
+                                      ? null
+                                      : () => onToggleAlarm!(
+                                            alarms[i].id,
+                                            !alarms[i].enabled,
+                                          ),
+                                  null,
+                                ),
+                                onDelete: onDeleteAlarm == null
+                                    ? null
+                                    : () => _run(
+                                          c,
+                                          () => onDeleteAlarm!(alarms[i].id),
+                                          null,
+                                        ),
+                              ),
+                              if (i < alarms.length - 1)
+                                Divider(color: p.line, height: 1),
+                            ],
+                          ]),
+                        ),
+                ),
+                if (showSameDayNote) ...[
+                  const SizedBox(height: S.x2),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: S.x1),
+                    child: Text(
+                      l?.alarmSameDayNote ??
+                          'The band holds one alarm at a time. Back-to-back alarms need the phone connected between them to arm the next one.',
+                      style: F.cap.copyWith(color: p.ink3),
+                    ),
+                  ),
+                ],
+                if (anyEnabled) ...[
+                  const SizedBox(height: S.x4),
+                  Surface(
+                    pad: const EdgeInsets.symmetric(horizontal: S.x4),
+                    child: SetRow(
+                      LucideIcons.bellRing,
+                      C.orange,
+                      l?.alarmBackToSleepTitle ??
+                          'Buzz again if my heart rate drops back to sleep level',
+                      sub: l?.alarmBackToSleepSub ??
+                          'Needs the app running and the band connected.',
+                      toggle: backToSleep,
+                      chevron: false,
+                      onTap: () => _run(c, onToggleBackToSleep, null),
+                    ),
+                  ),
+                ],
+                if (connected && at != null) ...[
+                  const SizedBox(height: S.x4),
+                  BigButton(
+                    l?.alarmTestTheBuzz ?? 'Test the buzz',
+                    icon: LucideIcons.vibrate,
+                    color: C.blue,
+                    soft: true,
+                    onTap: () => _run(
+                      c,
+                      onTest,
+                      l?.alarmBuzzingTheBand ?? 'Buzz sent to the band',
+                    ),
+                  ),
+                ],
+                if (at != null || anyEnabled) ...[
+                  const SizedBox(height: S.x3),
+                  BigButton(
+                    l?.alarmTurnOffAll ?? 'Turn off all alarms',
+                    icon: LucideIcons.bellOff,
+                    color: C.red,
+                    soft: true,
+                    onTap: () => _run(
+                      c,
+                      onDisableAll,
+                      l?.alarmAllTurnedOff ?? 'All alarms turned off',
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ]),
+      ),
+    );
+  }
+
+  Widget _alarmSection(BuildContext c, DateTime currentNow, Widget child) {
+    final l = AppLocalizations.of(c);
+    final title = l?.alarmListGroup ?? 'Alarms';
+    if (alarms.isEmpty) return Section(title, child);
+
+    // Section limits the action to half a row. Let it move below the title.
+    final p = P.of(c);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(S.x1, S.x5, S.x1, S.x2),
+          child: OverflowBar(
+            alignment: kRelayBevel ? MainAxisAlignment.end : MainAxisAlignment.spaceBetween,
+            overflowAlignment: OverflowBarAlignment.start,
+            spacing: S.x2,
+            children: [
+              if (!kRelayBevel)
+                Semantics(
+                  header: true,
+                  child: Text(title, style: F.head.copyWith(color: p.ink)),
+                ),
+              Semantics(
+                container: true,
+                child: Pressable(
+                  onTap: () => _openEditor(c, null, currentNow),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: S.x2),
+                    child: Text(
+                      l?.alarmAdd ?? 'Add alarm',
+                      style: F.cap.copyWith(
+                        color: p is RelayInk ? p.hot : p.on(C.blue),
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        child,
+      ],
+    );
+  }
+
+  Future<void> _openEditor(
+    BuildContext c,
+    AlarmItem? existing,
+    DateTime currentNow,
+  ) async {
+    final p = P.of(c);
+    final l = AppLocalizations.of(c);
+    final result = await showModalBottomSheet<_AlarmEditorResult>(
+      context: c,
+      backgroundColor: p.bg,
+      showDragHandle: true,
+      isScrollControlled: true,
+      useSafeArea: true,
+      sheetAnimationStyle: sheetMotion(c),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(R.xxl)),
+      ),
+      builder: (_) => _AlarmEditorSheet(
+        existing: existing,
+        nowProvider: now != null ? () => now! : clock.now,
+      ),
+    );
+    if (result == null || !c.mounted) return;
+    if (result.delete && existing != null) {
+      await _run(
+        c,
+        onDeleteAlarm == null ? null : () => onDeleteAlarm!(existing.id),
+        null,
+      );
+      return;
+    }
+    final alarm = result.alarm;
+    if (alarm == null) return;
+    await _run(
+      c,
+      onSaveAlarm == null ? null : () => onSaveAlarm!(alarm),
+      l?.alarmSentToBand ?? 'Alarm sent to the band',
+    );
+  }
+
+  /// Run a band/schedule write and report what happened.
+  static Future<void> _run(
+      BuildContext c, Future<void> Function()? action, String? ok) async {
+    if (action == null) return;
+    try {
+      await action();
+      if (c.mounted && ok != null) _say(c, ok);
+    } catch (e) {
+      if (c.mounted) _say(c, '$e'.replaceFirst('Exception: ', ''));
+    }
+  }
+
+  static void _say(BuildContext c, String msg, {SnackBarAction? action}) {
+    final messenger = ScaffoldMessenger.of(c);
+    if (ModalRoute.of(c)?.isCurrent ?? true) messenger.clearSnackBars();
+    messenger.showSnackBar(SnackBar(content: Text(msg), action: action));
+  }
+
+  static String _hhmm(DateTime d) => _hhmmOf(d.hour, d.minute);
+
+  static String _hhmmOf(int hour, int minute) => formatClock(hour, minute);
+
+  /// "Tue 07:30" — the weekday plus the time, both from the ARMED instant.
+  static String _dayAndTime(BuildContext c, DateTime at) =>
+      '${weekdayShortName(at.weekday, AppLocalizations.of(c))} ${_hhmm(at)}';
+
+  static String _whichDay(BuildContext c, DateTime d, DateTime now) {
+    final l = AppLocalizations.of(c);
+    final days = calendarDaysBetween(now, d);
+    if (days < 0 || !d.isAfter(now)) {
+      return l?.alarmInThePast ??
+          'In the past — it has already fired or been missed';
+    }
+    if (days == 0) return l?.alarmLaterToday ?? 'Later today';
+    if (days == 1) return l?.alarmTomorrow ?? 'Tomorrow';
+    return l?.alarmInDays(days) ?? 'In $days days';
+  }
+
+  /// Human-readable summary of an alarm's schedule: "Every day", "Weekdays",
+  /// "Weekends", "Mon, Wed, Fri", or "One-time · Wed, Dec 24".
+  static String _scheduleSummary(
+    BuildContext c,
+    AlarmItem alarm,
+    DateTime now,
+  ) {
+    final l = AppLocalizations.of(c);
+    if (alarm.isRecurring) {
+      return _daysSummary(c, alarm.weekdays, qualifyCustom: true);
+    }
+    final oneTime = l?.alarmTypeOneTime ?? 'One-time';
+    final day = parseLocalDateLabel(alarm.onceDate);
+    if (day == null) return oneTime;
+    final at = alarm.onceDateTime();
+    if (!alarm.enabled && at != null && !at.isAfter(now)) return oneTime;
+    final diff = calendarDaysBetween(now, day);
+    if (diff == 0) return '$oneTime · ${l?.alarmToday ?? 'Today'}';
+    if (diff == 1) return '$oneTime · ${l?.alarmTomorrow ?? 'Tomorrow'}';
+    if (diff > 1) return '$oneTime · ${_shortDate(c, day)}';
+    return oneTime;
+  }
+
+  static String _daysSummary(BuildContext c, List<int> days,
+      {bool qualifyCustom = false}) {
+    final l = AppLocalizations.of(c);
+    final set = days.toSet();
+    if (set.length == 7) return l?.wellnessEveryDay ?? 'Every day';
+    if (set.length == 5 && !set.contains(6) && !set.contains(7)) {
+      return l?.wellnessWeekdays ?? 'Weekdays';
+    }
+    if (set.length == 2 && set.contains(6) && set.contains(7)) {
+      return l?.wellnessWeekends ?? 'Weekends';
+    }
+    final sorted = set.toList()..sort();
+    final joined = [for (final d in sorted) weekdayShortName(d, l)].join(', ');
+    if (!qualifyCustom) return joined;
+    return '${l?.alarmTypeRecurring ?? 'Recurring'} · $joined';
+  }
+
+  static String _shortDate(BuildContext c, DateTime d) =>
+      DateFormat.MMMEd(Localizations.localeOf(c).toString()).format(d);
+
+  // Kept context-free and @visibleForTesting: the arm-state contract this
+  // guards ("only `confirmed` may claim it") is tested without a widget tree.
+  @visibleForTesting
+  static String stateLabel(AlarmArmState s) => switch (s) {
+        AlarmArmState.confirmed => 'Confirmed',
+        AlarmArmState.pending => 'Waiting',
+        AlarmArmState.unknown => 'Not confirmed',
+        AlarmArmState.none => 'Not set',
+      };
+
+  static String _localizedStateLabel(BuildContext c, AlarmArmState s) {
+    final l = AppLocalizations.of(c);
+    return switch (s) {
+      AlarmArmState.confirmed => l?.alarmStateConfirmed ?? 'Confirmed',
+      AlarmArmState.pending => l?.alarmStateWaiting ?? 'Waiting',
+      AlarmArmState.unknown => l?.alarmStateNotConfirmed ?? 'Not confirmed',
+      AlarmArmState.none => l?.alarmStateNotSet ?? 'Not set',
+    };
+  }
+
+  static Color _stateColor(AlarmArmState s) => switch (s) {
+        AlarmArmState.confirmed => C.green,
+        AlarmArmState.pending => C.blue,
+        AlarmArmState.unknown => C.orange,
+        AlarmArmState.none => C.blue,
+      };
+
+  static IconData _stateIcon(AlarmArmState s) => switch (s) {
+        AlarmArmState.confirmed => LucideIcons.badgeCheck,
+        AlarmArmState.pending => LucideIcons.loader,
+        AlarmArmState.unknown => LucideIcons.circleHelp,
+        AlarmArmState.none => LucideIcons.alarmClock,
+      };
+
+  static String _stateHeadline(BuildContext c, AlarmArmState s) {
+    final l = AppLocalizations.of(c);
+    return switch (s) {
+      AlarmArmState.confirmed =>
+        l?.alarmHeadlineConfirmed ?? 'The band has this alarm',
+      AlarmArmState.pending =>
+        l?.alarmHeadlinePending ?? 'Sent — waiting for the band to confirm',
+      AlarmArmState.unknown =>
+        l?.alarmHeadlineUnknown ?? 'We cannot tell whether this will fire',
+      AlarmArmState.none => l?.alarmHeadlineNone ?? 'No alarm is set',
+    };
+  }
+
+  static String? _stateDetail(BuildContext c, AlarmArmState s) {
+    final l = AppLocalizations.of(c);
+    return switch (s) {
+      AlarmArmState.confirmed => l?.alarmDetailConfirmed ??
+          'The band reported that it latched the alarm.',
+      AlarmArmState.pending => l?.alarmDetailPending ??
+          'The write reached the band. Its confirmation usually arrives within '
+              'a few seconds.',
+      AlarmArmState.unknown => l?.alarmDetailUnknown ??
+          'This is the time the app last sent, but the band never confirmed it. Set it again while connected if you need to be sure.',
+      AlarmArmState.none => null,
+    };
+  }
+}
+
+Future<bool> _confirmAlarmRemoval(BuildContext context) {
+  final l = AppLocalizations.of(context);
+  return confirmRemove(
+    context,
+    title: l?.alarmOnceRemoveTitle ?? 'Remove this alarm?',
+    body: l?.relayAlarmRemoveWarning ??
+        'The band may still buzz until it syncs with your phone.',
+    remove: l?.voiceCuesRemove ?? 'Remove',
+    keep: l?.voiceCuesKeep ?? 'Keep it',
+  );
+}
+
+class _AlarmRow extends StatelessWidget {
+  final AlarmItem alarm;
+  final DateTime now;
+  final VoidCallback onEdit;
+  final VoidCallback onToggle;
+  final Future<void> Function()? onDelete;
+
+  const _AlarmRow({
+    required this.alarm,
+    required this.now,
+    required this.onEdit,
+    required this.onToggle,
+    this.onDelete,
+  });
+
+  @override
+  Widget build(BuildContext c) {
+    final occurrence = kRelayBevel && alarm.enabled && alarm.isRecurring &&
+        alarm.smartWindowMinutes > 0 ? alarm.nextOccurrence(now) : null;
+    if (occurrence == null) return _content(c);
+    // This is the saved schedule, not a claim that the strap confirmed it.
+    final start = DateTime.fromMillisecondsSinceEpoch(
+      occurrence.millisecondsSinceEpoch - alarm.smartWindowMinutes * Duration.millisecondsPerMinute,
+    );
+    final p = RelayGlass.of(c);
+    final from = AlarmScreenView._hhmm(start);
+    final until = AlarmScreenView._hhmm(occurrence);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: S.x3),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        SignalSky(dawn: true, child: Builder(builder: _content)),
+        const SizedBox(height: S.x3),
+        Semantics(
+          container: true,
+          label: '$from – $until',
+          excludeSemantics: true,
+          child: bigText(c)
+              ? Text('$from – $until', style: F.body.copyWith(color: p.ink))
+              : Row(children: [
+                  Text(from, style: F.cap.copyWith(color: p.ink)),
+                  Expanded(child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: S.x2),
+                    child: CustomPaint(size: const Size(double.infinity, 28), painter: _WindowTicks(p.hot)),
+                  )),
+                  Text(until, style: F.cap.copyWith(color: p.ink)),
+                ]),
+        ),
+      ]),
+    );
+  }
+
+  Widget _content(BuildContext c) {
+    final p = P.of(c);
+    final l = AppLocalizations.of(c);
+    final timeText = AlarmScreenView._hhmmOf(alarm.hour, alarm.minute);
+    final schedule = AlarmScreenView._scheduleSummary(c, alarm, now);
+    final label = alarm.label.trim();
+    final sub = label.isEmpty ? schedule : '$label · $schedule';
+    final stateWord = alarm.enabled
+        ? (l?.stateOn ?? 'On')
+        : (l?.stateOff ?? 'Off');
+    final row = Padding(
+      padding: const EdgeInsets.symmetric(vertical: S.x3 + 2),
+      child: Row(
+        crossAxisAlignment: kRelayBevel && alarm.enabled && alarm.isRecurring &&
+            alarm.smartWindowMinutes > 0 ? CrossAxisAlignment.end : CrossAxisAlignment.center,
+        children: [
+          Expanded(
+            child: Pressable(
+              semanticLabel: '$timeText. $sub',
+              onTap: onEdit,
+              // Fill the Expanded width so Pressable's internal Center align
+              // never floats narrower rows toward the middle of the card.
+              child: SizedBox(
+                width: double.infinity,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      timeText,
+                      style: (kRelayBevel && !bigText(c) ? F.n48 : F.n34).copyWith(
+                        color: alarm.enabled ? p.ink : p.ink3,
+                        fontWeight: kRelayBevel ? FontWeight.w400 : null,
+                      ),
+                    ),
+                    const SizedBox(height: S.x1),
+                    Text.rich(
+                      TextSpan(
+                        children: [
+                          if (label.isNotEmpty) ...[
+                            TextSpan(
+                              text: label,
+                              style: F.cap.copyWith(
+                                color: alarm.enabled ? p.ink : p.ink3,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            TextSpan(
+                              text: ' · ',
+                              style: F.cap.copyWith(color: p.ink3),
+                            ),
+                          ],
+                          TextSpan(
+                            text: schedule,
+                            style: F.cap.copyWith(
+                              color: alarm.enabled ? p.ink2 : p.ink3,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (alarm.smartWindowMinutes > 0) ...[
+                      const SizedBox(height: S.x1),
+                      Text(
+                        l?.alarmSmartWakeTag(alarm.smartWindowMinutes) ??
+                            'Smart wake · ${alarm.smartWindowMinutes} min',
+                        style: F.over.copyWith(
+                          color: alarm.enabled ? p.on(kRelayBevel ? RelayInk.amber : C.purple) : p.ink3,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: S.x3),
+          Pressable(
+            semanticLabel: '$timeText · $stateWord',
+            onTap: onToggle,
+            child: OnOffSwitch(on: alarm.enabled),
+          ),
+        ],
+      ),
+    );
+    if (onDelete == null) return row;
+    return Dismissible(
+      key: ValueKey('alarm_row_${alarm.id}'),
+      direction: DismissDirection.endToStart,
+      // Await the async delete inside confirmDismiss and return false so the
+      // refreshed alarms list unmounts the row cleanly on success — and on
+      // failure or offline save the row never triggers Flutter's "dismissed
+      // Dismissible still in tree" assertion.
+      confirmDismiss: (_) async {
+        final ok = await _confirmAlarmRemoval(c);
+        if (!ok || !c.mounted) return false;
+        await onDelete!();
+        return false;
+      },
+      background: Container(
+        alignment: Alignment.centerRight,
+        padding: const EdgeInsets.symmetric(horizontal: S.x4),
+        decoration: BoxDecoration(
+          color: p.wash(C.red),
+          borderRadius: R.rMd,
+        ),
+        child: Icon(LucideIcons.trash2, size: 18, color: p.on(C.red)),
+      ),
+      child: row,
+    );
+  }
+}
+
+class _WindowTicks extends CustomPainter {
+  const _WindowTicks(this.color);
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final pen = Paint()..strokeWidth = 2..strokeCap = StrokeCap.round;
+    for (var i = 0; i <= 30; i++) {
+      final x = size.width * i / 30;
+      final major = i % 5 == 0;
+      canvas.drawLine(Offset(x, major ? 2 : size.height * .55), Offset(x, size.height - 2),
+          pen..color = color.withValues(alpha: major ? 1 : .45));
+    }
+  }
+
+  @override
+  bool shouldRepaint(_WindowTicks old) => old.color != color;
+}
+
+class _AlarmEditorResult {
+  final AlarmItem? alarm;
+  final bool delete;
+  const _AlarmEditorResult.save(this.alarm) : delete = false;
+  const _AlarmEditorResult.delete()
+      : alarm = null,
+        delete = true;
+}
+
+class _AlarmEditorSheet extends StatefulWidget {
+  final AlarmItem? existing;
+  final DateTime Function() nowProvider;
+
+  const _AlarmEditorSheet({
+    required this.existing,
+    required this.nowProvider,
+  });
+
+  @override
+  State<_AlarmEditorSheet> createState() => _AlarmEditorSheetState();
+}
+
+class _AlarmEditorSheetState extends State<_AlarmEditorSheet> {
+  late int _hour;
+  late int _minute;
+  late Set<int> _days;
+  late DateTime _onceDate;
+  bool _datePickedExplicitly = false;
+  late int _smartWindow;
+  late final TextEditingController _labelCtrl;
+  String? _error;
+
+  bool get _isRecurring => _days.isNotEmpty;
+
+  @override
+  void initState() {
+    super.initState();
+    final e = widget.existing;
+    final now = widget.nowProvider();
+    _hour = e?.hour ?? defaultAlarmHour;
+    _minute = e?.minute ?? defaultAlarmMinute;
+    if (e == null) {
+      // Default new alarms to recurring weekdays — one tap on Save for the
+      // most common setup, or tap One-time / day circles to customize.
+      _days = {1, 2, 3, 4, 5};
+      _onceDate = parseLocalDateLabel(nextOnceDateForTime(_hour, _minute, now))!;
+    } else if (e.isRecurring) {
+      _days = e.weekdays.toSet();
+      _onceDate = parseLocalDateLabel(nextOnceDateForTime(_hour, _minute, now))!;
+    } else {
+      _days = {};
+      final parsed = parseLocalDateLabel(e.onceDate);
+      final at = e.onceDateTime();
+      if (parsed != null && at != null && at.isAfter(now)) {
+        _onceDate = parsed;
+        _datePickedExplicitly = true;
+      } else {
+        _onceDate =
+            parseLocalDateLabel(nextOnceDateForTime(_hour, _minute, now))!;
+      }
+    }
+    _smartWindow = e?.smartWindowMinutes ?? 0;
+    _labelCtrl = TextEditingController(text: e?.label ?? '');
+  }
+
+  @override
+  void dispose() {
+    _labelCtrl.dispose();
+    super.dispose();
+  }
+
+  void _onWheelTimeChanged(DateTime dt) {
+    final now = widget.nowProvider();
+    setState(() {
+      _hour = dt.hour;
+      _minute = dt.minute;
+      _error = null;
+      if (!_datePickedExplicitly) {
+        _onceDate =
+            parseLocalDateLabel(nextOnceDateForTime(_hour, _minute, now))!;
+      }
+    });
+  }
+
+  Future<void> _pickDate() async {
+    final p = P.of(context);
+    final now = widget.nowProvider();
+    final today = DateTime(now.year, now.month, now.day);
+    final lastDate = DateTime(today.year, today.month, today.day + 365);
+    final initial = _onceDate.isBefore(today)
+        ? today
+        : (_onceDate.isAfter(lastDate) ? lastDate : _onceDate);
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: today,
+      lastDate: lastDate,
+      builder: (ctx, child) => Theme(
+        data: Theme.of(ctx).copyWith(
+          colorScheme: Theme.of(ctx).colorScheme.copyWith(
+                primary: p.fill(C.domSleep),
+                onPrimary: p.inkOnFill,
+                surface: p.card,
+                onSurface: p.ink,
+              ),
+          datePickerTheme: Theme.of(ctx).datePickerTheme.copyWith(
+                dayBackgroundColor: WidgetStateProperty.resolveWith<Color?>(
+                    (states) => states.contains(WidgetState.selected)
+                        ? p.fill(C.domSleep)
+                        : null),
+                todayForegroundColor: WidgetStateColor.resolveWith((states) =>
+                    states.contains(WidgetState.selected)
+                        ? p.inkOnFill
+                        : p.on(C.domSleep)),
+                todayBorder: BorderSide(color: p.on(C.domSleep)),
+                confirmButtonStyle:
+                    TextButton.styleFrom(foregroundColor: p.on(C.domSleep)),
+              ),
+        ),
+        child: child!,
+      ),
+    );
+    if (picked == null || !mounted) return;
+    setState(() {
+      _onceDate = DateTime(picked.year, picked.month, picked.day);
+      _datePickedExplicitly = true;
+      _error = null;
+    });
+  }
+
+  void _save() {
+    final l = AppLocalizations.of(context);
+    final enabled = widget.existing?.enabled ?? true;
+    final now = widget.nowProvider();
+    if (enabled && !_isRecurring) {
+      final at = DateTime(
+        _onceDate.year,
+        _onceDate.month,
+        _onceDate.day,
+        _hour,
+        _minute,
+      );
+      if (!at.isAfter(now)) {
+        setState(() {
+          _error = l?.alarmOncePast ?? 'Pick a time that is still ahead';
+        });
+        return;
+      }
+    }
+    final mask = _isRecurring ? alarmMaskFromDays(_days) : kAlarmOneTime;
+    final saved = AlarmItem(
+      id: widget.existing?.id ?? '',
+      hour: _hour,
+      minute: _minute,
+      weekdaysMask: mask,
+      onceDate: _isRecurring ? null : dayLabelOf(_onceDate),
+      label: _labelCtrl.text.trim(),
+      enabled: enabled,
+      smartWindowMinutes: _isRecurring ? _smartWindow : 0,
+    );
+    Navigator.of(context).pop(_AlarmEditorResult.save(saved));
+  }
+
+  Future<void> _delete() async {
+    final ok = await _confirmAlarmRemoval(context);
+    if (!ok || !mounted) return;
+    Navigator.of(context).pop(const _AlarmEditorResult.delete());
+  }
+
+  @override
+  Widget build(BuildContext c) => RelayGlass.page(c, _content, enabled: kRelayBevel);
+
+  Widget _content(BuildContext c) {
+    final p = P.of(c);
+    final l = AppLocalizations.of(c);
+    final insets = MediaQuery.viewInsetsOf(c);
+    final isEdit = widget.existing != null;
+    final onceLabel = () {
+      final diff = calendarDaysBetween(widget.nowProvider(), _onceDate);
+      final formatted = AlarmScreenView._shortDate(c, _onceDate);
+      if (diff == 0) return '${l?.alarmToday ?? 'Today'} · $formatted';
+      if (diff == 1) return '${l?.alarmTomorrow ?? 'Tomorrow'} · $formatted';
+      return formatted;
+    }();
+    final isRecurring = _isRecurring;
+    final isWeekdays =
+        _days.length == 5 && !_days.contains(6) && !_days.contains(7);
+    final isWeekends =
+        _days.length == 2 && _days.contains(6) && _days.contains(7);
+    final isEveryDay = _days.length == 7;
+    final repeatSummary = isRecurring
+        ? AlarmScreenView._daysSummary(c, _days.toList())
+        : (l?.alarmTypeOneTime ?? 'One-time');
+
+    Widget weekdayButton(int day) {
+      final selected = isRecurring && _days.contains(day);
+      final name = weekdayShortName(day, l);
+      return Semantics(
+        selected: selected,
+        child: Pressable(
+          semanticLabel: name,
+          onTap: () => setState(() {
+            _days.contains(day) ? _days.remove(day) : _days.add(day);
+            _error = null;
+          }),
+          child: ExcludeSemantics(
+            child: Container(
+              width: bigText(c) ? S.tap : 36,
+              height: bigText(c) ? S.tap : 36,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: selected ? p.fill(C.domSleep) : p.card2,
+              ),
+              child: Text(
+                name.characters.first,
+                style: F.cap.copyWith(
+                  color: selected ? p.inkOnFill : p.ink2,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    Widget presetPill({
+      required String text,
+      required bool selected,
+      required VoidCallback onTap,
+    }) {
+      return Semantics(
+        selected: selected,
+        child: Pressable(
+          semanticLabel: text,
+          onTap: onTap,
+          child: Container(
+            padding: const EdgeInsets.symmetric(
+              horizontal: S.x2 + 2,
+              vertical: S.x1 + 2,
+            ),
+            decoration: BoxDecoration(
+              color: selected ? p.wash(C.domSleep) : p.card2,
+              borderRadius: R.rPill,
+            ),
+            child: Text(
+              text,
+              style: F.cap.copyWith(
+                color: selected ? p.on(C.domSleep) : p.ink2,
+                fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: EdgeInsets.only(bottom: insets.bottom),
+      child: SafeArea(
+        top: false,
+        child: SingleChildScrollView(
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          padding: const EdgeInsets.fromLTRB(S.x4, 0, S.x4, S.x5),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+            // Apple Clock header bar: Cancel · Title · Save.
+            OverflowBar(
+              alignment: MainAxisAlignment.spaceBetween,
+              overflowAlignment: OverflowBarAlignment.center,
+              spacing: S.x2,
+              children: [
+                Pressable(
+                  onTap: () => Navigator.of(c).pop(),
+                  child: Text(
+                    l?.actionCancel ?? 'Cancel',
+                    style: F.body.copyWith(color: p.ink2),
+                  ),
+                ),
+                Text(
+                  isEdit
+                      ? (l?.alarmEditTitle ?? 'Edit alarm')
+                      : (l?.alarmNewTitle ?? 'New alarm'),
+                  textAlign: TextAlign.center,
+                  style: F.head.copyWith(color: p.ink),
+                ),
+                Pressable(
+                  onTap: _save,
+                  child: Text(
+                    l?.actionSave ?? 'Save',
+                    style: F.body.copyWith(
+                      color: p.on(C.domSleep),
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: S.x2),
+            // Borderless Apple-style wheel directly on the sheet background
+            // with full vertical room so top/bottom numbers fade naturally.
+            SizedBox(
+              height: 188,
+              child: CupertinoTheme(
+                data: CupertinoThemeData(
+                  brightness: Theme.of(c).brightness,
+                  textTheme: CupertinoTextThemeData(
+                    dateTimePickerTextStyle: F.n24.copyWith(
+                      color: p.ink,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+                child: CupertinoDatePicker(
+                  mode: CupertinoDatePickerMode.time,
+                  use24hFormat: use24HourClock,
+                  // Fixed non-DST date for the time-only wheel so a DST
+                  // spring-forward day in `_onceDate` never normalizes 02:30 to
+                  // 03:30 on display while `_hour` remains 2.
+                  initialDateTime: DateTime(2000, 1, 15, _hour, _minute),
+                  onDateTimeChanged: _onWheelTimeChanged,
+                ),
+              ),
+            ),
+            const SizedBox(height: S.x3),
+            // One single grouped inset card (Apple Clock style):
+            // Repeat/days · Date (when one-time) · Label · Smart wake window.
+            Surface(
+              pad: const EdgeInsets.symmetric(horizontal: S.x4),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: S.x3),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Wrap(
+                          alignment: WrapAlignment.spaceBetween,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          spacing: S.x2,
+                          children: [
+                            Text(
+                              l?.alarmTypeRecurring ?? 'Recurring',
+                              style: F.body.copyWith(color: p.ink),
+                            ),
+                            Text(
+                              repeatSummary,
+                              style: F.cap.copyWith(
+                                color: p.on(C.domSleep),
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: S.x3),
+                        LayoutBuilder(builder: (_, box) {
+                          final dayWidth = S.tap + (bigText(c) ? S.x1 : 0);
+                          final columns = box.maxWidth >= 7 * dayWidth ? 7 : 4;
+                          return Wrap(
+                            alignment: WrapAlignment.center,
+                            runSpacing: S.x1,
+                            children: [
+                              for (var d = 1; d <= 7; d++)
+                                SizedBox(
+                                  width: box.maxWidth / columns,
+                                  child: Center(child: weekdayButton(d)),
+                                ),
+                            ],
+                          );
+                        }),
+                        const SizedBox(height: S.x3),
+                        Wrap(
+                          spacing: S.x1 + 2,
+                          runSpacing: S.x2,
+                          children: [
+                            presetPill(
+                              text: l?.alarmTypeOneTime ?? 'One-time',
+                              selected: !isRecurring,
+                              onTap: () => setState(() {
+                                _days.clear();
+                                _error = null;
+                              }),
+                            ),
+                            presetPill(
+                              text: l?.wellnessWeekdays ?? 'Weekdays',
+                              selected: isWeekdays,
+                              onTap: () => setState(() {
+                                _days = {1, 2, 3, 4, 5};
+                                _error = null;
+                              }),
+                            ),
+                            presetPill(
+                              text: l?.wellnessWeekends ?? 'Weekends',
+                              selected: isWeekends,
+                              onTap: () => setState(() {
+                                _days = {6, 7};
+                                _error = null;
+                              }),
+                            ),
+                            presetPill(
+                              text: l?.wellnessEveryDay ?? 'Every day',
+                              selected: isEveryDay,
+                              onTap: () => setState(() {
+                                _days = {1, 2, 3, 4, 5, 6, 7};
+                                _error = null;
+                              }),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (!isRecurring) ...[
+                    Divider(color: p.line, height: 1),
+                    Pressable(
+                      onTap: _pickDate,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: S.x3),
+                        child: Row(
+                          children: [
+                            Text(
+                              l?.alarmDateRowTitle ?? 'Date',
+                              style: F.body.copyWith(color: p.ink),
+                            ),
+                            const SizedBox(width: S.x2),
+                            Expanded(
+                              child: Text(
+                                onceLabel,
+                                textAlign: TextAlign.end,
+                                style: F.body.copyWith(color: p.on(C.domSleep)),
+                              ),
+                            ),
+                            const SizedBox(width: S.x1),
+                            Icon(LucideIcons.chevronRight,
+                                size: 16, color: p.ink3),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                  Divider(color: p.line, height: 1),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: S.x3),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          l?.alarmLabelField ?? 'Label (optional)',
+                          style: F.body.copyWith(color: p.ink),
+                        ),
+                        const SizedBox(height: S.x2),
+                        Container(
+                          constraints: const BoxConstraints(minHeight: S.tap),
+                          alignment: Alignment.centerLeft,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: S.x3,
+                            vertical: S.x2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: p.card2,
+                            borderRadius: R.rMd,
+                          ),
+                          child: Semantics(
+                            label: l?.alarmLabelField ?? 'Label (optional)',
+                            textField: true,
+                            child: TextField(
+                              controller: _labelCtrl,
+                              textCapitalization: TextCapitalization.sentences,
+                              textInputAction: TextInputAction.done,
+                              maxLength: 40,
+                              buildCounter: (_,
+                                      {required currentLength,
+                                      required isFocused,
+                                      required maxLength}) =>
+                                  null,
+                              onTapOutside: (_) => FocusScope.of(c).unfocus(),
+                              style: F.body.copyWith(color: p.ink),
+                              cursorColor: p.on(C.domSleep),
+                              decoration: InputDecoration(
+                                isDense: true,
+                                hintText: l?.alarmLabelHint ??
+                                    'e.g. Work, Gym, Early flight',
+                                hintStyle: F.body.copyWith(color: p.ink3),
+                                border: InputBorder.none,
+                                contentPadding: EdgeInsets.zero,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (isRecurring) ...[
+                    Divider(color: p.line, height: 1),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: S.x3),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Text(
+                            uiText(c, 'Smart wake window'),
+                            style: F.body.copyWith(color: p.ink),
+                          ),
+                          const SizedBox(height: S.x2),
+                          ChoiceTiles<int>(
+                            color: C.purple,
+                            selected: _smartWindow,
+                            options: [
+                              (0, l?.stateOff ?? 'Off'),
+                              (15, l?.focusTimerMinutes(15) ?? '15 min'),
+                              (30, l?.focusTimerMinutes(30) ?? '30 min'),
+                              (45, l?.focusTimerMinutes(45) ?? '45 min'),
+                            ],
+                            onPick: (m) => setState(() => _smartWindow = m),
+                          ),
+                          if (_smartWindow > 0) ...[
+                            const SizedBox(height: S.x2),
+                            Text(
+                              l?.alarmSmartWakeSheetHint ??
+                                  'Buzzes early during light sleep — still fires at the wake time either way.',
+                              style: F.cap.copyWith(color: p.ink3),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            if (_error != null) ...[
+              const SizedBox(height: S.x3),
+              Text(
+                _error!,
+                style: F.cap.copyWith(color: p.on(C.red)),
+              ),
+            ],
+            if (isEdit) ...[
+              const SizedBox(height: S.x4),
+              BigButton(
+                l?.napsDeleteLabel ?? 'Delete',
+                icon: LucideIcons.trash2,
+                color: C.red,
+                soft: true,
+                onTap: _delete,
+              ),
+            ],
+          ],
+        ),
+      ),
+      ),
+    );
+  }
+}

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 60 60">
+  <rect width="60" height="60" fill="#090A0F"/>
+  <!-- SignalMark in lib/ui2/screens/signal.dart, centered for the iOS mask. -->
+  <g transform="translate(8 14)" fill="none" stroke="#FF7866" stroke-width="4.6" stroke-linecap="round">
+    <path d="M3 21 L12 7 Q15 3 18 7 L26 20 Q29 25 32 20 L40 8"/>
+    <path d="M17 16 L24 5 Q26 2 29 4"/>
+    <path d="M5 27 L13 15 Q15 12 17 15 L25 27 Q28 31 31 27 L41 12" stroke-opacity=".52"/>
+  </g>
+</svg>
