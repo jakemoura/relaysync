@@ -6859,6 +6859,7 @@ class AppState extends ChangeNotifier {
         replacingRemoteId: replacing ? existing?.remoteId : null,
         onStarted: () {
           started = true;
+          engine.pairingRemoteId = remoteId;
           if (!replacing) _dashboardCandidateId = remoteId;
         },
         prepare: replacing ? () async {
@@ -6938,6 +6939,8 @@ class AppState extends ChangeNotifier {
         await (debugRetireBandApproval?.call(existing.remoteId) ??
             AccessorySetup.removeBand(existing.remoteId));
       }
+      _replacingBand = false;
+      if (committed && paired?.generation == 'gen5') await oxygen.restoreForSync();
     } catch (error, stack) {
       // PairedDevice.save rolls back its transaction and preference mirror.
       // Only reconnect while the old pairing still owns this attempt.
@@ -6959,11 +6962,15 @@ class AppState extends ChangeNotifier {
         _dashboardOffWrist = null;
       }
       _dashboardCandidateId = null;
+      engine.pairingRemoteId = null;
       _replacingBand = false;
       _pairingInProgress = false;
     }
     if (replacing && committed) _onEngineState(LocalDb.kPrimaryDeviceId, device);
-    if (committed && paired?.generation == 'gen5') await oxygen.restoreForSync();
+    if (committed && paired?.generation == 'gen5' && paired?.remoteId == remoteId &&
+        epoch == _pairingEpoch && !ResetGate.changedSince(resetGen) && !_disposed) {
+      await engine.requestForegroundSync();
+    }
     // Now that there's a band to alert about, ask for notification permission
     // (a natural moment; battery/charging alerts depend on it). Best-effort.
     unawaited(NotificationService.instance.ensurePermission());

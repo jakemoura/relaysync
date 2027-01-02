@@ -17715,6 +17715,22 @@ class LocalDb {
       where: 'state = ?',
       whereArgs: ['running'],
     );
+    // An older pass could finish its job with today's early night still
+    // disputed. Let the normal scheduler retry it even without a new pull.
+    if (!strapActivityOnly) return;
+    final day = todayLabel();
+    final pending = await db.rawQuery('''
+      SELECT 1 FROM day_result r JOIN sleep_session_candidates c USING (day_id, algo_version)
+      WHERE r.day_id = ? AND r.algo_version = ? AND r.finalized = 0
+        AND r.partial = 0 AND r.skipped = 0 AND r.payload_json NOT LIKE $_importedPayloadLike
+        AND instr(r.payload_json, '"health_sleep_disputed":true') > 0
+        AND instr(c.payload_json, '"sleep_source":"auto"') > 0
+        AND NOT EXISTS (SELECT 1 FROM sleep_override WHERE day_id = r.day_id)
+    ''', [day, kAlgoVersion]);
+    if (pending.isNotEmpty &&
+        !DerivationEngine.windowTruncatedByPrune(day, await getCursorInt(kDecodedPrunedBeforeCursor))) {
+      await enqueueDeriveJob(type: 'derive_light', reason: 'disputed_morning');
+    }
   }
 
   static Future<void> enqueueDeriveJob({

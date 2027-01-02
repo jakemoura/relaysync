@@ -1054,6 +1054,15 @@ class _FbpGattOps implements GattBootstrapOps {
 
 class BleEngine {
   OxygenReceiver? oxygenReceiver;
+  // The candidate can reach READY before its primary identity is durable.
+  // A reconnect to the previous band after a failed replacement is not held.
+  String? pairingRemoteId;
+  bool get _awaitingPrimary {
+    final session = _session;
+    return session != null && session.band.isGen5 &&
+        session.device.remoteId.str.toLowerCase() == pairingRemoteId?.toLowerCase();
+  }
+
   final SampleSink onRecord;
   final StateSink onState;
   final LogSink? log;
@@ -3557,7 +3566,7 @@ class BleEngine {
     // client on this band is running; INIT then sends only its non-drain
     // packets, exactly like the clock deferral.
     final foreignLive = _foreignHistoryLive;
-    final drainOnInit = !_deferForClock && !foreignLive;
+    final drainOnInit = !_deferForClock && !foreignLive && !_awaitingPrimary;
     if (_deferForClock) {
       _clockPausedOffloads++;
       _log(
@@ -4659,6 +4668,7 @@ class BleEngine {
     final d = _drain;
     final session = _session;
     if (session?.connected != true || d == null) return false;
+    if (_awaitingPrimary) return false;
     // Terminal `Stuck`: no same-session retry —
     // continuation comes from a later connection, scheduler tick or explicit
     // trigger. Every in-session trigger routes through here — periodic
@@ -4882,10 +4892,26 @@ class BleEngine {
     try {
     for (final frame in session.asm[role]!.feed(chunk)) {
       if (session.band.isGen5 && frame.valid) {
-        session.framed[role] = (session.framed[role] ?? 0) +
+        var consumed = (session.framed[role] ?? 0) +
             session.band.headerLen + frame.inner.length + 4;
+        // Mirror FrameReassembler's inter-record null padding, but only
+        // immediately after a known frame boundary in this notification.
+        final start = session.rx.bytes[role]! - chunk.length;
+        final assembler = session.asm[role]!;
+        if (assembler.lostFrames == 0 && assembler.resyncs == 0) {
+          var offset = consumed - start;
+          while (offset >= 0 && offset < chunk.length && chunk[offset] == 0) {
+            offset++;
+          }
+          consumed = start + offset;
+        }
+        session.framed[role] = consumed;
+        // Independent characteristics may be mid-notification at a marker.
+        // The request and COMPLETE fence ownership; inside that interval
+        // the serialized queue and exact END tally judge complete frames.
         if (session.oxygen != null && frame.decodable &&
             frame.packetType == PacketType.metadata &&
+            parseMetadata(frame.inner)?.sub == SyncMeta.historyComplete &&
             session.asm.keys.any((key) => key != role &&
                 (session.rx.bytes[key] ?? 0) != (session.framed[key] ?? 0))) {
           stopOxygenTransfer();
@@ -7380,6 +7406,9 @@ class BleEngine {
     // send a result or an abort on behalf of a task that is over.
     if (_historyTaskGen != taskGen) return;
 
+    // The failed offer was banked tokenless. Only a matching, complete
+    // replay can clear its durable obligation and contribute evidence.
+    session.oxygen?.retry();
     if (d.consecutiveValidationFailures >= kBurstValidationAttemptLimit) {
       // Terminal. One abort, no 15th failure result, and NO same-session
       // auto-retry: the strap keeps the uncommitted checkpoint and a later
@@ -8237,9 +8266,13 @@ class BleEngine {
       // over — records were banked and the band may advance.
       _noDurableProgress.trimAcked();
       d.noteBatchAcked(); // ACKed and KEEP listening
-      session.oxygen?.acknowledged(expected == burstSnapshot.totalTrafficPacketCount &&
-          droppedThisBurst == 0 && burstSnapshot.unknownCount == 0 &&
-          (summaries == null || (summaries.gapCount == 0 && summaries.backwardCount == 0)));
+      session.oxygen?.acknowledged(
+        exact: expected == burstSnapshot.totalTrafficPacketCount &&
+            droppedThisBurst == 0 && burstSnapshot.unknownCount == 0,
+        contiguous: summaries == null ||
+            (summaries.gapCount == 0 && summaries.backwardCount == 0) ||
+            coverage.contiguousCounters,
+      );
       // Both post-ACK diagnostic rows share one transaction and one commit.
       final postWatch = clock.stopwatch()..start();
       await _bestEffortLedgerWrite(
@@ -8683,7 +8716,7 @@ class BleEngine {
           await Future.delayed(const Duration(milliseconds: 120));
         }
         if (!drain) {
-          _log('gen5 INIT: skipping the drain (phone clock suspect).');
+          _log('gen5 INIT: history deferred.');
         } else if (ok) {
           ok = await _sendHistoricalData(
             owner: session,
@@ -11276,6 +11309,14 @@ class _ReadingCoverage {
     // even though the oxygen estimate only counts that second once.
     if (!(_seen[time] ??= <int>{}).add(counter)) _duplicate = true;
     _records++;
+  }
+
+  // Arrival order alone cannot prove a hole. A contiguous set of distinct
+  // uint32 counters has exactly one counter without its predecessor.
+  bool get contiguousCounters {
+    final counters = _seen.values.expand((values) => values).toSet();
+    return counters.length == _records &&
+        counters.where((n) => !counters.contains((n - 1) & 0xffffffff)).length == 1;
   }
 
   bool consistent(int traffic) {

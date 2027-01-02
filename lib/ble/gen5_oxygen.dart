@@ -114,6 +114,7 @@ final class _OxygenTransfer {
   final int losses;
   final end = DateTime.now().millisecondsSinceEpoch ~/ 1000 + 900;
   final rows = <int, OxygenSecond>{};
+  final _page = <int, OxygenSecond>{};
   final indices = <int, String>{};
   late final PrimaryHistoryProof proof;
   late final Timer expiry;
@@ -124,6 +125,7 @@ final class _OxygenTransfer {
     expiry.cancel();
     proof.close();
     rows.clear();
+    _page.clear();
     indices.clear();
   }
 
@@ -160,12 +162,30 @@ final class _OxygenTransfer {
     }
     proof.expectRow(raw, sample);
     expected++;
-    rows[sec] = OxygenSecond._(raw, sample, rows[sec]);
+    _page[sec] = OxygenSecond._(raw, sample, _page[sec] ?? rows[sec]);
     indices[sample.counter] = raw.hex;
   }
 
-  void acknowledged(bool exact) {
-    if (!open || !exact) discard();
+  void retry() {
+    _page.clear();
+    open = false;
+  }
+
+  void acknowledged({required bool exact, required bool contiguous}) {
+    if (!open || !exact) {
+      discard();
+      return;
+    }
+    if (contiguous) {
+      rows.addAll(_page);
+    } else {
+      // A gapped page cannot lend a percentage or a replacement row ID
+      // to an adjacent clean page. Keep the proof for the entire transfer.
+      for (final second in _page.keys) {
+        rows.remove(second);
+      }
+    }
+    _page.clear();
     open = false;
   }
 

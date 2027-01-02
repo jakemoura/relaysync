@@ -19,6 +19,7 @@ import 'package:openstrap_edge/sync/background_sync.dart';
 import 'package:openstrap_edge/sync/paired_device.dart';
 import 'package:openstrap_edge/ui2/onboarding/relay_setup.dart';
 import 'package:openstrap_edge/ui2/ui2.dart' show buildTheme;
+import 'package:openstrap_protocol/openstrap_protocol.dart' show PacketType, kGen5V26InnerLen;
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
@@ -307,6 +308,66 @@ void main() {
     await f.link.complete();
     await f.saveNight(imported: imported);
     expect(f.app.oxygen.value.nights[f.day]?.value, imported ? isNull : 96.5);
+  }
+
+  for (final (revision, reordered) in [(1, false), (1, true), (3, true)]) {
+    test('50.44.1.0 mixed V18/V26, hello $revision, reordered: $reordered, exports once across replay and restart', () async {
+      await f.link.engine.debugDropLink();
+      final identity = revision == 1
+          ? Gen5HistoryLink.helloBody()
+          : Gen5HistoryLink.shiftedHello();
+      identity.setAll(revision == 1 ? 91 : 96, [50, 44, 1, 0]);
+      await f.link.connect(identity: identity);
+      await f.app.oxygen.restoreForSync();
+      expect(f.app.oxygen.value.enabled, isTrue);
+      await allow();
+      Uint8List optical(int i) {
+        final row = Uint8List(kGen5V26InnerLen)..setAll(0, [PacketType.historicalData, 26, 0x80]);
+        ByteData.sublistView(row)
+          ..setUint32(3, 100 + i, Endian.little)
+          ..setUint32(7, f.start + i, Endian.little)
+          ..setInt32(15, 1200, Endian.little);
+        return row;
+      }
+
+      Future<void> transfer() async {
+        f.link.engine.debugClaimHistoryTask();
+        for (var page = 0; page < f.seconds; page += 610) {
+          final rows = <Uint8List>[];
+          for (var i = page; i < page + 610; i++) {
+            final j = reordered && i == 12 ? 13 : reordered && i == 13 ? 12 : i;
+            rows.add(f.frame(j, j >= 10 && j < 15 ? 97 : 0));
+            if (j == page + 12) rows.add(optical(j));
+          }
+          f.link.burst(rows);
+          await f.link.settle();
+        }
+        await f.link.complete();
+        await f.saveNight();
+        expect(f.link.acknowledgements, [
+          for (final token in f.link.commits) (token, token),
+        ]);
+        expect(f.app.oxygen.value.nights[f.day]?.value, 97);
+      }
+
+      await transfer();
+      expect(f.link.commits, hasLength(6));
+      final db = await LocalDb.instance;
+      expect(await db.query('decoded_onehz', columns: ['rec_ts']), hasLength(f.seconds));
+      expect(await db.rawQuery("SELECT counter FROM ${LocalDb.rawArchiveView} "
+          "WHERE reason='undecodable_rec_v26'"), hasLength(6));
+      await firstWrite.future.timeout(const Duration(seconds: 10));
+      await f.app.healthSyncNow();
+      expect(writes.single['value'], 97);
+      expect(writes.single['day'], f.day);
+      await transfer();
+      await f.app.healthSyncNow();
+      await f.restartApple();
+      expect(f.app.oxygen.value.nights[f.day]?.value, 97);
+      expect(await f.app.healthSyncNow(), 0);
+      expect(writes, hasLength(1));
+      expect(requests, isEmpty);
+    });
   }
 
   for (final preauthorized in [false, true]) {

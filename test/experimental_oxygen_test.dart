@@ -10,7 +10,8 @@ import 'package:openstrap_edge/state/prefs.dart';
 import 'package:openstrap_edge/state/spo2_bursts.dart';
 import 'package:openstrap_edge/sync/paired_device.dart';
 import 'package:openstrap_edge/sync/reset_gate.dart';
-import 'package:openstrap_protocol/openstrap_protocol.dart' show Cmd;
+import 'package:openstrap_protocol/openstrap_protocol.dart'
+    show BandProfile, Cmd, PacketType, buildFrame;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/ed2a_recalc_fixture.dart' show edInit, edFresh, edDrop;
@@ -41,6 +42,107 @@ void main() {
     }
     await f.app.oxygen.refresh();
   }
+
+  test('a padded command response does not poison later drains on the same link', () async {
+    final reply = buildFrame(
+      [PacketType.commandResponse, 1, Cmd.getBatteryLevel, 0, 1, 80, 0],
+      profile: BandProfile.gen5,
+    );
+    f.link.engine.debugReceiveChunk([...reply, 0, 0, ...reply, 0], role: 'cmd_from');
+    await f.link.sync(f.rows);
+    await f.saveNight();
+    expect(f.app.oxygen.value.nights[f.day]?.value, 94.5);
+  });
+
+  for (final beforeRequest in [true, false]) {
+    test('incomplete packet at ${beforeRequest ? 'request' : 'COMPLETE'} cannot contribute', () async {
+      final link = f.link;
+      final packet = buildFrame(f.frame(61, 97), profile: BandProfile.gen5);
+      void split() => link.engine.debugReceiveChunk(packet.sublist(0, 17), role: 'events');
+      if (beforeRequest) split();
+      link.engine.debugClaimHistoryTask();
+      link.burst(f.rows);
+      await link.settle();
+      if (!beforeRequest) split();
+      await link.complete();
+      await f.saveNight();
+      expect(f.app.oxygen.value.nights[f.day]?.value, isNull);
+    });
+  }
+
+  test('metadata on events during a split reading does not lose the night', () async {
+    final link = f.link;
+    link.engine.debugClaimHistoryTask();
+    link.start();
+    for (final (i, row) in f.rows.indexed) {
+      final frame = buildFrame(row, profile: BandProfile.gen5);
+      link.engine.debugReceiveChunk(frame.sublist(0, 17));
+      if (i == 2) {
+        link.engine.debugReceiveChunk(
+          buildFrame([PacketType.metadata, 7, 99], profile: BandProfile.gen5),
+          role: 'events',
+        );
+      }
+      link.engine.debugReceiveChunk(frame.sublist(17));
+    }
+    link.end(f.seconds);
+    await link.complete();
+    await f.saveNight();
+    expect(link.acknowledgements.single.$2, link.commits.single);
+    expect(f.app.oxygen.value.nights[f.day]?.value, 94.5);
+  });
+
+  test('a split command reply across a history END is not a lost reading', () async {
+    final link = f.link;
+    link.engine.debugClaimHistoryTask();
+    link.start();
+    for (final row in f.rows) {
+      link.engine.debugReceiveChunk(buildFrame(row, profile: BandProfile.gen5));
+    }
+    final reply = buildFrame(
+      [PacketType.commandResponse, 1, Cmd.getBatteryLevel, 0, 1, 80, 0],
+      profile: BandProfile.gen5,
+    );
+    link.engine.debugReceiveChunk(reply.sublist(0, 10), role: 'cmd_from');
+    link.end(f.seconds);
+    link.engine.debugReceiveChunk(reply.sublist(10), role: 'cmd_from');
+    await link.complete();
+    await f.saveNight();
+    expect(f.app.oxygen.value.nights[f.day]?.value, 94.5);
+  });
+
+  test('a counter hole quarantines its own page, not clean pages on either side', () async {
+    final link = f.link;
+    link.engine.debugClaimHistoryTask();
+    for (final page in [
+      [for (var i = 0; i < 5; i++) f.frame(i, 94)],
+      [for (var i = 10; i < 18; i++) if (i != 13) f.frame(i, 72)],
+      [for (var i = 25; i < 30; i++) f.frame(i, 98)],
+    ]) {
+      link.burst(page);
+      await link.settle();
+    }
+    await link.complete();
+    await f.saveNight();
+    expect(link.acknowledgements, hasLength(3));
+    expect(f.app.oxygen.value.nights[f.day]?.value, 96);
+  });
+
+  test('an exact same-token re-offer after a short page recovers evidence once', () async {
+    final link = f.link;
+    link.engine.debugClaimHistoryTask();
+    link.burst(f.rows.take(8).toList());
+    await link.settle();
+    link.burst(f.rows.skip(8).take(12).toList(), expected: f.seconds - 8);
+    await link.settle();
+    expect(link.acknowledgements, hasLength(1));
+    link.page--;
+    link.burst(f.rows.skip(8).toList());
+    await link.complete();
+    await f.saveNight();
+    expect(link.acknowledgements, hasLength(2));
+    expect(f.app.oxygen.value.nights[f.day]?.value, 94.5);
+  });
 
   test(
     'a reset during a transfer drops old evidence without losing the ACK',

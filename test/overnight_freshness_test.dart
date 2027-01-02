@@ -9,11 +9,13 @@ import 'package:openstrap_edge/data/day_label.dart';
 import 'package:openstrap_edge/data/db.dart';
 import 'package:openstrap_edge/data/local_repository_impl.dart';
 import 'package:openstrap_edge/health/health_export.dart';
+import 'package:openstrap_edge/health/health_sleep_session.dart';
 import 'package:openstrap_edge/models/overnight_vitals.dart';
 import 'package:openstrap_edge/state/app_state.dart';
 import 'package:openstrap_edge/state/prefs.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'support/app_state_derive_harness.dart' show until;
 import 'support/ed2a_recalc_fixture.dart';
 import 'support/oxygen_night.dart';
 import 'support/synthetic_day.dart';
@@ -115,8 +117,8 @@ void main() {
   );
 
   final exactWake = SyntheticDay.sec(DateTime.parse('${day}T07:29:00'));
-  Future<AppState> detectedMorning(int wake) async {
-    final truth = SyntheticDay(DateTime.parse(day), wakeShiftMin: 60);
+  Future<AppState> detectedMorning(int wake, {SyntheticDay? record}) async {
+    final truth = record ?? SyntheticDay(DateTime.parse(day), wakeShiftMin: 60);
     for (final (raw, samples) in truth.primaryBatches(batch: 900)) {
       if (samples.first.tsEpoch > wake) break;
       final count = samples.takeWhile((s) => s.tsEpoch <= wake).length;
@@ -143,6 +145,194 @@ void main() {
     await complete(wake);
     expect(await DerivationEngine().runDays(edProfile, {day}), 1);
     return app;
+  }
+
+  Future<List<Map>> mockAppleSleep() async {
+    await Prefs.reload();
+    expect(await Prefs.setStringAcked(Prefs.appleCoreTypes, 'sleep'), isTrue);
+    expect(await Prefs.setBoolAcked(kHealthSyncPref, true), isTrue);
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    const channel = MethodChannel('openstrap/health_auth');
+    final saves = <Map>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'writeStatus') {
+        return [
+          {'type': 'sleep', 'status': 'authorized'},
+        ];
+      }
+      expect(call.method, 'saveVitals');
+      saves.add((call.arguments as Map)['sleep'] as Map);
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    return saves;
+  }
+
+  Future<String> bankedNight() async {
+    final row = await LocalDb.sleepSessionCandidate(day, kAlgoVersion);
+    return row!['payload_json'] as String;
+  }
+
+  final firstEdge = edge - 900;
+  final growing = SyntheticDay(DateTime.parse(day));
+  final (raw, points) = growing.primaryBatches().firstWhere(
+    (batch) => batch.$2.first.tsEpoch == firstEdge + 1,
+  );
+  final last = points.last.tsEpoch;
+  for (final restart in [false, true]) {
+    test(
+      'growing primary morning refines a shorter night (restart: $restart)',
+      () => withClock(morning, () async {
+        final app = await detectedMorning(firstEdge, record: growing);
+        final early = await bundle();
+        final original = await bankedNight();
+        expect(last - early['data_edge_sec'], 3600);
+        expect(early['sleep_source'], 'auto');
+        expect(early['health_sleep_proof'], isNotNull);
+        final preliminary = await repo.getToday();
+        expect(
+          OvernightVitals.forDashboardDay(preliminary, day)!.endSleepWindow,
+          isNotNull,
+        );
+        final saves = await mockAppleSleep();
+        final exporter = HealthExporter(isApple: true, now: morning.now);
+        await LocalDb.commitSyncBatch(raw, points, deviceFamily: 'gen5');
+        if (restart) {
+          // A misattributed tail second must not count as primary growth.
+          final db = await LocalDb.instance;
+          Future<void> attribute(String device) async {
+            expect(
+              await db.update(
+                'decoded_onehz',
+                {'device_id': device},
+                where: 'rec_ts = ?',
+                whereArgs: [last - 1],
+              ),
+              1,
+            );
+            await complete(last);
+          }
+
+          await attribute('secondary');
+          await DerivationEngine().run(edProfile);
+          final held = await bundle();
+          expect(await bankedNight(), original);
+          expect(held['health_sleep_disputed'], isTrue);
+          expect(held['health_sleep_proof'], isNull);
+          expect((await LocalDb.dayResult(day))!['finalized'], 0);
+          expect(
+            (await repo.getToday())['status']['recovery_state'],
+            'night_in_progress',
+          );
+          await exporter.exportAll();
+          expect(saves, isEmpty);
+          await attribute(LocalDb.kPrimaryDeviceId);
+          await LocalDb.close();
+          expect(await LocalDb.computeJobs(state: 'queued'), isEmpty);
+          expect((await bundle())['health_sleep_disputed'], isTrue);
+          final startup = _MorningApp()
+            ..user = edProfile.toMap()
+            ..repo = repo;
+          addTearDown(startup.dispose);
+          final scheduler = startup.debugDeriveScheduler;
+          await scheduler.init();
+          expect(scheduler.pendingLight, isTrue);
+          await until(
+            () => !startup.derivePending && !startup.deriving,
+            within: const Duration(seconds: 90),
+            what: 'startup retry without another sync',
+          );
+        } else {
+          await complete(last);
+          expect(await DerivationEngine().run(edProfile), isPositive);
+        }
+        final fresh = await bundle();
+        expect(fresh['health_sleep_disputed'], isNot(true));
+        final bank = await bankedNight();
+        final selected = jsonDecode(bank);
+        expect(selected['sleep_json']['band_offset_trim_sec'], isNull);
+        expect(
+          selected['sleep_json']['tst_sec'],
+          lessThan(early['sleep']['accounting']['value']['tst_sec']),
+        );
+        expect(
+          last - selected['sleep_offset_sec'] + 1,
+          greaterThanOrEqualTo(3600),
+        );
+        expect(
+          fresh['health_sleep_proof'],
+          LocalDb.healthSleepProof(
+            await LocalDb.healthSleepInputs(await LocalDb.instance, day),
+            fresh,
+            candidate: bank,
+          ),
+        );
+        final today = await repo.getToday();
+        expect(today['status']['recovery_state'], 'final');
+        expect(today['status']['overnight_state'], 'ready');
+        for (final key in ['rmssd', 'sdnn']) {
+          expect(today['hrv'][key], isPositive);
+          expect(today['hrv'][key], fresh['scalars'][key]);
+        }
+        expect(today['skin_temp_c'], closeTo(33.4, .01));
+        await app.oxygen.refresh();
+        expect(app.oxygen.value.nights[day]?.value, 96);
+        await exporter.exportAll();
+        expect(
+          saves.single,
+          normalizeHealthSleepSession(fresh.cast<String, dynamic>())!.toMap(),
+        );
+        await LocalDb.commitSyncBatch(raw, points, deviceFamily: 'gen5');
+        await complete(last);
+        await DerivationEngine().run(edProfile);
+        await exporter.exportAll(forceRetry: true);
+        expect(saves, hasLength(1));
+        await LocalDb.recoverComputeJobs();
+        expect(await LocalDb.computeJobs(state: 'queued'), isEmpty);
+      }),
+      timeout: const Timeout(Duration(minutes: 4)),
+    );
+  }
+
+  for (final fault in ['pruning', 'failed second half']) {
+    test(
+      'growing primary morning withholds Health after $fault',
+      () => withClock(morning, () async {
+        final app = await detectedMorning(firstEdge, record: growing);
+        final bank = await bankedNight();
+        await LocalDb.commitSyncBatch(raw, points, deviceFamily: 'gen5');
+        if (fault == 'pruning') {
+          // Remove real evening rows, but leave every second from onset on.
+          final cut = SyntheticDay.sec(growing.start) + 3600;
+          expect(
+            await LocalDb.pruneDecodedBeforeRecTs(
+              cut,
+              cursorName: LocalDb.kDecodedPrunedBeforeCursor,
+            ),
+            isPositive,
+          );
+        } else {
+          DerivationEngine.debugFailSecondHalfDays = {day};
+          addTearDown(() => DerivationEngine.debugFailSecondHalfDays = {});
+        }
+        await complete(last);
+        await DerivationEngine().run(edProfile);
+        if (fault == 'pruning') {
+          expect(await bankedNight(), bank);
+        } else {
+          expect((await LocalDb.dayResult(day))!['partial'], 1);
+          expect((await bundle())['health_sleep_disputed'], isTrue);
+          expect((await bundle())['health_sleep_proof'], isNull);
+        }
+        await app.oxygen.refresh();
+        expect(app.oxygen.value.nights[day]?.value, isNull);
+        final saves = await mockAppleSleep();
+        await HealthExporter(isApple: true, now: morning.now).exportAll();
+        expect(saves, isEmpty);
+      }),
+      timeout: const Timeout(Duration(minutes: 3)),
+    );
   }
 
   test(
@@ -256,24 +446,7 @@ void main() {
         status: 'acked',
       );
 
-      await Prefs.reload();
-      expect(await Prefs.setStringAcked(Prefs.appleCoreTypes, 'sleep'), isTrue);
-      expect(await Prefs.setBoolAcked(kHealthSyncPref, true), isTrue);
-      final messenger =
-          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-      const channel = MethodChannel('openstrap/health_auth');
-      final saves = <Map>[];
-      messenger.setMockMethodCallHandler(channel, (call) async {
-        if (call.method == 'writeStatus') {
-          return [
-            {'type': 'sleep', 'status': 'authorized'},
-          ];
-        }
-        expect(call.method, 'saveVitals');
-        saves.add((call.arguments as Map)['sleep'] as Map);
-        return true;
-      });
-      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final saves = await mockAppleSleep();
       app.healthSyncEnabled = true;
       expect(await app.endPreliminarySleep(day, expected: night), isTrue);
       final edit = await LocalDb.getSleepOverride(day);

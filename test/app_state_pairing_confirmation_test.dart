@@ -19,6 +19,7 @@ import 'package:openstrap_edge/state/alarm_schedule.dart' show kAlarmRemoteId, p
 import 'package:openstrap_edge/state/prefs.dart' show Prefs;
 import 'package:openstrap_edge/sync/band_ownership.dart';
 import 'package:openstrap_edge/sync/paired_device.dart';
+import 'package:openstrap_protocol/openstrap_protocol.dart' show Cmd;
 // ignore: depend_on_referenced_packages
 import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 
@@ -146,10 +147,13 @@ void main() {
         messenger.setMockMethodCallHandler(storage, null);
         await folder.delete(recursive: true);
       });
-      rig.engine.connectHook = () => link.connect(
-        id: kRemoteId,
-        identity: Gen5HistoryLink.shiftedHello(),
-      );
+      rig.engine.connectHook = () async {
+        rig.engine.connectHook = null;
+        await link.connect(id: kRemoteId, identity: Gen5HistoryLink.shiftedHello());
+        expect(await rig.engine.debugStartInitDrain(), isTrue);
+        expect(link.commands, isNot(contains(Cmd.sendHistoricalData)),
+            reason: 'the candidate does not own the primary archive yet');
+      };
       await rig.app.pairWith(BluetoothDevice.fromId(kRemoteId));
       final saved = await PairedDevice.load();
       expect(saved!.remoteId, kRemoteId);
@@ -158,6 +162,7 @@ void main() {
       expect(rig.app.isConnected, isTrue);
       expect(rig.app.oxygen.value.enabled, isTrue);
       expect(rig.app.oxygen.sharing, isFalse);
+      expect(rig.engine.events.where((e) => e == 'requestForegroundSync'), hasLength(1));
       expect(await _history(), before);
     }, paired: false),
   );

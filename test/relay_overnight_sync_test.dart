@@ -45,7 +45,6 @@ void main() {
         SyntheticDay truth,
         int end, {
         int start = 0,
-        bool disputed = false,
         bool interrupted = false,
       }) async {
         final revision = app.insightsRevision.value;
@@ -79,8 +78,8 @@ void main() {
         final t = await repo.getToday();
         final w = b['sleep']?['window']?['value'];
         expect(row['finalized'], 0);
-        if (end == quarterHours - 1 || disputed) {
-          if (!disputed) {
+        if (end == quarterHours - 1 || interrupted) {
+          if (!interrupted) {
             expect(w['offset_ms'], b['data_edge_sec'] * 1000);
           } else {
             expect(b['health_sleep_disputed'], true);
@@ -114,26 +113,27 @@ void main() {
         morning,
         quarterHours,
         start: quarterHours - 1,
-        disputed: true,
         interrupted: true,
       );
       await LocalDb.close();
-      final disputed = await sync(
+      // The interrupted pass kept the bank. Once the drain completes, all
+      // original seconds are still present and the shorter result is real.
+      final refined = await sync(
         morning,
         quarterHours,
         start: quarterHours - 1,
-        disputed: true,
       );
-      expect(disputed['sleep_provisional'], cutoff['sleep_provisional']);
-      // A short continuation after a gap does not resolve the disagreement.
-      // Backfill covering the earlier wake supplies a supported extension.
-      final held = await sync(
+      expect(
+        refined['sleep_provisional']['duration_min']['value'],
+        lessThan(cutoff['sleep_provisional']['duration_min']['value']),
+      );
+      expect(refined['end_sleep_proof'], isNotEmpty);
+      final continuation = await sync(
         extended,
         quarterHours + 2,
         start: quarterHours - 1,
-        disputed: true,
       );
-      expect(held['sleep_provisional'], cutoff['sleep_provisional']);
+      expect(continuation['sleep_window_provisional'], isNotNull);
       final longer = await sync(
         extended,
         quarterHours + 2,

@@ -5299,6 +5299,46 @@ class DerivationEngine {
     }
   }
 
+  // An early pass can count quiet waking time as sleep. A shorter re-stage
+  // is authoritative only if this completed primary drain still covers both
+  // windows and continues past the banked wake (offset is exclusive).
+  static Future<bool> _completeMorningRefinement(
+    SleepSessionCandidate prev,
+    SleepSessionCandidate next,
+    Substrate search,
+    int? edge,
+  ) async {
+    if (edge == null || edge != search.lastTs || edge < prev.sleepOffsetSec ||
+        !next.present || prev.dayId != next.dayId ||
+        prev.sleepSource != 'auto' || next.sleepSource != 'auto' ||
+        prev.deviceNight || next.deviceNight || prev.deviceId != next.deviceId ||
+        (next.deviceId != null && next.deviceId != LocalDb.kPrimaryDeviceId) ||
+        !vendorEdgesAgree(prev.sleepOnsetSec, prev.sleepOffsetSec,
+            next.sleepOnsetSec, next.sleepOffsetSec) ||
+        search.deviceIds.any((id) => id != LocalDb.kPrimaryDeviceId)) {
+      return false;
+    }
+    return (await LocalDb.instance).transaction((tx) async {
+      final cut = await LocalDb.getCursor(_prunedBeforeCursor, txn: tx);
+      final cutoff = cut == null ? null : int.tryParse(cut);
+      if ((cut != null && cutoff == null) ||
+          windowTruncatedByPrune(next.dayId, cutoff) ||
+          await LocalDb.drainedEmptyAtFor(edge, executor: tx, currentNight: next.dayId) == null ||
+          await LocalDb.healthEdgeHasOtherSource(tx, edge)) {
+        return false;
+      }
+      // The composed staging timeline can include a beat without a primary
+      // frame. Count actual band seconds on the unique (device, ts_ms) key.
+      final start = math.min(prev.sleepOnsetSec, next.sleepOnsetSec);
+      final rows = await tx.rawQuery(
+        'SELECT COUNT(*) AS n FROM decoded_onehz WHERE device_id = ? '
+        'AND $kPrimaryBandSourceSql AND ts_ms BETWEEN ? AND ? AND ts_ms = rec_ts * 1000',
+        [LocalDb.kPrimaryDeviceId, start * 1000, edge * 1000],
+      );
+      return rows.single['n'] == edge - start + 1;
+    });
+  }
+
   Future<SleepSessionCandidate> _sleepCandidateForDay(
     String dayId, {
     _PrepareStats? stats,
@@ -5832,7 +5872,7 @@ class DerivationEngine {
       if (f.startsWith('VENDOR_SLEEP_IGNORED:')) _log('derive $dayId: $f');
     }
     if (override == null) {
-      // NEVER RE-STAGE A NIGHT SHORTER THAN THE ONE ALREADY BANKED (#242).
+      // Protect the banked night against lost substrate (#242).
       //
       // A day re-stages on every pass for its first 48 h, and the substrate it
       // stages over does not only grow: `pruneDecodedBeforeRecTs` runs once the
@@ -5854,27 +5894,28 @@ class DerivationEngine {
       final stored = await LocalDb.sleepSessionCandidate(dayId, kAlgoVersion);
       final storedJson = stored?['payload_json'];
       if (storedJson is String && storedJson.isNotEmpty) {
+        SleepSessionCandidate? banked;
         try {
           final prev = SleepSessionCandidate.fromJson(
               (jsonDecode(storedJson) as Map).cast<String, dynamic>());
           // A banked device night is kept over a fresh pass only while the
           // same device stages this one: otherwise its device may no longer
           // stage here (flag off, or another wearable made active; rule R6).
-          // The same device's fresh night can be shorter only because its
-          // HR rows from the evening before were pruned.
           final sourceGone = _deviceStaged(prev) &&
               (prev.deviceId == null || prev.deviceId != candidate.deviceId);
           if (!sourceGone && keepsBankedNight(prev, candidate)) {
-            // A richer display result cannot inherit a later worker's inputs
-            // unless both its window and its per-second labels agree.
-            _verifyHealthSelection(prev, storedJson, candidate, evidence);
-            _log('derive $dayId: kept the banked night '
-                '(${_tstSec(prev)} s) over this pass\'s '
-                '${_tstSec(candidate)} s — less substrate, not a shorter night');
-            return prev;
+            banked = prev;
           }
         } catch (_) {
           // Undecodable stored candidate — the fresh one is strictly better.
+        }
+        if (banked != null && !await _completeMorningRefinement(
+            banked, candidate, searchSub, evidence?.edge)) {
+          // Never certify a retained display result with a different night's inputs.
+          _verifyHealthSelection(banked, storedJson, candidate, evidence);
+          _log('derive $dayId: kept the banked night '
+              '(${_tstSec(banked)} s) over this pass\'s ${_tstSec(candidate)} s');
+          return banked;
         }
       }
       await LocalDb.putSleepSessionCandidate(

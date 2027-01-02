@@ -42,6 +42,7 @@ import '../../state/app_state.dart';
 import '../../state/relay_features.dart';
 import '../../state/clock_format.dart' show formatClockOf;
 import '../../state/vitals_only.dart';
+import '../../support/issue_report.dart' show ReportCategory, ReportDraft, collectReport;
 import '../activity/share.dart' show shareOrigin;
 import '../onboarding/welcome.dart'
     show
@@ -64,10 +65,26 @@ typedef _Note = (String text, bool failed);
 /// Storage carries Rebuild too: both are about what is kept on the phone.
 enum DataSection { export, backup, import, storage }
 
+/// Build a local diagnostics archive without the optional health exports.
+Future<File> collectDebugLogs(AppState app) async {
+  final report = await collectReport(app, const ReportDraft(
+    category: ReportCategory.sync,
+    title: 'RelaySync diagnostics',
+    description: '',
+    includeDatabase: false,
+    fullDatabase: false,
+  ));
+  // collectReport sweeps stale reports. A share target can still be reading
+  // after the sheet returns, so keep the most recent shares available.
+  await pruneSharedReports(report.zip.parent, current: report.zip);
+  return report.zip;
+}
+
 class DataScreen extends StatefulWidget {
   /// Null draws every part, as the single Your data screen did.
   final DataSection? section;
-  const DataScreen({super.key, this.section});
+  final Future<ShareResult> Function(File zip, Rect origin)? shareLogs;
+  const DataScreen({super.key, this.section, this.shareLogs});
 
   @override
   State<DataScreen> createState() => _DataScreenState();
@@ -118,6 +135,8 @@ class _DataScreenState extends State<DataScreen> {
   late final _legacy = getApplicationDocumentsDirectory().then(hasLegacyStore);
   bool _busy = false;
   String? _note;
+  bool _logAction = false;
+  final _logFeedback = GlobalKey();
 
   /// Whether [_note] is a failure. Every outcome used to render as "Done" with
   /// a green check — a thrown FileSystemException from the export included.
@@ -182,10 +201,11 @@ class _DataScreenState extends State<DataScreen> {
   ///
   /// Every action on this screen is slow, destructive-adjacent or both, and a
   /// second tap while one is running would race the first over the same files.
-  Future<void> _run(Future<_Note> Function() job) async {
+  Future<void> _run(Future<_Note> Function() job, {bool logs = false}) async {
     if (_busy) return;
     setState(() {
       _busy = true;
+      _logAction = logs;
       _note = null;
       _outcome = null;
     });
@@ -197,10 +217,16 @@ class _DataScreenState extends State<DataScreen> {
       // Closing the passphrase prompt is a decision. "Failed:" over it would
       // report the user's own choice back to them as a fault.
     } catch (e) {
-      _say(l?.dataFailed(e.toString()) ?? 'Failed: $e',
+      _say(logs ? l!.relayCollectLogsFailed : l?.dataFailed(e.toString()) ?? 'Failed: $e',
           failed: true);
     } finally {
       if (mounted) setState(() => _busy = false);
+      if (logs && mounted && _note?.isNotEmpty == true) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          final feedback = _logFeedback.currentContext;
+          if (feedback != null) Scrollable.ensureVisible(feedback, alignment: .22);
+        });
+      }
     }
   }
 
@@ -499,6 +525,71 @@ class _DataScreenState extends State<DataScreen> {
       // Never surface a filesystem path or a platform error in this message.
       return (l.relayLegacyUnavailable, true);
     }
+  }
+
+  Future<bool?> _confirmLogs(AppLocalizations l) => showModalBottomSheet<bool>(
+    context: context,
+    useRootNavigator: true,
+    useSafeArea: true,
+    isScrollControlled: true,
+    clipBehavior: Clip.antiAlias,
+    sheetAnimationStyle: sheetMotion(context),
+    backgroundColor: P.of(context).card,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(R.xxl)),
+    ),
+    builder: (s) {
+      final p = P.of(s);
+      void close(bool confirmed) {
+        if (ModalRoute.of(s)!.isCurrent) Navigator.pop(s, confirmed);
+      }
+
+      return SafeArea(
+        top: false,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(S.x5),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Semantics(
+                header: true,
+                child: Text(l.relayLogsPrivacyTitle, style: F.head.copyWith(color: p.ink)),
+              ),
+              for (final text in [l.relayLogsContents, l.relayLogsSensitive, l.relayLogsSharing]) ...[
+                const SizedBox(height: S.x3),
+                Semantics(
+                  container: true,
+                  child: Text(text, style: F.cap.copyWith(color: p.ink)),
+                ),
+              ],
+              const SizedBox(height: S.x5),
+              BigButton(l.dataExportShare, color: C.blue, onTap: () => close(true)),
+              const SizedBox(height: S.x3),
+              BigButton(l.actionCancel, soft: true, color: C.blue, onTap: () => close(false)),
+            ],
+          ),
+        ),
+      );
+    },
+  );
+
+  Future<_Note> _collectLogs(AppState app, AppLocalizations l) async {
+    if (await _confirmLogs(l) != true || !mounted || ModalRoute.of(context)?.isCurrent != true) {
+      return ('', false);
+    }
+    final origin = shareOrigin(context);
+    final zip = await collectDebugLogs(app);
+    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return ('', false);
+    final share = widget.shareLogs;
+    final result = share != null
+        ? await share(zip, origin)
+        : await Share.shareXFiles([XFile(zip.path)], sharePositionOrigin: origin);
+    return switch (result.status) {
+      ShareResultStatus.success => (l.dataFilesShared(1), false),
+      ShareResultStatus.dismissed => ('', false),
+      ShareResultStatus.unavailable => (l.relayCollectLogsFailed, true),
+    };
   }
 
   Future<_Note> _backupNow(AppState app) async {
@@ -935,7 +1026,11 @@ class _DataScreenState extends State<DataScreen> {
   }
 
   @override
-  Widget build(BuildContext c) => ShownScope(source: _storage, builder: _build);
+  Widget build(BuildContext c) => ShownScope(
+    source: _storage,
+    builder: (context) => RelayGlass.page(context, _build,
+        enabled: kRelayBevel && widget.section == DataSection.backup),
+  );
 
   Widget _build(BuildContext c) {
     final disk = Shown.failed(c, _storage.disk.key)
@@ -966,7 +1061,7 @@ class _DataScreenState extends State<DataScreen> {
             child: NavBar(switch (sec) {
               null => l?.dataNavTitle ?? 'Your data',
               DataSection.export => l?.dataExportGroup ?? 'Export',
-              DataSection.backup => l?.dataBackupTitle ?? 'Backup',
+              DataSection.backup => l?.relayBackupDebug ?? 'Backup & Debug',
               DataSection.import => l?.dataImportTitle ?? 'Import',
               DataSection.storage => l?.dataStorageGroup ?? 'Storage',
             }),
@@ -989,7 +1084,7 @@ class _DataScreenState extends State<DataScreen> {
                   rebuilt,
                   const SizedBox(height: S.x5),
                 ],
-                if (_busy) ...[
+                if (_busy && !_logAction) ...[
                   Center(child: CircularProgressIndicator(color: p.on(C.blue))),
                   if (_progress != null) ...[
                     const SizedBox(height: S.x3),
@@ -999,7 +1094,7 @@ class _DataScreenState extends State<DataScreen> {
                   ],
                   const SizedBox(height: S.x5),
                 ],
-                if (_note != null && _note!.isNotEmpty) ...[
+                if (!_logAction && _note != null && _note!.isNotEmpty) ...[
                   StatusCard(
                       _noteFailed
                           ? (l?.dataThatDidNotWork ?? 'That did not work')
@@ -1105,6 +1200,28 @@ class _DataScreenState extends State<DataScreen> {
                       onTap: _busy ? null : () => _run(() => _backupNow(app))),
                 ]),
                 const SizedBox(height: S.x5),
+                if (sec == DataSection.backup && l != null)
+                  settingsGroup(c, l.relayDiagnostics, [
+                    if (_logAction && (_busy || _note?.isNotEmpty == true))
+                      Semantics(
+                        key: _logFeedback,
+                        container: true,
+                        liveRegion: true,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: S.x3),
+                          child: Text(_busy ? l.reportStageSharing : _note!,
+                              style: F.cap.copyWith(color: _noteFailed && !_busy ? p.on(C.red) : p.ink)),
+                        ),
+                      ),
+                    Semantics(
+                      container: true,
+                      enabled: !_busy,
+                      child: SetRow(LucideIcons.fileText, C.blue, l.relayCollectLogs,
+                          sub: l.relayCollectLogsSub,
+                          chevron: false,
+                          onTap: _busy ? null : () => _run(() => _collectLogs(app, l), logs: true)),
+                    ),
+                  ]),
                 ],
                 if (show(DataSection.import)) ...[
                 settingsGroup(c, l?.dataBringDataInGroup ?? 'Bring data in', [

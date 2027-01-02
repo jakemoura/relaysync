@@ -92,7 +92,7 @@ class RelaySettings extends StatelessWidget {
                     SetRow(
                       LucideIcons.hardDrive,
                       C.teal,
-                      l.dataBackupTitle,
+                      l.relayBackupDebug,
                       onTap: () => goto(
                         context,
                         const DataScreen(section: DataSection.backup),
