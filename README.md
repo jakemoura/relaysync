@@ -6,11 +6,14 @@ Connect a WHOOP strap over Bluetooth, see your readings on your iPhone and
 choose what to send to Apple Health for apps like Bevel. RelaySync is free.
 You don't need a RelaySync account, a server or a subscription to RelaySync.
 
-**2.5 is a rewrite.** The app now uses [OpenStrap Edge](https://github.com/OpenStrap/edge)
+**2.5.1 is built on OpenStrap Edge.** The app uses [OpenStrap Edge](https://github.com/OpenStrap/edge)
 for Bluetooth, storage and on-device analysis, with a Flutter interface and
-native iOS integrations. It no longer uses the NOOP Swift packages from 1.x.
-This repository contains the source. Publishing source and making a build
-available in TestFlight are separate steps.
+native iOS integrations (including a native Liquid Glass tab bar, HealthKit
+bridges, background Bluetooth restore and native iOS pickers). It no longer
+uses the NOOP Swift packages from 1.x.
+
+- **TestFlight Public Beta:** Join [RelaySynced on TestFlight](https://testflight.apple.com/join/GDs62UXV) (uses the original **RelaySynced** listing; update via **TestFlight → RelaySynced → Update**).
+- **Sideloading:** Download the unsigned `.ipa` for **v2.5.1** from [GitHub Releases](https://github.com/jakemoura/relaysync/releases/latest) and re-sign with SignTools using a profile with HealthKit and App Groups (`group.com.jakemoura.relaysync.shared`).
 
 [Upgrading from 1.x](#upgrading-from-1x) · [Setup](#setup) · [Apple Health](#apple-health-and-bevel) · [Build from source](#build-from-source) · [Privacy](PRIVACY.md)
 
@@ -36,9 +39,10 @@ If a 1.x entry overlaps a new interval of the same type, RelaySync skips
 that interval rather than estimating a partial value. Another app’s
 overlapping readings do not block sharing.
 
-The public beta uses the original **RelaySynced** listing in TestFlight.
+The public beta uses the original **RelaySynced** listing in TestFlight
+([join Public Beta](https://testflight.apple.com/join/GDs62UXV)).
 When an update is available, use **TestFlight → RelaySynced → Update**.
-GitHub downloads labeled 1.x contain the previous app, not this rewrite.
+For sideloading, use the **v2.5.1** unsigned `.ipa` under [GitHub Releases](https://github.com/jakemoura/relaysync/releases/latest) — older downloads labeled 1.x contain the previous Swift app, not this rewrite.
 
 **Strap history works differently.** There is no Companion App Mode.
 On WHOOP 5.0 and MG, confirming a saved batch can let the strap
@@ -57,18 +61,34 @@ last saved step. Once you finish or select **Skip setup**, it won't appear
 again on the next launch.
 
 1. Open RelaySync and follow the Bluetooth pairing steps. Check the band shown.
-2. Review your profile and units. Weight is needed for active calories.
-   Resting energy also uses height, age and sex.
+2. Review your profile and units, or tap **Import from Apple Health** right in
+   Step 2 to pull your height, weight, age (date of birth) and biological sex
+   with read-only access. Weight is needed for active calories; resting energy
+   also uses height, age and sex. Once opted in, RelaySync silently refreshes
+   these body stats at most every six hours on launch or return (you can toggle
+   periodic updates off anytime in **Settings → Edit profile**).
 3. Review Apple Health measurements. With no saved choices, all supported
-   measurements start checked. Blood Oxygen requires a paired WHOOP 5.0 or MG.
-   Uncheck anything you don't want, then confirm, or continue without sharing.
+   measurements start checked (11 total with a paired WHOOP 5.0 or MG;
+   workouts and weight stay excluded). Uncheck anything you don't want, then
+   confirm in one Apple Health sheet, or continue without sharing.
 4. Choose a background sync interval. iOS schedules background work, so an
    interval is a preference, not a guaranteed delivery time.
 
 You can revisit these choices in **Settings**. The app also includes local
 backup, import and app lock. Keep exports private: they can contain health data.
 
-## What's new in 2.5
+## What's new in 2.5.1
+
+- **Apple Health body-stats import & periodic refresh:** Pull height, weight,
+  age (from date of birth) and biological sex from Apple Health directly in
+  Setup Step 2 or **Settings → Edit profile**, with automatic 6-hour refreshes
+  on app launch/resume and an opt-out toggle.
+- **Faster setup defaults:** Step 3 lists all supported Apple Health writes
+  immediately with all 11 supported metrics selected by default when a WHOOP
+  5.0 or MG is paired, requesting access in one combined sheet.
+- **Overnight SpO₂ & HRV upgrades:** Standard local WHOOP 5.0/MG SpO₂ capture
+  with automatic past-and-new Apple Health backfill, 5-minute overnight and
+  daytime HRV matching OpenStrap, and native iOS Sleep Editor / End Sleep tools.
 
 | Tab | What you can do |
 | --- | --- |
@@ -180,8 +200,8 @@ are not exposed in RelaySync.
 
 ## Source and attribution
 
-RelaySync 2.5 is a modified fork of [OpenStrap Edge at f1bfd8d](https://github.com/OpenStrap/edge/tree/f1bfd8dd88ab9babca7c787951ece4001fd91551),
-modified December 31, 2026. The current code is licensed under the
+RelaySync 2.5.1 is a modified fork of [OpenStrap Edge at f1bfd8d](https://github.com/OpenStrap/edge/tree/f1bfd8dd88ab9babca7c787951ece4001fd91551),
+updated January 1, 2027. The current code is licensed under the
 [GNU AGPL v3](LICENSE). See [NOTICE](NOTICE), [asset and data credits](NOTICE.md)
 and [trademarks](TRADEMARKS.md). Third-party assets retain their own licenses.
 The app is free to use. RelaySync is independent of OpenStrap, WHOOP, Apple
