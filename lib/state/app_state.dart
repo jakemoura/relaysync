@@ -1071,17 +1071,22 @@ class AppState extends ChangeNotifier {
     if (!healthIsApple) return false;
     final core = selected.intersection(appleCoreTypes);
     final optional = selected.difference(core);
-    if (!appleOptionalPrefs.keys.toSet().containsAll(optional) ||
-        (healthSyncEnabled ? optional.isNotEmpty : selected.isEmpty || healthOptional.isNotEmpty)) {
+    if (healthSyncEnabled) {
+      if (optional.isNotEmpty) return false;
+      return _changeHealthChoice(() => _editAppleCore(core));
+    }
+    final shareOxygen = optional.remove(HealthPermType.oxygenSaturation);
+    final pair = shareOxygen ? oxygen.setupPair : null;
+    if (selected.isEmpty || healthOptional.isNotEmpty ||
+        !appleOptionalPrefs.keys.toSet().containsAll(optional) ||
+        (shareOxygen && (pair == null || oxygen.stopPending))) {
       return false;
     }
-    return _changeHealthChoice(() => healthSyncEnabled
-        ? _editAppleCore(core)
-        : _enableAppleSelection(core, optional));
+    return _changeHealthChoice(() => _enableAppleSelection(core, optional, pair));
   }
 
   Future<bool> _enableAppleSelection(
-      Set<HealthPermType> core, Set<HealthPermType> optional) async {
+      Set<HealthPermType> core, Set<HealthPermType> optional, PairedDevice? oxygenPair) async {
     final prefs = await SharedPreferences.getInstance();
     if (_disposed || _resetting || healthSyncEnabled ||
         prefs.get(_kHealthSync) == true || appleOptionalChoices(prefs).isNotEmpty) {
@@ -1092,7 +1097,9 @@ class AppState extends ChangeNotifier {
       Prefs.appleCoreTypes: core.map((t) => t.key).join(','),
       for (final type in optional)
         appleOptionalPrefs[type]!: appleHrvPrefs.containsKey(type) ? now : true,
-    })) {
+      // Never republish a stale timestamp left by a refused withdrawal.
+      if (prefs.get(oxygenSharingKey) case int from when from > 0) oxygenSharingKey: 0,
+    }, oxygenPair: oxygenPair)) {
       return false;
     }
     healthSyncEnabled = true;
@@ -1105,14 +1112,15 @@ class AppState extends ChangeNotifier {
   // Publish the master key last. A refusal can follow a committed write,
   // so restore the failed key too, before undoing earlier choices.
   Future<bool> _publishAppleSharing(
-      SharedPreferences prefs, Map<String, Object> choices) async {
+      SharedPreferences prefs, Map<String, Object> choices, {PairedDevice? oxygenPair}) async {
     final writes = {...choices, _kHealthSync: true};
     final previous = <String, Object?>{};
     Future<bool> write(String key, Object? value) async {
       switch (value) {
         case String text: return Prefs.setStringAcked(key, text);
         case bool flag: return Prefs.setBoolAcked(key, flag);
-        case int epoch: return setAppleHrvBoundary(key, epoch);
+        case int epoch: return key == oxygenSharingKey
+            ? Prefs.setIntAcked(key, epoch) : setAppleHrvBoundary(key, epoch);
         case null:
           try {
             return await prefs.remove(key);
@@ -1122,16 +1130,27 @@ class AppState extends ChangeNotifier {
         default: return false;
       }
     }
+    Future<bool> rollback() async {
+      for (final key in previous.keys.toList().reversed) {
+        if (!await write(key, previous[key])) _log('[health] choice rollback not acknowledged');
+      }
+      await _refreshAfterHealthWriteFailure();
+      return false;
+    }
+
     for (final entry in writes.entries) {
       if (_disposed || _resetting) return false;
-      previous[entry.key] = prefs.get(entry.key);
-      if (!await write(entry.key, entry.value)) {
-        for (final key in previous.keys.toList().reversed) {
-          if (!await write(key, previous[key])) _log('[health] choice rollback not acknowledged');
-        }
-        await _refreshAfterHealthWriteFailure();
-        return false;
+      if (entry.key == _kHealthSync && oxygenPair != null) {
+        previous.putIfAbsent(oxygenSharingKey, () => prefs.get(oxygenSharingKey));
       }
+      previous[entry.key] = prefs.get(entry.key);
+      if (!await write(entry.key, entry.value)) return rollback();
+    }
+    // The paired archive checks the persisted master. Do not publish in RAM
+    // or request access until it also acknowledges the grant.
+    if (oxygenPair != null && !_disposed && !_resetting &&
+        (!oxygen.stillPaired(oxygenPair) || !await oxygen.setSharing(true))) {
+      return rollback();
     }
     return !_disposed && !_resetting;
   }
@@ -1309,7 +1328,7 @@ class AppState extends ChangeNotifier {
 
   /// Check current permission state WITHOUT prompting (startup-safe).
   Future<void> checkHealth() async {
-    healthState = await _healthExport.check();
+    healthState = await _healthExport.check(oxygen: _oxygen);
     notifyListeners();
   }
 
@@ -1341,7 +1360,10 @@ class AppState extends ChangeNotifier {
 
   /// Prompt for write access (user gesture). On grant + enabled, kick a sync.
   Future<void> requestHealth({HealthPermType? measurement}) async {
-    final result = await _healthExport.request(measurement: measurement);
+    final result = await _healthExport.request(
+      measurement: measurement,
+      oxygen: _oxygen,
+    );
     await _applyHealthRequest(result, measurement);
   }
 

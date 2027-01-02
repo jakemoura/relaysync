@@ -602,27 +602,29 @@ class _AppleSharingPickerState extends State<AppleSharingPicker>
     }
   }
 
-  Widget _choice(BuildContext c, HealthPermType type) {
+  Widget _choice(BuildContext c, HealthPermType type, {String? disabledHint}) {
     final l = AppLocalizations.of(c)!;
     final p = P.of(c);
     final app = c.read<AppState>();
     final checked = _selected.contains(type);
     final title = healthTypeLabel(l, type);
     final status = app.healthPermissions[type.key] ?? HealthWriteAuth.unknown;
-    final hint = widget.setup
-        ? appleOptionalPrefs.containsKey(type)
-            ? _HealthStoreScreenState._optionalHint(l, type)
-            : null
-        : app.healthSyncEnabled && _saved.contains(type)
-            ? _HealthStoreScreenState._permissionStyle(l, status).$3
-            : null;
+    final enabled = widget.enabled && !_busy && disabledHint == null;
+    final hint = switch (type) {
+      HealthPermType.oxygenSaturation => disabledHint ?? l.healthApplePastNights,
+      _ when widget.setup && appleOptionalPrefs.containsKey(type) =>
+          _HealthStoreScreenState._optionalHint(l, type),
+      _ when !widget.setup && app.healthSyncEnabled && _saved.contains(type) =>
+          _HealthStoreScreenState._permissionStyle(l, status).$3,
+      _ => null,
+    };
     return Semantics(
       key: ValueKey(type),
       checked: checked,
-      enabled: widget.enabled && !_busy,
+      enabled: enabled,
       child: Pressable(
         semanticLabel: [title, ?hint].join('. '),
-        onTap: _busy || !widget.enabled ? null : () {
+        onTap: !enabled ? null : () {
           setState(() {
             _failed = false;
             if (checked) {
@@ -639,7 +641,7 @@ class _AppleSharingPickerState extends State<AppleSharingPicker>
             padding: const EdgeInsets.symmetric(vertical: S.x3),
             child: Row(children: [
               Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(title, style: F.body.copyWith(color: p.ink)),
+                Text(title, style: F.body.copyWith(color: disabledHint == null ? p.ink : p.ink2)),
                 if (hint != null) Text(hint, style: F.cap.copyWith(color: p.ink2)),
               ])),
               const SizedBox(width: S.x2),
@@ -676,36 +678,46 @@ class _AppleSharingPickerState extends State<AppleSharingPicker>
         healthStoreSub(context, true, app.healthState, app.healthStoreName, pickerPermissions),
     ];
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      Semantics(
-        expanded: _expanded,
-        child: SetRow(
-          LucideIcons.list, C.blue, l.relayHealthTypes,
-          sub: summary.join('\n'),
-          trailing: Icon(_expanded ? LucideIcons.chevronDown : LucideIcons.chevronRight,
-              color: p.ink2, size: 18),
-          onTap: () => setState(() => _expanded = !_expanded),
+      if (widget.setup)
+        Semantics(
+          header: true,
+          liveRegion: true,
+          child: SetRow(LucideIcons.list, C.blue, l.relayHealthTypes,
+              sub: l.relayHealthCount(count), chevron: false),
+        )
+      else
+        Semantics(
+          expanded: _expanded,
+          child: SetRow(
+            LucideIcons.list, C.blue, l.relayHealthTypes,
+            sub: summary.join('\n'),
+            trailing: Icon(_expanded ? LucideIcons.chevronDown : LucideIcons.chevronRight,
+                color: p.ink2, size: 18),
+            onTap: () => setState(() => _expanded = !_expanded),
+          ),
         ),
-      ),
-      if (_expanded) ...[
-        for (final type in appleCoreTypes) ...[
+      if (widget.setup || _expanded) ...[
+        for (final type in appleCoreTypes.where((t) => !widget.setup || widget.available.contains(t))) ...[
           Divider(height: 1, color: p.line),
           _choice(context, type),
         ],
-        if (widget.available.isNotEmpty || widget.optionalRows.isNotEmpty) ...[
+        if (widget.setup || widget.optionalRows.isNotEmpty) ...[
           const SizedBox(height: S.x3),
           Semantics(header: true, child: Text(l.profileSetupOptional, style: F.head.copyWith(color: p.ink))),
-          for (final type in widget.available) ...[
+          for (final type in appleOptionalPrefs.keys.where(widget.available.contains)) ...[
             Divider(height: 1, color: p.line),
             _choice(context, type),
+          ],
+          if (widget.setup) ...[
+            Divider(height: 1, color: p.line),
+            _choice(context, HealthPermType.oxygenSaturation,
+              disabledHint: app.oxygen.setupPair == null ? l.strapOxygenPair
+                  : !widget.available.contains(HealthPermType.oxygenSaturation) ? l.healthPermUnsupported
+                  : null),
           ],
           ...widget.optionalRows,
         ],
       ],
-      if (widget.setup && _canSave)
-        Semantics(liveRegion: true, child: Text(
-          _scope(l),
-          style: F.body.copyWith(color: p.ink),
-        )),
       if (widget.setup ? !_canSave : _canSave)
         Semantics(
           liveRegion: true,

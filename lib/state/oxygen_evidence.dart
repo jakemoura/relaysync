@@ -264,6 +264,8 @@ Future<OxygenNight> _readNight(
     }
     if (data is! Map || data['points'] is! List) return stale;
     final oldGrant = data['from'];
+    final grantEnd = data['fromThrough'] ?? b;
+    if (grantEnd is! int) return stale;
     for (final point in data['points'] as List) {
       if (point is! List ||
           point.length != 2 ||
@@ -275,7 +277,9 @@ Future<OxygenNight> _readNight(
       if (t < a || t > b || !seconds.contains(t)) continue;
       if (points.containsKey(t)) return stale;
       points[t] = point.last as int;
-      if (oldGrant is int && oldGrant > 0) legacyDigestGrants.add(oldGrant);
+      if (oldGrant is int && oldGrant > 0 && t <= grantEnd) {
+        legacyDigestGrants.add(oldGrant);
+      }
     }
   }
   // Filter before grouping so a stage edit can split a burst and two
@@ -430,6 +434,72 @@ Future<List<_Receipt>> _reduceOffThread(
   List<Map<String, Object?>> stored,
 ) => Isolate.run(() => _reduce(rows, stored));
 
+// An acknowledged drain can replace the previous drain's final second.
+// Keep its first percentage, but use the new drain's row proof and signature.
+bool _supersedeBoundary(
+  Map<String, Object?> old,
+  _Receipt receipt,
+  List<_Receipt> prefixes,
+) {
+  final t = receipt['start'] as int;
+  final start = old['start'] as int;
+  if (old['end'] != t || start > t || (receipt['end'] as int) <= t) {
+    return false;
+  }
+  final data = jsonDecode(old['bursts'] as String);
+  if (data is! Map || data['points'] is! List) return false;
+  final points = data['points'] as List;
+  var previous = start - 1;
+  for (final point in points) {
+    if (point case [int second, int raw]) {
+      if (second <= previous || second > t) return false;
+      if (raw != 1 && (raw < 70 || raw > 100)) return false;
+      previous = second;
+    } else {
+      return false;
+    }
+  }
+  if (previous == t) {
+    final boundary = points.removeLast() as List;
+    final fresh = jsonDecode(receipt['bursts'] as String) as Map;
+    final tail = fresh['points'] as List;
+    if (tail.isEmpty || tail.first[0] != t) {
+      tail.insert(0, boundary);
+    } else if (boundary.last != 1) {
+      tail.first = boundary;
+    }
+    // A Build 37 digest grant belongs to this second, not the new tail.
+    final grantEnd = data['fromThrough'] ?? t;
+    if (grantEnd is! int) return false;
+    if (data['from'] != null && t <= grantEnd) {
+      fresh['from'] = data['from'];
+      fresh['fromThrough'] = t;
+    }
+    receipt['bursts'] = jsonEncode(fresh);
+  }
+  if (start < t) {
+    final breaks = jsonDecode(old['row_breaks'] as String);
+    if (breaks is! List) return false;
+    var lastBreak = start;
+    for (final run in breaks) {
+      if (run case [int second, int _]) {
+        if (second <= lastBreak || second > t) return false;
+        lastBreak = second;
+      } else {
+        return false;
+      }
+    }
+    if (lastBreak == t) breaks.removeLast();
+    prefixes.add({
+      ...old.cast<String, Object>(),
+      'end': t - 1,
+      'row_breaks': jsonEncode(breaks),
+      'bursts': jsonEncode(data),
+    });
+  }
+  return true;
+}
+
 Future<bool> _bankReceipts(
   Database archive,
   List<OxygenSecond> rows,
@@ -442,6 +512,7 @@ Future<bool> _bankReceipts(
   return archive.transaction((tx) async {
     final owner = (await tx.query('permission')).singleOrNull;
     if (owner?['scope'] != scope) return false;
+    final prefixes = <_Receipt>[];
     for (final receipt in receipts) {
       final overlap = await tx.query(
         'receipt',
@@ -450,18 +521,19 @@ Future<bool> _bankReceipts(
       );
       if (overlap.isNotEmpty) {
         final old = overlap.singleOrNull;
-        if (old == null ||
-            old['start'] != receipt['start'] ||
-            old['end'] != receipt['end'] ||
-            old['signature'] != receipt['signature']) {
+        if (old == null) return false;
+        if (old['start'] == receipt['start'] &&
+            old['end'] == receipt['end'] &&
+            old['signature'] == receipt['signature']) {
+          // Replay may refresh row IDs, never the original evidence.
+          receipt['bursts'] = old['bursts'] as String;
+        } else if (!_supersedeBoundary(old, receipt, prefixes)) {
           return false;
         }
-        // Replay may refresh row IDs, never the original evidence.
-        receipt['bursts'] = old['bursts'] as String;
       }
     }
     if (!live()) return false;
-    for (final receipt in receipts) {
+    for (final receipt in [...prefixes, ...receipts]) {
       await tx.insert(
         'receipt',
         receipt,

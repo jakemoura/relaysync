@@ -7,6 +7,7 @@ import '../../health/health_export.dart';
 import '../../health/health_permission_status.dart';
 import '../../l10n/app_localizations.dart';
 import '../../state/app_state.dart';
+import '../../state/experimental_oxygen.dart' show oxygenSharingKey;
 import '../../state/prefs.dart';
 import '../../state/units_controller.dart';
 import '../profile/devices.dart' show RePair;
@@ -41,6 +42,7 @@ class RelaySetup extends StatefulWidget {
 
 class _RelaySetupState extends State<RelaySetup> {
   late RelaySetupStep _step = widget.initial;
+  final _saveError = GlobalKey();
   bool _saving = false;
   bool _failed = false;
   bool _requesting = false;
@@ -68,34 +70,46 @@ class _RelaySetupState extends State<RelaySetup> {
       return;
     }
     // Write capability only. No sample access and no authorization sheet.
+    final types = {...appleCoreTypes, ...appleOptionalPrefs.keys, HealthPermType.oxygenSaturation};
     final status = await MethodChannelHealthAuthReader().read(
-      [for (final type in appleOptionalPrefs.keys) type.key],
+      [for (final type in types) type.key],
     );
     if (!mounted || app.healthSyncEnabled || _draft != null) return;
     final available = {
-      for (final type in appleOptionalPrefs.keys)
+      for (final type in types)
         if (status[type.key] != HealthWriteAuth.unsupported &&
             (type != HealthPermType.rmssd || status[type.key] != HealthWriteAuth.unknown))
           type,
     };
-    final fresh = !app.legacyUpgrade &&
-        Prefs.loaded &&
-        !Prefs.getBool('onboard.completed', false) &&
-        !Prefs.getBool('onboard.saw_profile_setup', false) &&
-        (app.onboardChoice == 'new' ||
-            (app.onboardChoice == null && !Prefs.containsKey('onboarding_choice') &&
-                !Prefs.containsKey('local_profile_json'))) &&
-        ![kHealthSyncPref, Prefs.appleCoreTypes, 'health_share_rmssd', ...appleOptionalPrefs.values]
-            .any(Prefs.containsKey);
+    final fresh = Prefs.loaded && ![
+      kHealthSyncPref, Prefs.appleCoreTypes, 'health_share_rmssd',
+      ...appleOptionalPrefs.values, oxygenSharingKey,
+    ].any(Prefs.containsKey);
     setState(() {
       _available = available;
-      _draft = {
+      _draft = fresh ? available : {
         if (Prefs.appleCoreChoice != null) ...app.healthCore,
-        if (fresh)
-          for (final type in available)
-            if (status[type.key] == HealthWriteAuth.notDetermined) type,
-      };
+      }.intersection(available);
     });
+  }
+
+  Widget _healthPicker(BuildContext c) {
+    const oxygen = HealthPermType.oxygenSaturation;
+    final pair = c.select<AppState, String?>((app) => app.oxygen.setupPair?.remoteId);
+    final draft = _draft!;
+    return Surface(child: AppleSharingPicker(
+      key: ValueKey(pair),
+      enabled: !_busy,
+      initial: pair == null ? draft.difference({oxygen}) : draft,
+      available: _available!,
+      onDraft: (choices) {
+        // Keep the draft preference across pairing trips, never submit a
+        // disabled row or undo an explicit opt-out when returning.
+        if (pair == null && draft.contains(oxygen)) choices.add(oxygen);
+        _draft = choices;
+      },
+      onSetupRequest: _requestHealth,
+    ));
   }
 
   Future<void> _pickUnits(UnitSystem system) async {
@@ -158,7 +172,14 @@ class _RelaySetupState extends State<RelaySetup> {
         setState(() {
           _requesting = false;
           _failed = !saved;
+          if (saved) _draft = null;
         });
+        if (!saved) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            final message = _saveError.currentContext;
+            if (message != null) Scrollable.ensureVisible(message, alignment: .7);
+          });
+        }
       }
     }
   }
@@ -206,7 +227,12 @@ class _RelaySetupState extends State<RelaySetup> {
       label,
       soft: true,
       color: p.coral,
-      onTap: _busy ? null : () => goto(c, page),
+      onTap: _busy ? null : () async {
+        await goto(c, page);
+        if (mounted && step == RelaySetupStep.health && !app.healthSyncEnabled) {
+          await _refreshGrants();
+        }
+      },
     );
     final unsupported =
         !app.healthIsApple || status == HealthLinkState.unsupported;
@@ -276,19 +302,13 @@ class _RelaySetupState extends State<RelaySetup> {
                     if (_draft == null)
                       Semantics(liveRegion: true, child: body(l.activityLoading))
                     else
-                      Surface(child: AppleSharingPicker(
-                        enabled: !_busy,
-                        initial: _draft!,
-                        available: _available!,
-                        onDraft: (draft) => _draft = draft,
-                        onSetupRequest: _requestHealth,
-                      )),
+                      _healthPicker(c),
                   ] else ...[
                     Semantics(
                       liveRegion: true,
                       child: !sharing
                           ? body(l.settingsHealthSyncOff(app.healthStoreName))
-                          : app.healthCore.isEmpty && app.healthOptional.isEmpty
+                          : app.healthCore.isEmpty && app.healthOptional.isEmpty && !app.oxygen.sharing
                           ? body(l.relayHealthChoose)
                           : permissions.isNotEmpty
                           ? ApplePermissionSummary(statuses: permissions)
@@ -310,6 +330,7 @@ class _RelaySetupState extends State<RelaySetup> {
               const SizedBox(height: S.x6),
               if (_failed)
                 Semantics(
+                  key: _saveError,
                   liveRegion: true,
                   child: Text(
                     l.wellnessCouldNotSave,

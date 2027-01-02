@@ -1,25 +1,31 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:clock/clock.dart';
 import 'package:crypto/crypto.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:openstrap_edge/data/day_label.dart';
 import 'package:openstrap_edge/data/db.dart';
 import 'package:openstrap_edge/health/apple_sync_history.dart';
 import 'package:openstrap_edge/health/health_export.dart';
 import 'package:openstrap_edge/health/health_permission_status.dart';
+import 'package:openstrap_edge/l10n/app_localizations.dart';
 import 'package:openstrap_edge/state/app_state.dart';
 import 'package:openstrap_edge/state/prefs.dart';
 import 'package:openstrap_edge/sync/background_sync.dart';
 import 'package:openstrap_edge/sync/paired_device.dart';
+import 'package:openstrap_edge/ui2/onboarding/relay_setup.dart';
+import 'package:openstrap_edge/ui2/ui2.dart' show buildTheme;
+import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 import 'package:sqflite/sqflite.dart';
 
 import 'support/ed2a_recalc_fixture.dart' show edInit, edFresh, edDrop;
+import 'support/failing_preferences_store.dart';
 import 'support/gen5_history_link.dart';
 import 'support/oxygen_night.dart';
 
@@ -30,6 +36,7 @@ void main() {
   const type = 'oxygen_saturation';
   late OxygenFixture f;
   late String status;
+  String? oxygenStatus;
   late String reply;
   List<List<int>>? legacyOxygen;
   late Completer<void> firstWrite;
@@ -52,6 +59,7 @@ void main() {
     firstWrite = Completer<void>();
     requests.clear();
     status = 'authorized';
+    oxygenStatus = null;
     reply = 'written';
     legacyOxygen = null;
     binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
@@ -64,11 +72,14 @@ void main() {
           return {type: ?legacyOxygen};
         case 'requestWrite':
           requests.add(args['types'] as List<Object?>);
+          if (oxygenStatus == 'notDetermined' && requests.last.contains(type)) {
+            oxygenStatus = 'authorized';
+          }
           return true;
         case 'writeStatus':
           return [
             for (final t in args['types'] as List)
-              {'type': t, 'status': status},
+              {'type': t, 'status': t == type ? oxygenStatus ?? status : status},
           ];
         case 'saveOxygenSaturation':
           writes.add(Map<String, Object?>.from(args));
@@ -100,6 +111,111 @@ void main() {
     expect(f.app.oxygen.sharing, isFalse);
   });
   tearDown(edDrop);
+
+  Future<void> resetSetup() async {
+    final prefs = await SharedPreferences.getInstance();
+    for (final name in [key, kHealthSyncPref, Prefs.appleCoreTypes]) {
+      await prefs.remove(name);
+    }
+    f.app.healthSyncEnabled = false;
+    status = 'notDetermined';
+  }
+
+  for (final includeOxygen in [true, false]) {
+    testWidgets('setup requests exactly the confirmed measurements once, oxygen: $includeOxygen', (t) async {
+      await resetSetup();
+      await t.pumpWidget(ChangeNotifierProvider<AppState>.value(
+        value: f.app,
+        child: MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          theme: buildTheme(Brightness.light),
+          home: RelaySetup(initial: RelaySetupStep.health, onDone: () {}),
+        ),
+      ));
+      await t.pumpAndSettle();
+      Future<void> tap(String label) async {
+        await t.ensureVisible(find.text(label));
+        await t.pumpAndSettle();
+        await t.tap(find.text(label));
+      }
+      if (!includeOxygen) await tap('Blood Oxygen');
+      await tap('Review and share');
+      await t.pumpAndSettle();
+      expect(requests, isEmpty);
+      expect(writes, isEmpty);
+      expect(f.app.healthSyncEnabled, isFalse);
+      expect(f.app.oxygen.sharing, isFalse);
+      await tap('Confirm');
+      // The paired grant is persisted in the real synthetic SQLite archive.
+      for (var i = 0; i < 300 && f.app.healthPermissions.isEmpty; i++) {
+        await t.pump(const Duration(milliseconds: 50));
+        await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+      }
+      await t.pumpAndSettle();
+      final selected = {
+        ...appleCoreTypes,
+        ...appleOptionalPrefs.keys,
+        if (includeOxygen) HealthPermType.oxygenSaturation,
+      };
+      expect(f.app.healthSyncEnabled, isTrue);
+      expect(f.app.healthCore, appleCoreTypes);
+      expect(f.app.healthOptional, appleOptionalPrefs.keys.toSet());
+      expect(f.app.oxygen.sharing, includeOxygen);
+      final keys = selected.map((t) => t.key);
+      expect(requests.single, unorderedEquals(keys));
+      expect(f.app.healthPermissions.keys, unorderedEquals(keys));
+      expect(writes, isEmpty);
+      await t.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  test('setup allows oxygen alone and never prompts again after denial', () async {
+    await resetSetup();
+    expect(await f.app.saveAppleSelection({HealthPermType.oxygenSaturation}), isTrue);
+    expect(requests.single, [type]);
+    expect(f.app.healthCore, isEmpty);
+    expect(f.app.healthOptional, isEmpty);
+    status = 'denied';
+    await f.app.requestHealth();
+    expect(requests, hasLength(1));
+    expect(f.app.healthPermissions, {type: HealthWriteAuth.denied});
+    expect(writes, isEmpty);
+  });
+
+  test('setup rolls back a refused oxygen timestamp before a narrower retry', () async {
+    await resetSetup();
+    final original = SharedPreferencesStorePlatform.instance;
+    SharedPreferencesStorePlatform.instance = FailingPreferencesStore(original, key: key);
+    addTearDown(() => SharedPreferencesStorePlatform.instance = original);
+    final before = await Prefs.readStored();
+    expect(await f.app.saveAppleSelection({
+      HealthPermType.sleep, HealthPermType.hrv, HealthPermType.oxygenSaturation,
+    }), isFalse);
+    expect(await Prefs.readStored(), before);
+    expect(f.app.healthSyncEnabled, isFalse);
+    expect(f.app.oxygen.sharing, isFalse);
+    expect(requests, isEmpty);
+    expect(await f.app.saveAppleSelection({HealthPermType.steps}), isTrue);
+    expect(requests.single, ['steps']);
+    await f.restartApple();
+    expect(f.app.oxygen.sharing, isFalse);
+  });
+
+  test('setup cannot revive a refused oxygen stop in a combined sheet', () async {
+    status = 'notDetermined';
+    await LocalDb.setCursor(LocalDb.kOxygenShareDenied, '1');
+    await f.app.oxygen.refresh();
+    expect(f.app.oxygen.stopPending, isTrue);
+    await f.app.requestHealth();
+    status = 'authorized';
+    await f.app.checkHealth();
+    expect(f.app.healthState, HealthLinkState.needsPermission);
+    expect(writes, isEmpty);
+    expect(requests, isEmpty);
+    expect(f.app.oxygen.sharing, isFalse);
+    expect(await LocalDb.getCursor(LocalDb.kOxygenShareDenied), '1');
+  });
 
   Future<void> allow() async {
     final start = DateTime.fromMillisecondsSinceEpoch(f.start * 1000 - 1);
@@ -191,6 +307,29 @@ void main() {
     await f.link.complete();
     await f.saveNight(imported: imported);
     expect(f.app.oxygen.value.nights[f.day]?.value, imported ? isNull : 96.5);
+  }
+
+  for (final preauthorized in [false, true]) {
+    test('combined setup delivers when only oxygen is granted, preauthorized: $preauthorized', () async {
+      await resetSetup();
+      await night();
+      status = 'denied';
+      oxygenStatus = preauthorized ? 'authorized' : 'notDetermined';
+      final selected = {...appleCoreTypes, ...appleOptionalPrefs.keys, HealthPermType.oxygenSaturation};
+      expect(await f.app.saveAppleSelection(selected), isTrue);
+      expect(requests.single, unorderedEquals([
+        for (final t in selected)
+          if (!preauthorized || t.key != type) t.key,
+      ]));
+      expect(f.app.healthPermissions[type], HealthWriteAuth.authorized);
+      expect(f.app.healthState, HealthLinkState.ready);
+      await firstWrite.future.timeout(const Duration(seconds: 4));
+      expect(writes, hasLength(1));
+      await f.app.resumeAppleHealth();
+      await f.app.healthSyncNow();
+      expect(writes, hasLength(1));
+      expect(requests, hasLength(1));
+    });
   }
 
   test(
@@ -509,6 +648,139 @@ void main() {
       expect(writes, isEmpty);
     },
   );
+
+  for (final (length, old, next, expected) in [
+    (1, 97, 0, 97),
+    (5, 97, 0, 97),
+    (5, 97, 1, 97),
+    (5, 97, 96, 97),
+    (5, 0, 96, 96),
+    (5, 1, 96, 96),
+  ]) {
+    test(
+      'owned boundary overlap ($length seconds, $old then $next) survives replay and exports once',
+      () async {
+        await allow();
+        const offset = 1800;
+        final t = f.start + offset;
+        final db = await LocalDb.instance;
+        Future<Map<String, Object?>> boundary() async => (await db.rawQuery(
+          'SELECT rowid, counter, ts_subsec FROM decoded_onehz WHERE rec_ts = ?',
+          [t],
+        )).single;
+        var record = 0;
+        Uint8List frame(int i, int raw, int ticks) {
+          final row = f.frame(offset + i, raw, record: record++);
+          ByteData.sublistView(row).setUint16(11, ticks, Endian.little);
+          return row;
+        }
+
+        await f.link.sync([
+          if (length > 1) ...[
+            frame(-4, 94, 0),
+            frame(-3, 94, 0),
+            frame(-2, 99, 0),
+            frame(-2, 99, 100),
+            frame(-1, 99, 0),
+            frame(0, old, 0),
+          ],
+          frame(0, old, 0),
+        ]);
+        final before = await boundary();
+        expect(before['ts_subsec'], 0);
+        final path = '${f.folder.path}/local-readings.db';
+        final archive = await openDatabase(path);
+        final original = (await archive.query('receipt')).single;
+        final breaks = jsonDecode(original['row_breaks'] as String) as List;
+        if (length > 1) {
+          expect(breaks.map((run) => run[0]), [t - 2, t]);
+        }
+        final data = jsonDecode(original['bursts'] as String) as Map;
+        await archive.update('receipt', {
+          'bursts': jsonEncode({...data, 'from': 123}),
+        });
+        await archive.close();
+
+        final tail = [
+          frame(0, next, 32440),
+          for (var i = 1; i <= 4; i++) frame(i, i <= 2 ? 94 : 99, 32440),
+        ];
+        await f.link.sync(tail);
+        final after = await boundary();
+        expect(after['counter'], (before['counter'] as int) + 1);
+        expect(after['ts_subsec'], 32440);
+        expect(after['rowid'], isNot(before['rowid']));
+        expect(f.link.acknowledgements, hasLength(2));
+        await f.saveNight();
+        expect(f.app.oxygen.value.nights[f.day]?.value, expected);
+        await f.app.healthSyncNow();
+        expect(writes.single['value'], expected);
+
+        await f.link.sync(tail);
+        expect(f.app.oxygen.value.failed, isFalse);
+        final replay = await boundary();
+        expect(replay['rowid'], isNot(after['rowid']));
+        final reopened = await openDatabase(path);
+        final spans = await reopened.query('receipt', orderBy: 'start');
+        await reopened.close();
+        expect(spans, hasLength(length == 1 ? 1 : 2));
+        if (length > 1) {
+          final prefix = spans.first;
+          expect([prefix['start'], prefix['end']], [t - 4, t - 1]);
+          expect(prefix['first_row'], original['first_row']);
+          expect(jsonDecode(prefix['row_breaks'] as String), [breaks.first]);
+          expect(jsonDecode(prefix['bursts'] as String), {
+            'from': 123,
+            'points': (data['points'] as List).take(4).toList(),
+          });
+        }
+        expect([spans.last['start'], spans.last['end']], [t, t + 4]);
+        expect(spans.last['first_row'], replay['rowid']);
+        await f.saveNight();
+        expect(await f.app.healthSyncNow(), 0);
+        await f.restartApple();
+        final night = f.app.oxygen.value.nights[f.day]!;
+        expect(night.value, expected);
+        expect(night.legacyDigestGrants, contains(123));
+        await f.app.healthSyncNow();
+        expect(writes, hasLength(1));
+      },
+    );
+  }
+
+  test('unowned boundary replacement invalidates the night', () async {
+    await f.link.sync([for (var i = 0; i < 6; i++) f.frame(i, 97)]);
+    await f.saveNight();
+    expect(f.app.oxygen.value.nights[f.day]?.value, 97);
+    final db = await LocalDb.instance;
+    await db.rawInsert(
+      'INSERT OR REPLACE INTO decoded_onehz SELECT * FROM decoded_onehz WHERE rec_ts = ?',
+      [f.start + 5],
+    );
+    await f.saveNight();
+    final night = f.app.oxygen.value.nights[f.day]!;
+    expect(night.pending, isFalse);
+    expect(night.value, isNull);
+  });
+
+  for (final legacy in [false, true]) {
+    final shape = legacy ? 'aggregate boundary' : 'interior';
+    test('refuse $shape overlap', () async {
+      await f.link.sync([for (var i = 0; i < 5; i++) f.frame(i, 97)]);
+      if (legacy) {
+        await f.reopenV3([f.start, f.start + 4, 5, 97.0], consent: 1);
+      }
+      await f.link.sync([
+        for (var i = 0; i < 5; i++)
+          f.frame((legacy ? 4 : 2) + i, 96, record: 5 + i),
+      ]);
+      expect(f.link.acknowledgements, hasLength(2));
+      expect(f.app.oxygen.value.failed, isTrue);
+      await f.saveNight();
+      expect(f.app.oxygen.value.nights[f.day]?.value, isNull);
+      expect(writes, isEmpty);
+    });
+  }
 
   for (final split in [null, 1830, 1220, 13]) {
     test(

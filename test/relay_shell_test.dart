@@ -516,7 +516,10 @@ void _supportedHealth(WidgetTester t, {bool rmssd = true, Map<String, String> st
   messenger.setMockMethodCallHandler(channel, (call) async {
     expect(call.method, 'writeStatus');
     final keys = (call.arguments['types'] as List).cast<String>();
-    expect(keys, unorderedEquals(appleOptionalPrefs.keys.map((type) => type.key)));
+    expect(keys, unorderedEquals([
+      for (final type in {...appleCoreTypes, ...appleOptionalPrefs.keys, HealthPermType.oxygenSaturation})
+        type.key,
+    ]));
     return [
       for (final key in keys)
         {'type': key, 'status': key == 'rmssd' && !rmssd ? 'unsupported' : statuses[key] ?? 'notDetermined'},
@@ -2628,7 +2631,7 @@ void main() {
       expect(find.text('Review and share'), findsOneWidget);
       expect(find.textContaining('Choose what RelaySync can send to Apple Health.'), findsOneWidget);
       await _setupFrame(t, '03-health');
-      await _discloseHealth(t);
+      expect(find.byKey(const ValueKey(HealthPermType.sleep)), findsOneWidget);
       await _setupFrame(t, '06-fresh-choices');
       await t.ensureVisible(find.text('Review and share'));
       await t.pumpAndSettle();
@@ -2769,9 +2772,8 @@ void main() {
       await t.runAsync(resumed.loadLegacySetup);
       await _mount(t, resumed, setupComplete: false);
       expect(find.byType(AppleSharingPicker), findsOneWidget);
-      await _discloseHealth(t);
-      expect(appleOptionalPrefs.keys.any((type) => _checked(t, type)), isFalse);
-      expect(appleCoreTypes.any((type) => _checked(t, type)), isFalse);
+      expect(appleOptionalPrefs.keys.every((type) => _checked(t, type)), isTrue);
+      expect(appleCoreTypes.every((type) => _checked(t, type)), isTrue);
       await _tap(t, find.text('Continue without sharing'));
       await _tap(t, find.text('Done'));
       expect(find.byType(BevelDashboard), findsOneWidget);
@@ -2853,7 +2855,6 @@ void main() {
       await Prefs.reload();
       final app = _App();
       await _mount(t, app, setupComplete: false, size: const Size(390, 2600));
-      await _discloseHealth(t);
       await _tap(t, find.text('Steps'));
       final request = find.text('Review and share');
       final advance = find.text('Continue without sharing');
@@ -2970,14 +2971,95 @@ void main() {
     await t.pumpWidget(const SizedBox.shrink());
   }, variant: ios);
 
+  for (final locale in AppLocalizations.supportedLocales) {
+    testWidgets('setup shows all eleven measurements and respects Blood Oxygen opt-out: $locale', (t) async {
+      _supportedHealth(t);
+      SharedPreferences.setMockInitialValues({Prefs.setup21: 'health'});
+      await Prefs.reload();
+      final app = _App()..paired = PairedDevice('primary', 'A', generation: 'gen5');
+      await _mount(t, app, setupComplete: false, scale: 2, size: const Size(320, 568),
+          language: locale.languageCode);
+      final l = AppLocalizations.of(t.element(find.byType(RelaySetup)))!;
+      expect(l.localeName, locale.languageCode);
+      for (final type in HealthPermType.values) {
+        final row = find.byKey(ValueKey(type));
+        if (type == HealthPermType.workout || type == HealthPermType.weight) {
+          expect(row, findsNothing);
+        } else {
+          expect(_checked(t, type), isTrue, reason: type.key);
+          expect(t.widget<Semantics>(row).properties.enabled, isTrue);
+        }
+      }
+      expect(find.text(l.relayHealthCount(11)), findsOneWidget);
+      await _tap(t, find.text(l.appleOxygenTitle));
+      await _tap(t, find.byType(BackButton));
+      await _tap(t, find.text(l.actionContinue));
+      expect(_checked(t, HealthPermType.oxygenSaturation), isFalse);
+      await _tap(t, find.text(l.relayHealthReview));
+      final dialog = find.byType(AlertDialog);
+      expect(find.descendant(of: dialog, matching: find.textContaining(l.appleOxygenTitle)), findsNothing);
+      expect(app.healthRequests, 0);
+      expect(app.oxygen.sharing, isFalse);
+      await _tap(t, find.text(l.activityConfirm));
+      expect(app.healthRequests, 1);
+      expect(app.healthCore, appleCoreTypes);
+      expect(app.healthOptional, appleOptionalPrefs.keys.toSet());
+      expect(app.oxygen.sharing, isFalse);
+      expect((await Prefs.readStored())[oxygenSharingKey], isNull);
+      await t.pumpWidget(const SizedBox.shrink());
+    }, variant: ios);
+  }
+
+  for (final gen4 in [false, true]) {
+    testWidgets('setup disables Blood Oxygen without Gen5, gen4: $gen4', (t) async {
+      _supportedHealth(t);
+      SharedPreferences.setMockInitialValues({Prefs.setup21: 'health'});
+      await Prefs.reload();
+      final app = _App();
+      if (gen4) app.paired = PairedDevice('old', 'B', generation: 'gen4');
+      await _mount(t, app, setupComplete: false);
+      final l = AppLocalizations.of(t.element(find.byType(RelaySetup)))!;
+      const oxygen = HealthPermType.oxygenSaturation;
+      final row = find.byKey(const ValueKey(oxygen));
+      expect(find.text(l.strapOxygenPair), findsOneWidget);
+      expect(t.widget<Semantics>(row).properties.enabled, isFalse);
+      await _tap(t, row);
+      expect(_checked(t, oxygen), isFalse);
+      expect(find.text('10 selected'), findsOneWidget);
+      if (gen4) {
+        await _confirmSharing(t);
+        expect(app.healthCore, appleCoreTypes);
+        expect(app.healthOptional, appleOptionalPrefs.keys.toSet());
+        expect(app.oxygen.sharing, isFalse);
+        expect(app.healthRequests, 1);
+      } else {
+        await _tap(t, find.text('Steps'));
+        await _tap(t, find.byType(BackButton));
+        await _tap(t, find.byType(BackButton));
+        app.paired = PairedDevice('primary', 'A', generation: 'gen5');
+        await _tap(t, find.text('Continue'));
+        await _tap(t, find.text('Continue'));
+        expect(t.widget<Semantics>(row).properties.enabled, isTrue);
+        expect(_checked(t, oxygen), isTrue);
+        expect(_checked(t, HealthPermType.steps), isFalse);
+        expect(find.text(l.strapOxygenPair), findsNothing);
+        await _tap(t, find.text('Review and share'));
+        expect(find.descendant(of: find.byType(AlertDialog), matching: find.textContaining(l.appleOxygenTitle)), findsOneWidget);
+        await _tap(t, find.text('Cancel'));
+        expect(app.healthRequests, 0);
+        expect(app.oxygen.sharing, isFalse);
+      }
+      await t.pumpWidget(const SizedBox.shrink());
+    }, variant: ios);
+  }
+
   testWidgets('2.1 HRV alone is opt-in and leaves unrelated sharing off', (t) async {
     _supportedHealth(t);
     SharedPreferences.setMockInitialValues({Prefs.setup21: 'health'});
     await Prefs.reload();
     final app = _App();
     await _mount(t, app, setupComplete: false);
-    await _discloseHealth(t);
-    for (final type in appleOptionalPrefs.keys) {
+    for (final type in {...appleCoreTypes, ...appleOptionalPrefs.keys}) {
       expect(_checked(t, type), isTrue);
       if (type != HealthPermType.rmssd) await _tap(t, find.byKey(ValueKey(type)));
     }
@@ -3002,28 +3084,27 @@ void main() {
     await Prefs.reload();
     final app = _App();
     await _mount(t, app, setupComplete: false);
-    expect(find.textContaining('Active Energy, Resting Energy'), findsOneWidget);
-    await _discloseHealth(t);
+    expect(find.text('10 selected'), findsOneWidget);
     expect(appleOptionalPrefs.keys.every((type) => _checked(t, type)), isTrue);
-    expect(appleCoreTypes.any((type) => _checked(t, type)), isFalse);
+    expect(appleCoreTypes.every((type) => _checked(t, type)), isTrue);
     await _tap(t, find.byKey(const ValueKey(HealthPermType.activeEnergy)));
     await _tap(t, find.byType(BackButton));
     await _tap(t, find.text('Continue'));
     await _tap(t, find.text('Review and share'));
     expect(find.textContaining('Past days and nights'), findsOneWidget);
-    expect(find.textContaining('Active Energy'), findsNothing);
-    expect(find.textContaining('Resting Energy'), findsWidgets);
+    final dialog = find.byType(AlertDialog);
+    expect(find.descendant(of: dialog, matching: find.textContaining('Active Energy')), findsNothing);
+    expect(find.descendant(of: dialog, matching: find.textContaining('Resting Energy')), findsOneWidget);
     await _setupFrame(t, '03-confirm');
     await _tap(t, find.text('Cancel'));
     expect(app.healthSyncEnabled, isFalse);
-    await _discloseHealth(t);
     expect(_checked(t, HealthPermType.activeEnergy), isFalse);
     expect((await Prefs.readStored()).keys.where((key) => key.startsWith('health')), isEmpty);
     expect(app.healthRequests, 0);
     await _confirmSharing(t);
     expect(app.healthRequests, 1);
     final stored = await Prefs.readStored();
-    expect(stored[Prefs.appleCoreTypes], '');
+    expect(appleCoreSelection(stored[Prefs.appleCoreTypes]), appleCoreTypes);
     expect(stored[kHealthSyncPref], isTrue);
     expect(stored['health_share_active_energy'], isNull);
     expect(stored['health_share_basal_energy'], isTrue);
@@ -3042,13 +3123,11 @@ void main() {
     await Prefs.reload();
     final app = _App();
     await _mount(t, app, setupComplete: false);
-    await _discloseHealth(t);
     await _tap(t, find.byKey(const ValueKey(HealthPermType.activeEnergy)));
-    await _tap(t, find.text('Measurements'));
     await _confirmSharing(t);
     expect(find.text('Could not save. Try again.'), findsOneWidget);
-    expect(find.text('4 selected'), findsOneWidget);
-    expect(find.textContaining('Active Energy'), findsNothing);
+    expect(find.text('9 selected'), findsOneWidget);
+    expect(_checked(t, HealthPermType.activeEnergy), isFalse);
     expect(app.healthRequests, 0);
     expect(app.healthSyncEnabled, isFalse);
     expect((await Prefs.readStored()).keys.where((key) => key.startsWith('health')), isEmpty);
@@ -3058,21 +3137,76 @@ void main() {
     await t.pumpWidget(const SizedBox.shrink());
   }, variant: ios);
 
+  for (final (language, appearance) in [('en', AppThemeChoice.dark), ('de', AppThemeChoice.light)]) {
+    testWidgets('refused setup save reveals the error and Review at 200%: $language', (t) async {
+      await t.runAsync(loadFonts);
+      _supportedHealth(t);
+      SharedPreferences.setMockInitialValues({Prefs.setup21: 'health'});
+      final store = SharedPreferencesStorePlatform.instance;
+      SharedPreferencesStorePlatform.instance = FailingPreferencesStore(store, key: kHealthSyncPref);
+      addTearDown(() => SharedPreferencesStorePlatform.instance = store);
+      await Prefs.reload();
+      final app = _App()..paired = PairedDevice('primary', 'A', generation: 'gen5');
+      await _mount(t, app, setupComplete: false, size: const Size(320, 568),
+          scale: 2, language: language, appearance: appearance);
+      final l = AppLocalizations.of(t.element(find.byType(RelaySetup)))!;
+      final review = find.text(l.relayHealthReview);
+      final error = find.text(l.wellnessCouldNotSave);
+      await _tap(t, find.text(l.appleOxygenTitle));
+      await Scrollable.ensureVisible(t.element(review), alignment: .90);
+      await t.pumpAndSettle();
+      await t.tap(review);
+      await t.pumpAndSettle();
+      await _tap(t, find.text(l.activityConfirm));
+
+      final viewport = t.getRect(find.ancestor(of: error, matching: find.byType(SingleChildScrollView)));
+      final button = find.ancestor(of: review, matching: find.byType(BigButton));
+      for (final target in [error, button]) {
+        final bounds = t.getRect(target);
+        expect(viewport.intersect(bounds), bounds, reason: '$target inside $viewport');
+        expect(target.hitTestable(), findsOneWidget);
+      }
+      await _setupFrame(t, '03-refused-$language');
+      expect(_checked(t, HealthPermType.oxygenSaturation), isFalse);
+      expect(find.text(l.relayHealthCount(10)), findsOneWidget);
+      expect(app.healthSyncEnabled, isFalse);
+      expect(app.oxygen.sharing, isFalse);
+      expect(app.healthRequests, 0);
+      expect((await Prefs.readStored()).keys.where((key) => key.startsWith('health')), isEmpty);
+
+      await t.tap(review);
+      await t.pumpAndSettle();
+      final dialog = find.byType(AlertDialog);
+      expect(dialog, findsOneWidget);
+      expect(find.descendant(of: dialog, matching: find.textContaining(l.appleOxygenTitle)), findsNothing);
+      expect(app.healthSyncEnabled, isFalse);
+      expect(app.healthRequests, 0);
+      await _tap(t, find.text(l.activityConfirm));
+      expect(error, findsNothing);
+      expect(app.healthRequests, 1);
+      expect(app.healthSyncEnabled, isTrue);
+      expect(app.healthCore, appleCoreTypes);
+      expect(app.healthOptional, appleOptionalPrefs.keys.toSet());
+      expect(app.oxygen.sharing, isFalse);
+      expect((await Prefs.readStored())[oxygenSharingKey], isNull);
+      await t.pumpWidget(const SizedBox.shrink());
+    }, variant: ios);
+  }
+
   for (final prior in [
-    {'onboard.completed': true},
-    {'onboarding_choice': 'existing'},
-    {'local_profile_json': '{}'},
     {kHealthSyncPref: false},
     {'health_hrv_from_ms': 0},
     {'health_share_active_energy': false},
+    {oxygenSharingKey: 0},
   ]) {
-    testWidgets('upgrade or explicit off leaves draft empty: ${prior.keys.single}', (t) async {
+    testWidgets('explicit off leaves draft empty: ${prior.keys.single}', (t) async {
       _supportedHealth(t);
       SharedPreferences.setMockInitialValues({Prefs.setup21: 'health', ...prior});
       await Prefs.reload();
-      final app = _App();
+      final app = _App()..paired = PairedDevice('primary', 'A', generation: 'gen5');
       await _mount(t, app, setupComplete: false);
-      await _discloseHealth(t);
+      expect(_checked(t, HealthPermType.oxygenSaturation), isFalse);
+      expect(appleCoreTypes.any((type) => _checked(t, type)), isFalse);
       expect(appleOptionalPrefs.keys.any((type) => _checked(t, type)), isFalse);
       await _tap(t, find.text('Skip setup'));
       expect(app.healthRequests, 0);
@@ -3084,25 +3218,29 @@ void main() {
     }, variant: ios);
   }
 
-  testWidgets('fresh draft never assumes unknown, denied or previously granted types', (t) async {
+  testWidgets('setup defaults depend on support, not profile or prior OS decisions', (t) async {
     _supportedHealth(t, statuses: {
+      'sleep': 'unsupported',
+      'oxygen_saturation': 'unsupported',
       'active_energy': 'unknown',
       'basal_energy': 'denied',
       'hrv': 'authorized',
       'rmssd': 'unknown',
     });
-    SharedPreferences.setMockInitialValues({Prefs.setup21: 'health'});
+    SharedPreferences.setMockInitialValues({Prefs.setup21: 'health', 'local_profile_json': '{}'});
     await Prefs.reload();
-    final app = _App();
+    final app = _App()..paired = PairedDevice('primary', 'A', generation: 'gen5');
     await _mount(t, app, setupComplete: false);
-    await _discloseHealth(t);
     expect(find.byKey(const ValueKey(HealthPermType.rmssd)), findsNothing);
-    expect(_checked(t, HealthPermType.activeEnergy), isFalse);
-    expect(_checked(t, HealthPermType.basalEnergy), isFalse);
-    expect(_checked(t, HealthPermType.hrv), isFalse);
+    expect(find.byKey(const ValueKey(HealthPermType.sleep)), findsNothing);
+    expect(_checked(t, HealthPermType.oxygenSaturation), isFalse);
+    expect(_checked(t, HealthPermType.activeEnergy), isTrue);
+    expect(_checked(t, HealthPermType.basalEnergy), isTrue);
+    expect(_checked(t, HealthPermType.hrv), isTrue);
     expect(_checked(t, HealthPermType.wristTemperature), isTrue);
     await _confirmSharing(t);
-    expect(app.healthOptional, {HealthPermType.wristTemperature});
+    expect(app.healthCore, appleCoreTypes.difference({HealthPermType.sleep}));
+    expect(app.healthOptional, appleOptionalPrefs.keys.toSet().difference({HealthPermType.rmssd}));
     expect(app.healthRequests, 1);
     await t.pumpWidget(const SizedBox.shrink());
   }, variant: ios);
@@ -3128,9 +3266,8 @@ void main() {
     await Prefs.reload();
     final app = _App();
     await _mount(t, app, setupComplete: false);
-    await _discloseHealth(t);
     expect(find.byKey(const ValueKey(HealthPermType.rmssd)), findsNothing);
-    for (final type in appleOptionalPrefs.keys.where((t) => t != HealthPermType.rmssd)) {
+    for (final type in {...appleCoreTypes, ...appleOptionalPrefs.keys}.difference({HealthPermType.rmssd})) {
       expect(_checked(t, type), isTrue);
       await _tap(t, find.byKey(ValueKey(type)));
     }
@@ -3285,6 +3422,27 @@ void main() {
     expect(stored[Prefs.appleCoreTypes], '');
     expect(stored[kHealthSyncPref], isTrue);
     expect(stored['health_hrv_from_ms'], 12345);
+    await t.pumpWidget(const SizedBox.shrink());
+  }, variant: ios);
+
+  testWidgets('setup restores a saved core-only scope when review turns sharing off', (t) async {
+    _supportedHealth(t);
+    SharedPreferences.setMockInitialValues({
+      Prefs.setup21: 'health',
+      Prefs.appleCoreTypes: 'steps',
+      kHealthSyncPref: true,
+    });
+    await Prefs.reload();
+    final app = _PermissionsApp()..healthSyncEnabled = true;
+    await _mount(t, app, setupComplete: false);
+    await _tap(t, find.text('Review permissions'));
+    await _tap(t, find.byType(Switch));
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect(find.text('1 selected'), findsOneWidget);
+    expect(_checked(t, HealthPermType.steps), isTrue);
+    expect(app.healthSyncEnabled, isFalse);
+    expect(app.healthRequests, 0);
     await t.pumpWidget(const SizedBox.shrink());
   }, variant: ios);
 

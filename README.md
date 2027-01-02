@@ -59,7 +59,9 @@ again on the next launch.
 1. Open RelaySync and follow the Bluetooth pairing steps. Check the band shown.
 2. Review your profile and units. Weight is needed for active calories.
    Resting energy also uses height, age and sex.
-3. Pick individual Apple Health measurements, or continue without sharing.
+3. Review Apple Health measurements. With no saved choices, all supported
+   measurements start checked. Blood Oxygen requires a paired WHOOP 5.0 or MG.
+   Uncheck anything you don't want, then confirm, or continue without sharing.
 4. Choose a background sync interval. iOS schedules background work, so an
    interval is a preference, not a guaranteed delivery time.
 
@@ -111,7 +113,7 @@ You don't need an Apple Shortcut for this flow.
 - **Blood oxygen:** RelaySync records readings from your paired primary
   WHOOP 5.0 automatically during normal syncs, even in the background.
   A nightly estimate can appear under **Preliminary**. Sharing starts off.
-  Enabling **Blood Oxygen** in **Settings → Apple Health** automatically
+  Confirming **Blood Oxygen** in setup or **Settings → Apple Health**
   shares eligible past and new nights. Each estimate is dated at the sleep
   midpoint, or one second before wake if the midpoint falls on the previous
   day. A midnight wake has no earlier point that day and is not sent.

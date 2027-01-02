@@ -844,6 +844,15 @@ class HealthExporter {
     return (await _authReader.read([key]))[key] ?? HealthWriteAuth.unknown;
   }
 
+  // A refused withdrawal can leave a timestamp without a live paired grant.
+  Future<HealthWriteAuth> _selectedOxygenStatus(ExperimentalOxygen? oxygen) async {
+    if (oxygen == null || !oxygen.sharing) return HealthWriteAuth.unknown;
+    final from = (await Prefs.readStored([oxygenSharingKey]))[oxygenSharingKey];
+    if (from is! int || from <= 0) return HealthWriteAuth.unknown;
+    final status = await oxygenStatus();
+    return oxygen.sharing ? status : HealthWriteAuth.unknown;
+  }
+
   Future<List<String>> _selectedMeasurements() async {
     final choices = await Prefs.readStored(appleMeasurementPrefs.values);
     return [
@@ -1217,10 +1226,13 @@ class HealthExporter {
   }
 
   /// The sheet finishing does not mean any particular type was granted.
-  Future<HealthLinkState> check() async {
+  Future<HealthLinkState> check({ExperimentalOxygen? oxygen}) async {
     try {
       if (_apple) {
-        return await _appleEnabled() && _appleGrants(await permissionStatuses()).isNotEmpty
+        if (!await _appleEnabled()) return HealthLinkState.needsPermission;
+        if (_appleGrants(await permissionStatuses()).isNotEmpty) return HealthLinkState.ready;
+        // Oxygen has a separate paired grant and isn't in permissionStatuses.
+        return await _selectedOxygenStatus(oxygen) == HealthWriteAuth.authorized
             ? HealthLinkState.ready
             : HealthLinkState.needsPermission;
       }
@@ -1237,7 +1249,12 @@ class HealthExporter {
 
   /// Open the system grant flow (HealthKit sheet / Health Connect permission UI).
   /// Call from a user gesture.
-  Future<HealthLinkState> request({HealthPermType? measurement, bool coreOnly = false}) async {
+  Future<HealthLinkState> request({
+    HealthPermType? measurement,
+    bool coreOnly = false,
+    ExperimentalOxygen? oxygen,
+  }) async {
+    final combinedOxygen = !coreOnly && measurement == null ? oxygen : null;
     try {
       if (_apple) {
         if (!await _appleEnabled()) return HealthLinkState.needsPermission;
@@ -1250,13 +1267,16 @@ class HealthExporter {
       if (_apple && !await _appleEnabled()) return HealthLinkState.needsPermission;
       if (_apple) {
         final extra = coreOnly ? const <String>[] : await _selectedMeasurements();
-        if (measurement == HealthPermType.oxygenSaturation && !coreOnly) {
-          final from = (await Prefs.readStored([oxygenSharingKey]))[oxygenSharingKey];
-          if (from is! int || from <= 0) return HealthLinkState.needsPermission;
-          final status = await oxygenStatus();
-          if (status == HealthWriteAuth.authorized) return HealthLinkState.ready;
-          if (status != HealthWriteAuth.notDetermined) return HealthLinkState.needsPermission;
-          extra.add(HealthPermType.oxygenSaturation.key);
+        const saturation = HealthPermType.oxygenSaturation;
+        final oxygenOnly = measurement == saturation ||
+            (measurement == null && selected.isEmpty && extra.isEmpty && !coreOnly);
+        if (!coreOnly && (measurement == null || measurement == saturation)) {
+          final status = await _selectedOxygenStatus(oxygen);
+          if (status == HealthWriteAuth.notDetermined) {
+            extra.add(saturation.key);
+          } else if (oxygenOnly && status == HealthWriteAuth.authorized) {
+            return HealthLinkState.ready;
+          }
         }
         if (!_canPresentHealthSheet) return HealthLinkState.needsPermission;
         if (measurement != null && !extra.contains(measurement.key)) {
@@ -1283,11 +1303,11 @@ class HealthExporter {
           } finally {
             _requestingAppleMeasurement = false;
           }
-          if (measurement == HealthPermType.oxygenSaturation) {
-            return await oxygenStatus() == HealthWriteAuth.authorized
+          if (oxygenOnly) {
+            return await _selectedOxygenStatus(oxygen) == HealthWriteAuth.authorized
                 ? HealthLinkState.ready : HealthLinkState.needsPermission;
           }
-          return check();
+          return check(oxygen: combinedOxygen);
         }
       }
       final completed = await _health.requestAuthorization(
@@ -1296,7 +1316,7 @@ class HealthExporter {
       );
       if (_apple) {
         if (!completed) return HealthLinkState.needsPermission;
-        return check();
+        return check(oxygen: combinedOxygen);
       }
       // WEIGHT is in _types: the scale path need not ask a second time.
       await (await SharedPreferences.getInstance()).setBool(
