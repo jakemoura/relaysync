@@ -55,6 +55,40 @@ void main() {
     },
   );
 
+  test(
+    'a detected window alone is preliminary, not a verified headline',
+    () async {
+      final repo = _Repo();
+      final onset = now.subtract(const Duration(hours: 8));
+      repo.snapshot = {
+        'status': {
+          'today_day': repo.today,
+          'overnight_state': 'building',
+          'recovery_state': 'night_in_progress',
+        },
+        'sleep_window_in_progress': {
+          'onset_ms': onset.millisecondsSinceEpoch.toDouble(),
+          'offset_ms': now.millisecondsSinceEpoch.toDouble(),
+        },
+        'skin_temp_c_provisional': 33.4,
+      };
+      final night = (await RelayDashboardDay.load(repo, now)).night!;
+      expect(night.hasPreliminaryReadings, isTrue);
+      expect(night.endSleepWindow, (start: onset, end: now));
+      expect(night.sleepWindow, isNull);
+      expect(night.skinTemperatureC, isNull);
+      final verified = now.subtract(const Duration(minutes: 10));
+      repo.snapshot!['status']['recovery_state'] = 'provisional';
+      repo.snapshot!['sleep_window_provisional'] = {
+        'onset_ms': onset.millisecondsSinceEpoch,
+        'offset_ms': verified.millisecondsSinceEpoch,
+      };
+      final next = (await RelayDashboardDay.load(repo, now)).night!;
+      expect(next.endSleepWindow, (start: onset, end: verified));
+      expect(next.sleepWindow, next.endSleepWindow);
+    },
+  );
+
   test('every subset of pending readings stays on its own wake date', () async {
     final repo = _Repo();
     final prior = await repo.getToday();
@@ -131,11 +165,14 @@ void main() {
           'skin_temp_c': 33,
           'skin_temp_provisional': {'dev_c': .3},
           'sleep_window_provisional': {'onset_ms': onset, 'offset_ms': wake},
+          if (state == 'provisional')
+            'sleep_window_in_progress': {'onset_ms': onset, 'offset_ms': wake},
           'skin_temp_c_provisional': temperature,
         };
         final night = (await RelayDashboardDay.load(repo, now)).night!;
         expect(night.hasPreliminaryReadings, isFalse);
         expect(night.sleepWindow, isNull);
+        expect(night.endSleepWindow, isNull);
         expect(night.skinTemperatureC, isNull);
       }
     },

@@ -9,6 +9,7 @@ import 'package:flutter/services.dart' show FontLoader, rootBundle;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:openstrap_edge/data/local_repository.dart';
 import 'package:openstrap_edge/l10n/app_localizations.dart';
+import 'package:openstrap_edge/models/overnight_vitals.dart';
 import 'package:openstrap_edge/state/app_state.dart';
 import 'package:openstrap_edge/state/clock_format.dart';
 import 'package:openstrap_edge/state/prefs.dart';
@@ -16,6 +17,7 @@ import 'package:openstrap_edge/state/units_controller.dart';
 import 'package:openstrap_edge/sync/paired_device.dart';
 import 'package:openstrap_edge/ui2/screens/bevel_dashboard.dart';
 import 'package:openstrap_edge/ui2/screens/relay_home.dart';
+import 'package:openstrap_edge/ui2/screens/signal.dart';
 import 'package:openstrap_edge/ui2/ui2.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -31,6 +33,7 @@ final _window = {
 class _Repo extends LocalRepository {
   String state = 'provisional';
   Map<String, int> window = _window;
+  String proof = 'original';
   int reads = 0;
   Completer<void>? refreshing;
 
@@ -51,7 +54,10 @@ class _Repo extends LocalRepository {
         'sleep_window': _window,
       } else if (state != 'pending') ...{
         'sleep_provisional': {'provisional': true, 'duration_min': 450},
-        'sleep_window_provisional': window,
+        if (state == 'provisional') 'sleep_window_provisional': window,
+        if (state == 'night_in_progress' && window.isNotEmpty)
+          'sleep_window_in_progress': window,
+        'end_sleep_proof': proof,
         'sleep_rmssd_provisional': 46,
         'daily': {'resting_hr_provisional': 52},
       },
@@ -77,9 +83,9 @@ class _App extends AppState {
   final endRequests = <String>[];
 
   @override
-  Future<bool> endPreliminarySleep(String date) {
+  Future<bool> endPreliminarySleep(String date, {OvernightVitals? expected}) {
     endRequests.add(date);
-    return super.endPreliminarySleep(date);
+    return super.endPreliminarySleep(date, expected: expected);
   }
 
   @override
@@ -102,6 +108,8 @@ Future<_App> _mount(
   Future<bool> Function(String)? endSleep, {
   Brightness brightness = Brightness.dark,
   bool compact = false,
+  String state = 'provisional',
+  DateTime Function()? now,
 }) async {
   await t.runAsync(() async {
     await loadFonts();
@@ -116,7 +124,7 @@ Future<_App> _mount(
   });
   SharedPreferences.setMockInitialValues({});
   await Prefs.reload();
-  final app = _App();
+  final app = _App()..morning.state = state;
   t.view.devicePixelRatio = 1;
   t.view.physicalSize = compact ? const Size(320, 568) : const Size(393, 852);
   t.platformDispatcher.textScaleFactorTestValue = compact ? 2 : 1;
@@ -138,7 +146,7 @@ Future<_App> _mount(
           locale: Locale(compact ? 'de' : 'en'),
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
-          home: RelayHome(now: () => DateTime(2026, 12, 18, 6, 40), endSleep: endSleep),
+          home: RelayHome(now: now ?? () => DateTime(2026, 12, 18, 6, 40), endSleep: endSleep),
         ),
       ),
     ),
@@ -162,8 +170,37 @@ Future<void> _capture(WidgetTester t, String name) async {
 void main() {
   final platform = TargetPlatformVariant.only(TargetPlatform.iOS);
 
-  testWidgets('default End Sleep forwards the wake day and respects a busy rejection', (t) async {
-    final app = await _mount(t, null);
+  testWidgets('End Sleep appears at wake, not one second before', (t) async {
+    var now = DateTime(2026, 12, 18, 6, 40);
+    final app = await _mount(t, null, state: 'night_in_progress', now: () => now);
+    final wake = now.add(const Duration(seconds: 1));
+    app.morning.window = {..._window, 'offset_ms': wake.millisecondsSinceEpoch};
+    app.insightsRevision.value++;
+    await t.pumpAndSettle();
+    expect(_button, findsNothing);
+    now = wake;
+    await t.pump(const Duration(seconds: 1));
+    await t.pumpAndSettle();
+    expect(_button.hitTestable(), findsOneWidget);
+    expect(t.widget<BevelDashboard>(find.byType(BevelDashboard)).sleepWindow, isNull);
+  }, variant: platform);
+
+  testWidgets('End Sleep rechecks the clock before saving the sheet', (t) async {
+    var now = DateTime.fromMillisecondsSinceEpoch(_window['offset_ms']!);
+    final app = await _mount(t, null, state: 'night_in_progress', now: () => now);
+    final l = AppLocalizations.of(t.element(_button))!;
+    await t.tap(_button);
+    await t.pumpAndSettle();
+    now = now.subtract(const Duration(seconds: 1));
+    await t.tap(_confirm);
+    await t.pumpAndSettle();
+    expect(app.endRequests, isEmpty);
+    expect(_button, findsNothing);
+    expect(find.text(l.relaySleepRecordChanged), findsOneWidget);
+  }, variant: platform);
+
+  testWidgets('default End Sleep forwards the in-progress wake day and respects a busy rejection', (t) async {
+    final app = await _mount(t, null, state: 'night_in_progress');
     final l = AppLocalizations.of(t.element(_button))!;
     await t.tap(_button);
     await t.pumpAndSettle();
@@ -175,7 +212,38 @@ void main() {
     expect(_button.hitTestable(), findsOneWidget);
   }, variant: platform);
 
-  testWidgets('only a verified preliminary window can end, never during sync', (t) async {
+  testWidgets('in-progress sleep requires a detected window and explicit confirmation', (t) async {
+    final calls = <String>[];
+    late final _App app;
+    app = await _mount(t, (date) async {
+      calls.add(date);
+      app.morning.state = 'final';
+      return true;
+    }, state: 'night_in_progress');
+    final l = AppLocalizations.of(t.element(_button))!;
+    app.morning.window = {};
+    app.insightsRevision.value++;
+    await t.pumpAndSettle();
+    expect(find.textContaining(l.relayNightPreliminary), findsOneWidget);
+    expect(_button, findsNothing);
+    app.morning.window = _window;
+    app.insightsRevision.value++;
+    await t.pumpAndSettle();
+    await t.tap(_button);
+    await t.pumpAndSettle();
+    await t.tap(find.text(l.actionCancel));
+    await t.pumpAndSettle();
+    expect(calls, isEmpty);
+    await t.tap(_button);
+    await t.pumpAndSettle();
+    await t.tap(_confirm);
+    await t.pumpAndSettle();
+    expect(calls, [_date]);
+    expect(_button, findsNothing);
+    expect(find.textContaining(l.relayNightPreliminary), findsNothing);
+  }, variant: platform);
+
+  testWidgets('both preliminary states can end, never during sync', (t) async {
     final calls = <String>[];
     final app = await _mount(t, (date) async {
       calls.add(date);
@@ -185,7 +253,17 @@ void main() {
       app.morning.state = state;
       app.insightsRevision.value++;
       await t.pumpAndSettle();
-      expect(find.text('End Sleep'), state == 'provisional' ? findsOneWidget : findsNothing);
+      final preliminary = state == 'provisional' || state == 'night_in_progress';
+      expect(find.text('End Sleep'), preliminary ? findsOneWidget : findsNothing);
+      if (state == 'night_in_progress') {
+        expect(t.widget<BevelDashboard>(find.byType(BevelDashboard)).sleepWindow, isNull);
+        app.sync(true);
+        await t.pumpAndSettle();
+        expect(_button, findsNothing);
+        app.sync(false);
+        await t.pumpAndSettle();
+        expect(_button.hitTestable(), findsOneWidget);
+      }
     }
     await t.tap(_button);
     await t.pumpAndSettle();
@@ -225,15 +303,18 @@ void main() {
     expect(find.text('End Sleep'), findsNothing);
   }, variant: platform);
 
-  for (final delayed in [false, true]) {
-    testWidgets('End Sleep requires a fresh confirmation after revision (delayed: $delayed)', (
+  for (final (state, delayed) in [
+    ('provisional', false), ('provisional', true),
+    ('night_in_progress', false), ('night_in_progress', true),
+  ]) {
+    testWidgets('End Sleep requires a fresh confirmation after revision ($state, delayed: $delayed)', (
       t,
     ) async {
       final calls = <String>[];
       final app = await _mount(t, (date) async {
         calls.add(date);
         return true;
-      });
+      }, state: state);
       final l = AppLocalizations.of(t.element(_button))!;
       t.semantics.tap(find.semantics.byLabel(l.relayEndSleep));
       await t.pumpAndSettle();
@@ -267,6 +348,21 @@ void main() {
       expect(_button, findsNothing);
     }, variant: platform);
   }
+
+  testWidgets('replaced detection needs fresh consent even when times match', (t) async {
+    final app = await _mount(t, null, state: 'night_in_progress');
+    final l = AppLocalizations.of(t.element(_button))!;
+    await t.tap(_button);
+    await t.pumpAndSettle();
+    app.morning.proof = 'corrected';
+    app.insightsRevision.value++;
+    await t.pumpAndSettle();
+    await t.tap(_confirm);
+    await t.pumpAndSettle();
+    expect(app.endRequests, isEmpty);
+    expect(find.text(l.relaySleepRecordChanged), findsOneWidget);
+    expect(_button.hitTestable(), findsOneWidget);
+  }, variant: platform);
 
   testWidgets('cancel does nothing; confirm once, disable while saving and reload', (t) async {
     final calls = <String>[];
@@ -358,6 +454,39 @@ void main() {
     }, variant: platform);
   }
 
+  testWidgets('compact refusal reveals the full notice above navigation and allows immediate retry', (t) async {
+    var calls = 0;
+    late final _App app;
+    app = await _mount(t, (_) async {
+      if (++calls == 1) return false;
+      app.morning.state = 'final';
+      return true;
+    }, state: 'night_in_progress', compact: true, brightness: Brightness.light);
+    final l = AppLocalizations.of(t.element(_button))!;
+    await t.dragFrom(const Offset(140, 425), const Offset(0, -324));
+    await t.pumpAndSettle();
+    final barTop = t.getTopLeft(find.byType(SignalBar)).dy;
+    expect(t.getBottomLeft(_button).dy, lessThanOrEqualTo(barTop));
+    await t.tap(_button);
+    await t.pumpAndSettle();
+    await t.tap(_confirm);
+    await t.pumpAndSettle();
+    final error = find.text(l.sleepLiveEndFailed);
+    final bounds = t.getRect(error);
+    expect(bounds.bottom, lessThanOrEqualTo(barTop));
+    expect(bounds.top, greaterThanOrEqualTo(t.getBottomLeft(_button).dy));
+    expect(t.getTopLeft(_button).dy, greaterThanOrEqualTo(0));
+    expect(_button.hitTestable(), findsOneWidget);
+    await _capture(t, 'retry-in-progress-de-320-200-light');
+    await t.tap(_button);
+    await t.pumpAndSettle();
+    expect(error, findsNothing);
+    await t.tap(_confirm);
+    await t.pumpAndSettle();
+    expect(calls, 2);
+    expect(_button, findsNothing);
+  }, variant: platform);
+
   testWidgets('End Sleep retry preserves unrelated feedback already showing', (t) async {
     await _mount(t, (_) async => false);
     final messenger = ScaffoldMessenger.of(t.element(_button));
@@ -378,12 +507,21 @@ void main() {
   }, variant: platform);
 
   for (final brightness in Brightness.values) {
-    for (final compact in [false, true]) {
-      final name = '${compact ? 'de-320-200' : 'en-393'}-${brightness.name}';
+    for (final (compact, state) in [
+      (false, 'provisional'), (true, 'provisional'),
+      (brightness == Brightness.light, 'night_in_progress'),
+    ]) {
+      final prefix = state == 'night_in_progress' ? 'in-progress-' : '';
+      final name = '$prefix${compact ? 'de-320-200' : 'en-393'}-${brightness.name}';
       testWidgets('accessible End Sleep header and sheet: $name', (t) async {
-        await _mount(t, (_) async => true, brightness: brightness, compact: compact);
+        await _mount(t, (_) async => true, brightness: brightness, compact: compact, state: state);
         final l = AppLocalizations.of(t.element(_button))!;
         final title = find.textContaining(l.relayNightPreliminary);
+        final range = compact ? '22:45 – 06:15' : '10:45 PM – 6:15 AM';
+        if (state == 'night_in_progress') {
+          expect(find.textContaining(range), findsNothing);
+          expect(t.widget<BevelDashboard>(find.byType(BevelDashboard)).sleepWindow, isNull);
+        }
         if (compact) {
           await Scrollable.ensureVisible(t.element(title), alignment: .08);
           await t.pumpAndSettle();
@@ -392,6 +530,7 @@ void main() {
           expect(t.getCenter(_button).dy, closeTo(t.getCenter(title).dy, 1));
           expect(t.getTopRight(_button).dx, 393 - S.x5);
         }
+        expect(_button.hitTestable(), findsOneWidget);
         expect(t.getSize(_button).shortestSide, greaterThanOrEqualTo(44));
         final node = t.getSemantics(_button);
         expect(node.label, l.relayEndSleep);
@@ -406,7 +545,6 @@ void main() {
         await _capture(t, 'today-$name');
         await t.tap(_button);
         await t.pumpAndSettle();
-        final range = compact ? '22:45 – 06:15' : '10:45 PM – 6:15 AM';
         expect(find.text(l.relayEndSleepBody(range)), findsOneWidget);
         expect(_confirm.hitTestable(), findsOneWidget);
         expect(find.text(l.actionCancel).hitTestable(), findsOneWidget);

@@ -128,7 +128,10 @@ You don't need an Apple Shortcut for this flow.
 - **Sleep:** Overnight readings can appear while sleep is still provisional.
   If you go back to sleep, a later sync can revise the night. Sleep is grouped
   by the local wake date. An interrupted transfer does not confirm wake-up.
-  When you're up for the day, **End Sleep** locks the displayed night early.
+  When you're up for the day, choose **End Sleep** on today's **Preliminary**
+  card once the detected wake time arrives. Review the times and confirm
+  to lock the night early. If the strap still has data to send or the
+  readings changed, finish syncing and review the updated night first.
   In Sleep History, use the iOS date and time wheels to add a nap or change
   sleep times. You can still edit or reset a locked night.
 - **HRV:** History distinguishes overnight RMSSD and SDNN. Today's **Latest

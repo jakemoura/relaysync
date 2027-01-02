@@ -4232,6 +4232,16 @@ class LocalDb {
           candidate['hypno_stages'] is! List || (candidate['hypno_stages'] as List).isEmpty) {
         throw const SleepEditConflict();
       }
+      // A corrected batch can replace readings without advancing the wake.
+      // Verify the automatic selection before binding it to the new override.
+      final result = await dayResult(dayId, executor: tx);
+      final bundle = SeriesCodec.decodePayloadJson(result?['payload_json']);
+      if (bundle == null || bundle['date'] != dayId || bundle['imported'] == true ||
+          bundle['health_sleep_disputed'] == true ||
+          bundle['health_sleep_proof'] !=
+              healthSleepProof(await healthSleepInputs(tx, dayId), bundle, candidate: raw)) {
+        throw const SleepEditConflict();
+      }
       selected = raw;
     }
     await tx.insert('sleep_override', {

@@ -169,7 +169,14 @@ Future<OxygenNight> _readNight(
   if (!await complete()) return waiting;
   final elapsedWake = wake + const Duration(hours: 2).inSeconds;
   if (now < elapsedWake && !await primaryReached(wake + 1)) {
-    return OxygenNight(pending: true, retryUnix: elapsedWake);
+    // End Sleep can confirm the last recorded second, but a manual edit or
+    // a stale confirmation cannot stand in for a completed primary transfer.
+    if (source != 'confirmed' ||
+        bundle['data_edge_sec'] != wake ||
+        !await LocalDb.matchesConfirmedMorning(db, date, bundle, wake) ||
+        !await LocalDb.sleepCaptureComplete(db, date, wake)) {
+      return OxygenNight(pending: true, retryUnix: elapsedWake);
+    }
   }
   final seconds = <int>{};
   var cursor = onset;

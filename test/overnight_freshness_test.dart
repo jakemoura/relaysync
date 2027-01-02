@@ -9,11 +9,13 @@ import 'package:openstrap_edge/data/day_label.dart';
 import 'package:openstrap_edge/data/db.dart';
 import 'package:openstrap_edge/data/local_repository_impl.dart';
 import 'package:openstrap_edge/health/health_export.dart';
+import 'package:openstrap_edge/models/overnight_vitals.dart';
 import 'package:openstrap_edge/state/app_state.dart';
 import 'package:openstrap_edge/state/prefs.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/ed2a_recalc_fixture.dart';
+import 'support/oxygen_night.dart';
 import 'support/synthetic_day.dart';
 
 class _MorningApp extends AppState {
@@ -64,6 +66,264 @@ void main() {
   Future<Map> bundle() async =>
       jsonDecode((await LocalDb.dayResult(day))!['payload_json'] as String)
           as Map;
+
+  test(
+    'End Sleep never borrows a disputed, imported or unscored window',
+    () => withClock(morning, () async {
+      await edRows(edge, edge + 1);
+      final window = {
+        'onset_ms': (edge - 3600) * 1000,
+        'offset_ms': edge * 1000,
+      };
+      for (final change in [
+        {'health_sleep_disputed': true},
+        {'imported': true},
+        {'date': dayLabelBefore(day, 1)},
+        {'unscored': true},
+        {'invalid': true},
+      ]) {
+        final night = {
+          'date': day,
+          'data_edge_sec': edge,
+          'health_primary_edge_sec': edge,
+          'sleep': {
+            'window': {
+              'value': {
+                ...window,
+                if (change['invalid'] == true) 'onset_ms': edge * 1000,
+              },
+            },
+            if (change['unscored'] != true)
+              'accounting': {
+                'value': {'tst_sec': 3600},
+              },
+          },
+          ...change,
+        };
+        await LocalDb.putDayResult(
+          dayId: day,
+          algoVersion: kAlgoVersion,
+          payloadJson: jsonEncode(night),
+          windowJson: jsonEncode(window),
+        );
+        await LocalDb.refreshComputeFreshness();
+        final today = await repo.getToday();
+        expect(today['sleep_window_in_progress'], isNull, reason: '$change');
+        expect(today['sleep_window_provisional'], isNull);
+      }
+    }),
+  );
+
+  final exactWake = SyntheticDay.sec(DateTime.parse('${day}T07:29:00'));
+  Future<AppState> detectedMorning(int wake) async {
+    final truth = SyntheticDay(DateTime.parse(day), wakeShiftMin: 60);
+    for (final (raw, samples) in truth.primaryBatches(batch: 900)) {
+      if (samples.first.tsEpoch > wake) break;
+      final count = samples.takeWhile((s) => s.tsEpoch <= wake).length;
+      await LocalDb.commitSyncBatch(
+        raw.take(count).toList(),
+        samples.take(count).toList(),
+        deviceFamily: 'gen5',
+      );
+    }
+    final fixture = OxygenFixture(apple: true);
+    await fixture.open();
+    final app = fixture.app
+      ..user = edProfile.toMap()
+      ..repo = repo;
+    final burst = localDayStartSec(day)! + 3600 - fixture.start;
+    final frames = List.generate(6, (i) => fixture.frame(burst + i, 96));
+    for (final frame in frames) {
+      // A missing gravity vector would mark these seconds unobserved.
+      ByteData.sublistView(frame).setFloat32(45, 1, Endian.little);
+    }
+    await fixture.link.sync(frames);
+    final db = await LocalDb.instance;
+    await db.update('decoded_onehz', {'skin_temp_c': 33.4});
+    await complete(wake);
+    expect(await DerivationEngine().runDays(edProfile, {day}), 1);
+    return app;
+  }
+
+  test(
+    'End Sleep refuses a corrected tail at the same edge before reanalysis',
+    () => withClock(morning, () async {
+      final wake = exactWake;
+      final app = await detectedMorning(wake);
+      final db = await LocalDb.instance;
+      final detected = await bundle();
+      expect((await repo.getToday())['sleep_window_in_progress'], isNotNull);
+      final corrected = SyntheticDay(DateTime.parse(day));
+      for (final (raw, samples) in corrected.primaryBatches(batch: 900)) {
+        if (samples.first.tsEpoch > wake) break;
+        if (samples.last.tsEpoch < wake - 1799) continue;
+        final count = samples.takeWhile((s) => s.tsEpoch <= wake).length;
+        await LocalDb.commitSyncBatch(
+          raw.take(count).toList(),
+          samples.take(count).toList(),
+          deviceFamily: 'gen5',
+        );
+      }
+      await complete(wake);
+      expect(await LocalDb.healthPrimaryEdge(db), wake);
+      expect(await LocalDb.sleepCaptureComplete(db, day, wake), isTrue);
+      expect(await app.endPreliminarySleep(day), isFalse);
+      expect(await LocalDb.getSleepOverride(day), isNull);
+      expect(await LocalDb.confirmedSleepCandidate(db, day, wake), isNull);
+      expect(
+        (await bundle())['series']['hypnogram'],
+        detected['series']['hypnogram'],
+      );
+      await app.oxygen.refresh();
+      expect(app.oxygen.value.nights[day]?.value, isNull);
+      expect(await DerivationEngine().runDays(edProfile, {day}), 1);
+      expect((await bundle())['health_sleep_disputed'], isTrue);
+      expect((await repo.getToday())['sleep_window_in_progress'], isNull);
+      expect(await app.endPreliminarySleep(day), isFalse);
+      expect(await LocalDb.getSleepOverride(day), isNull);
+    }),
+    timeout: const Timeout(Duration(minutes: 4)),
+  );
+
+  test(
+    'End Sleep at the exact primary edge settles only a complete morning',
+    () => withClock(morning, () async {
+      final wake = exactWake;
+      final app = await detectedMorning(wake);
+      final db = await LocalDb.instance;
+      final detected = await bundle();
+      final window = detected['sleep']['window']['value'] as Map;
+      final onset = (window['onset_ms'] as num) ~/ 1000;
+      expect(detected['data_edge_sec'], wake);
+      expect(window['offset_ms'], wake * 1000);
+      final today = await repo.getToday();
+      expect(today['status']['recovery_state'], 'night_in_progress');
+      expect(today['sleep_window_provisional'], isNull);
+      expect(today['skin_temp_c_provisional'], isNull);
+      expect(today['sleep_window_in_progress'], window);
+      final night = OvernightVitals.forDashboardDay(today, day)!;
+      expect(night.sleepWindow, isNull);
+      expect(night.endSleepWindow?.end.millisecondsSinceEpoch, wake * 1000);
+      final previous = OvernightVitals.forDashboardDay({
+        ...today,
+        'end_sleep_proof': 'superseded',
+      }, day)!;
+      expect(await app.endPreliminarySleep(day, expected: previous), isFalse);
+      expect(await LocalDb.getSleepOverride(day), isNull);
+      await app.oxygen.refresh();
+      expect(app.oxygen.value.nights[day]?.value, isNull);
+
+      final guardApp = _MorningApp()..repo = repo;
+      addTearDown(guardApp.dispose);
+      Future<void> refused({String? date}) async {
+        expect(await guardApp.endPreliminarySleep(date ?? day), isFalse);
+        expect(await LocalDb.getSleepOverride(day), isNull);
+        if (date != null) expect(await LocalDb.getSleepOverride(date), isNull);
+      }
+
+      await refused(date: dayLabelBefore(day, 1));
+      guardApp.busy = true;
+      await refused();
+      guardApp.busy = false;
+      guardApp.syncingNow = true;
+      await refused();
+      guardApp.syncingNow = false;
+      await withClock(
+        Clock.fixed(DateTime.fromMillisecondsSinceEpoch((wake - 1) * 1000)),
+        () => refused(),
+      );
+      await LocalDb.upsertSyncLedgerEntry(status: 'requested');
+      await refused();
+      await LocalDb.upsertSyncLedgerEntry(
+        status: 'complete',
+        lastError: 'incomplete_history',
+      );
+      await refused();
+      for (final gap in [1, 600]) {
+        await complete(wake, gap: gap);
+        await refused();
+      }
+      await complete(wake);
+      await LocalDb.upsertSyncLedgerEntry(
+        chunkId: 'batch',
+        kind: 'historical_batch',
+        status: 'commit_failed',
+      );
+      await refused();
+      await LocalDb.upsertSyncLedgerEntry(
+        chunkId: 'batch',
+        kind: 'historical_batch',
+        status: 'acked',
+      );
+
+      await Prefs.reload();
+      expect(await Prefs.setStringAcked(Prefs.appleCoreTypes, 'sleep'), isTrue);
+      expect(await Prefs.setBoolAcked(kHealthSyncPref, true), isTrue);
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      const channel = MethodChannel('openstrap/health_auth');
+      final saves = <Map>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'writeStatus') {
+          return [
+            {'type': 'sleep', 'status': 'authorized'},
+          ];
+        }
+        expect(call.method, 'saveVitals');
+        saves.add((call.arguments as Map)['sleep'] as Map);
+        return true;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      app.healthSyncEnabled = true;
+      expect(await app.endPreliminarySleep(day, expected: night), isTrue);
+      final edit = await LocalDb.getSleepOverride(day);
+      expect(
+        [edit?['source'], edit?['onset_ts'], edit?['offset_ts']],
+        ['confirmed', onset, wake],
+      );
+      final settled = await repo.getToday();
+      expect(settled['status']['recovery_state'], 'final');
+      expect(settled['status']['overnight_state'], 'ready');
+      expect(settled['sleep_window'], window);
+      expect(
+        (await bundle())['series']['hypnogram'],
+        detected['series']['hypnogram'],
+      );
+      expect(settled['hrv']['sdnn'], isPositive);
+      expect(settled['skin_temp_c'], closeTo(33.4, .01));
+      expect(
+        await LocalDb.matchesConfirmedMorning(
+          db,
+          day,
+          (await bundle()).cast<String, dynamic>(),
+          wake,
+        ),
+        isTrue,
+      );
+      expect(await LocalDb.sleepCaptureComplete(db, day, wake), isTrue);
+      expect(app.oxygen.value.nights[day]?.retryUnix, isNull);
+      expect(app.oxygen.value.nights[day]?.value, 96);
+      await app.healthSyncNow();
+      await app.healthSyncNow();
+      expect(saves.single['startTime'], onset * 1000);
+      expect(saves.single['endTime'], wake * 1000);
+      expect(saves.single['stages'], isNotEmpty);
+      await LocalDb.upsertSyncLedgerEntry(
+        status: 'complete',
+        lastError: 'incomplete_history',
+      );
+      await app.oxygen.refresh();
+      expect(app.oxygen.value.nights[day]?.value, isNull);
+      await complete(wake, gap: 1);
+      await app.oxygen.refresh();
+      expect(app.oxygen.value.nights[day]?.value, isNull);
+      await complete(wake);
+      await app.oxygen.refresh();
+      expect(app.oxygen.value.nights[day]?.value, 96);
+      expect(saves, hasLength(1));
+    }),
+    timeout: const Timeout(Duration(minutes: 4)),
+  );
 
   test(
     'End Sleep locks the detected night, exports once and permits edits and undo',

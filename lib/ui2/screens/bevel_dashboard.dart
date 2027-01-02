@@ -138,6 +138,7 @@ class BevelDashboard extends StatelessWidget {
     this.onEndSleep,
     this.endingSleep = false,
     this.endSleepNotice,
+    this.endSleepNoticeKey,
     this.alarmStatus,
     this.connectionAction,
     this.missingReasons = const {},
@@ -183,6 +184,7 @@ class BevelDashboard extends StatelessWidget {
   final VoidCallback? onEndSleep;
   final bool endingSleep;
   final String? endSleepNotice;
+  final Key? endSleepNoticeKey;
   final String? alarmStatus;
   final Map<BevelMetric, String> missingReasons;
 
@@ -468,6 +470,7 @@ class BevelDashboard extends StatelessWidget {
               ),
               if (nightUpdating && endSleepNotice != null)
                 Padding(
+                  key: endSleepNoticeKey,
                   padding: const EdgeInsets.only(top: S.x2),
                   child: Semantics(
                     liveRegion: true,

@@ -10,18 +10,32 @@ class OvernightVitals {
     this.isUpdating = false,
     this.sleepMinutes,
     this.sleepWindow,
+    ({DateTime start, DateTime end})? inProgressWindow,
+    String? endSleepProof,
     this.restingBpm,
     this.hrvMs,
     this.respirationPerMinute,
     this.oxygenPercent,
     this.skinTemperatureC,
-  });
+  }) : _inProgressWindow = inProgressWindow,
+       _endSleepProof = endSleepProof;
 
   final String? wakeDay;
   final bool isPrior;
   final bool isUpdating;
   final num? sleepMinutes;
   final ({DateTime start, DateTime end})? sleepWindow;
+  final ({DateTime start, DateTime end})? _inProgressWindow;
+  final String? _endSleepProof;
+  ({DateTime start, DateTime end})? get endSleepWindow =>
+      sleepWindow ?? _inProgressWindow;
+
+  bool matchesDetection(OvernightVitals? other) =>
+      other != null &&
+      wakeDay == other.wakeDay &&
+      endSleepWindow == other.endSleepWindow &&
+      _endSleepProof == other._endSleepProof;
+
   final int? restingBpm;
   final double? hrvMs;
   final double? respirationPerMinute;
@@ -50,7 +64,7 @@ class OvernightVitals {
   bool get hasPreliminaryReadings =>
       isUpdating &&
       (sleepMinutes != null ||
-          sleepWindow != null ||
+          endSleepWindow != null ||
           restingBpm != null ||
           hrvMs != null ||
           respirationPerMinute != null ||
@@ -99,6 +113,11 @@ class OvernightVitals {
         sleepWindow: verified
             ? _window(day, today['sleep_window_provisional'])
             : null,
+        inProgressWindow: _window(day, today['sleep_window_in_progress']),
+        endSleepProof: switch (today['end_sleep_proof']) {
+          String proof => proof,
+          _ => null,
+        },
         restingBpm: rest,
         hrvMs: _rmssd(today['sleep_rmssd_provisional']),
         respirationPerMinute: resp,

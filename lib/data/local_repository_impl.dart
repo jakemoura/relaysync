@@ -555,6 +555,13 @@ class LocalRepositoryImpl extends LocalRepository {
     final sleepProvisional = nightSettling
         ? _provisionalSleepSummary(todayBundle, sleepNeed)
         : null;
+    // End Sleep can confirm the detected edge before it is safe to display
+    // as a verified wake. Never borrow a prior or imported window.
+    final detected = sleepProvisional != null && todayBundle != null &&
+            todayBundle['date'] == todayDay && todayBundle['imported'] != true &&
+            todayBundle['health_sleep_disputed'] != true
+        ? _sub(todayBundle, 'sleep.window.value')
+        : null;
     final earlyReadings = sleepProvisional != null && todayBundle != null &&
             todayFresh?['complete_primary_drain'] == true
         ? await _nightReadings(todayBundle, todayDay, includeHrv: includeHrv)
@@ -753,6 +760,10 @@ class LocalRepositoryImpl extends LocalRepository {
           ? const {}
           : _sleepSummary(sleepBundle, needMin: sleepNeed),
       'sleep_provisional': ?sleepProvisional,
+      if (detected != null) 'end_sleep_proof': ?todayBundle?['health_sleep_proof'],
+      if (detected case {'onset_ms': num start, 'offset_ms': num end}
+          when start.isFinite && end.isFinite && start > 0 && start < end)
+        'sleep_window_in_progress': detected,
       if (includeHrv && sleepProvisional != null && todayBundle != null)
         'sleep_rmssd_provisional': ?(earlyReadings == null
             ? await _entireSleep.read(todayDay, todayBundle, clock.now())

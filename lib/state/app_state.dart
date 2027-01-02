@@ -4508,15 +4508,17 @@ class AppState extends ChangeNotifier {
   }
 
   /// End the preliminary wait at the detected wake, not the time of the tap.
-  Future<bool> endPreliminarySleep(String date) async {
+  Future<bool> endPreliminarySleep(String date, {OvernightVitals? expected}) async {
     final r = repo;
     if (r == null || busy || syncingNow || date != todayLabel()) return false;
     final guard = await LocalDb.sleepWriteGuard(date);
     final stamp = await LocalDb.morningStamp(date);
     final today = await r.getToday();
     final night = OvernightVitals.forDashboardDay(today, date);
-    final window = night?.sleepWindow;
-    if (night?.isUpdating != true || today['status']['recovery_state'] != 'provisional' ||
+    final window = night?.endSleepWindow;
+    if (night?.isUpdating != true ||
+        (expected != null && !expected.matchesDetection(night)) ||
+        !const {'provisional', 'night_in_progress'}.contains(today['status']['recovery_state']) ||
         window == null || window.end.isAfter(clock.now())) {
       return false;
     }

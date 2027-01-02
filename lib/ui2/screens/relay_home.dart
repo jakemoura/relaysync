@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/cupertino.dart'
     show CupertinoActionSheet, CupertinoActionSheetAction, showCupertinoModalPopup;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderAbstractViewport;
 import 'package:provider/provider.dart';
 
 import '../../ble/band_status_l10n.dart';
@@ -338,6 +339,7 @@ class RelayHomeState extends State<RelayHome>
   RelayDashboardDay? _day;
   int _dayToken = 0;
   bool _reviewAfterRead = false;
+  final _endSleepNoticeKey = GlobalKey();
   String? _endSleepNotice;
   VoidCallback? _dismissEndSleepBar;
   num? _sleepSdnn;
@@ -479,7 +481,7 @@ class RelayHomeState extends State<RelayHome>
     if (stillNewest(#today, token) &&
         _foreground &&
         day.activity.dayId == dayLabelOf(widget.now())) {
-      if (day.night?.isUpdating != true || day.night?.sleepWindow != _day?.night?.sleepWindow) {
+      if (day.night?.isUpdating != true || day.night?.matchesDetection(_day?.night) != true) {
         _clearEndSleepNotice();
       }
       setState(() {
@@ -488,7 +490,7 @@ class RelayHomeState extends State<RelayHome>
         _sleepSdnn = details?.sdnn;
         _stages = details?.stages ?? const [];
       });
-      if (_reviewAfterRead && day.night?.isUpdating == true && day.night?.sleepWindow != null) {
+      if (_reviewAfterRead && day.night?.isUpdating == true && day.night?.endSleepWindow != null) {
         _showEndSleepNotice(AppLocalizations.of(context)!.relaySleepRecordChanged);
       }
       _reviewAfterRead = false;
@@ -505,7 +507,9 @@ class RelayHomeState extends State<RelayHome>
         : DateTime.fromMillisecondsSinceEpoch(
             liveAt + AppState.liveHrMaxAge.inMilliseconds + 1,
           );
-    final next = expiry.isBefore(minute) ? expiry : minute;
+    var next = expiry.isBefore(minute) ? expiry : minute;
+    final wake = _day?.night?.endSleepWindow?.end;
+    if (wake != null && wake.isAfter(now) && wake.isBefore(next)) next = wake;
     _tick = Timer(
       _date == dayLabelOf(now) ? next.difference(now) : Duration.zero,
       () {
@@ -544,12 +548,6 @@ class RelayHomeState extends State<RelayHome>
     }
   }
 
-  Future<bool> _defaultEndSleep(AppState app, String date) => app.endPreliminarySleep(date);
-
-  Future<bool> _runEndSleep(AppState app, String date) async => widget.endSleep != null
-      ? await widget.endSleep!(date)
-      : await _defaultEndSleep(app, date);
-
   void _clearEndSleepNotice() {
     _dismissEndSleepBar?.call();
     _dismissEndSleepBar = null;
@@ -560,6 +558,20 @@ class RelayHomeState extends State<RelayHome>
     _clearEndSleepNotice();
     if (bigText(context) || MediaQuery.sizeOf(context).height < 680) {
       setState(() => _endSleepNotice = compact ?? message);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_foreground || _tab != SignalTab.today) return;
+        final notice = _endSleepNoticeKey.currentContext;
+        final box = notice?.findRenderObject();
+        if (notice == null || box == null) return;
+        // The dashboard scrolls behind the bar. Reveal just the obscured
+        // portion so the retry button stays in view.
+        final position = Scrollable.of(notice, axis: Axis.vertical).position;
+        final bottom = RenderAbstractViewport.of(box).getOffsetToReveal(box, 1).offset;
+        final target = bottom + MediaQuery.paddingOf(notice).bottom + S.x2;
+        if (target > position.pixels) {
+          position.jumpTo(target.clamp(position.minScrollExtent, position.maxScrollExtent));
+        }
+      });
       return;
     }
     // A queued bar cannot be closed until the preceding message has left.
@@ -581,10 +593,17 @@ class RelayHomeState extends State<RelayHome>
     });
   }
 
-  Future<void> _confirmEndSleep(String date, ({DateTime start, DateTime end}) window) async {
+  Future<void> _confirmEndSleep(String date, OvernightVitals displayed) async {
     if (_endingSleep || ModalRoute.isCurrentOf(context) == false) return;
+    final window = displayed.endSleepWindow;
+    if (window == null) return;
     _clearEndSleepNotice();
     final l = AppLocalizations.of(context)!;
+    if (window.end.isAfter(widget.now())) {
+      setState(() {});
+      _showEndSleepNotice(l.relaySleepRecordChanged);
+      return;
+    }
     String time(DateTime t) => formatClock(t.toLocal().hour, t.toLocal().minute);
     final range = '${time(window.start)} – ${time(window.end)}';
     final confirm = await showCupertinoModalPopup<bool>(
@@ -607,17 +626,19 @@ class RelayHomeState extends State<RelayHome>
     );
     if (!mounted || confirm != true || _endingSleep) return;
     final app = context.read<AppState>();
-    // A date-only write must never use a superseded or still-refreshing window.
-    if (!_foreground || date != dayLabelOf(widget.now())) return;
+    // A correction may change the stages without changing either time.
+    final now = widget.now();
+    if (!_foreground || date != dayLabelOf(now)) return;
     if (!stillNewest(#today, _dayToken)) {
       _reviewAfterRead = true;
       return;
     }
     final night = _day?.night;
-    if (night == null || !night.isUpdating || night.wakeDay != date || night.sleepWindow == null) {
+    if (night == null || !night.isUpdating || night.wakeDay != date) {
       return;
     }
-    if (night.sleepWindow != window) {
+    if (!displayed.matchesDetection(night) || window.end.isAfter(now)) {
+      setState(() {});
       _showEndSleepNotice(l.relaySleepRecordChanged);
       return;
     }
@@ -626,10 +647,11 @@ class RelayHomeState extends State<RelayHome>
       return;
     }
     bool stillCurrent() => mounted && _day?.night?.isUpdating == true &&
-        _day?.night?.sleepWindow == window && date == dayLabelOf(widget.now());
+        displayed.matchesDetection(_day?.night) && date == dayLabelOf(widget.now());
     setState(() => _endingSleep = true);
     try {
-      final ended = await _runEndSleep(app, date);
+      final ended = await (widget.endSleep?.call(date) ??
+          app.endPreliminarySleep(date, expected: displayed));
       if (!mounted) return;
       if (ended) {
         await reload();
@@ -727,11 +749,12 @@ class RelayHomeState extends State<RelayHome>
       hasPreliminaryReadings: night?.hasPreliminaryReadings == true ||
           (night?.isUpdating == true && reading?.value != null),
       onEndSleep: night != null && night.wakeDay == date && night.isUpdating &&
-              night.sleepWindow != null && !syncing && !_endingSleep
-          ? () => _confirmEndSleep(date, night.sleepWindow!)
+              night.endSleepWindow?.end.isAfter(now) == false && !syncing && !_endingSleep
+          ? () => _confirmEndSleep(date, night)
           : null,
       endingSleep: _endingSleep,
       endSleepNotice: _endSleepNotice,
+      endSleepNoticeKey: _endSleepNoticeKey,
       readings: readings,
       stale: {
         if (staleActivity) ...[BevelMetric.steps, BevelMetric.activeKcal],

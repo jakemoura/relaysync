@@ -34,7 +34,8 @@ across people nor equivalence to the vendor algorithm is established.
   sleep proof. Exclude awake, unobserved, charging and off-wrist seconds.
   A complete primary transfer with a decoded Gen5 record past wake qualifies
   immediately, even under Preliminary. Without that record, wait two hours
-  after wake. Incomplete or failed transfers never qualify.
+  after wake unless End Sleep has verified the current night at the exact
+  completed primary edge. Incomplete or failed transfers never qualify.
 - Deduplicate seconds across the acknowledged data. Ignore zero at inner
   byte 74. Nonzero values outside 70–100 count for timing only. A gap
   greater than two seconds between nonzero samples starts another burst.
