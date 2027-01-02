@@ -1,5 +1,11 @@
 {
   "@@locale": "en",
+  "relayProfileRead": "Importing saves available height, weight, age (from date of birth) and sex to your profile and turns on periodic updates.",
+  "relayProfileRefresh": "Refresh from Apple Health",
+  "relayProfilePeriodic": "Periodic Apple Health updates",
+  "relayProfileEmpty": "No details were returned. You can enter them manually.",
+  "relayProfileReadFailed": "Could not read Apple Health. Try again.",
+  "relayProfileStopFailed": "Updates paused. Tap the switch again to save this change.",
   "relayBeforePairing": "Before you pair",
   "relayDirectWarning": "If your band is disconnected from the WHOOP app, do not reconnect it to sync. An automatic firmware update could block access to your data. If WHOOP is already syncing, let it finish before pairing.\n\nRelaySync syncs directly. There is no Companion App Mode. WHOOP 5.0 and MG can clear saved batches from the strap before the WHOOP app receives them.",
   "relayLegacyNotice": "In-app history starts fresh today. Your 1.x history won’t appear in RelaySync. Anything already saved to Apple Health stays there.\n\nYour strap may still send earlier readings. If your old files are on this iPhone, you can export them in Settings → Backup.",

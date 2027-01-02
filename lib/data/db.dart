@@ -5965,6 +5965,7 @@ class LocalDb {
 
   // A write-ahead record of install-local Health consent, never portable.
   static const kPendingHrvBackfill = 'health_apple_hrv_backfill_pending';
+  static const kProfileSyncConfirmed = 'health_apple_profile_sync_confirmed';
   static const String kOxygenClearPending = 'local_oxygen_clear_pending';
   static const String kOxygenShareDenied = 'local_oxygen_share_denied';
   // Legacy local-only markers must not transfer from external backups.
@@ -12809,7 +12810,8 @@ class LocalDb {
         // would race a first send during the copy.
         copy = await openDatabase(dest, singleInstance: false);
         await copy.rawQuery('PRAGMA secure_delete=ON');
-        await copy.delete('sync_cursor', where: 'name = ?', whereArgs: [kPendingHrvBackfill]);
+        await copy.delete('sync_cursor', where: 'name IN (?, ?)',
+            whereArgs: [kPendingHrvBackfill, kProfileSyncConfirmed]);
         if ((await copy.rawQuery("SELECT 1 FROM sqlite_master WHERE type = 'table' "
             "AND name = 'input_window_rev'")).isNotEmpty) {
           await copy.delete('input_window_rev');
@@ -12829,8 +12831,8 @@ class LocalDb {
               if (activity.isNotEmpty) return ' WHERE $activity';
               if (!includeSubstrateArchive && table == SubstrateArchive.table) return null;
               if (table == 'sync_cursor') {
-                if (includePrefs) return " WHERE name != '$kPendingHrvBackfill'";
-                return " WHERE name NOT IN ('$kPendingHrvBackfill', '$alarmSnapshot', '$alarmPendingMirror', '$_kAlarmDeletedWeekdaysCursor') "
+                if (includePrefs) return " WHERE name NOT IN ('$kPendingHrvBackfill', '$kProfileSyncConfirmed')";
+                return " WHERE name NOT IN ('$kPendingHrvBackfill', '$kProfileSyncConfirmed', '$alarmSnapshot', '$alarmPendingMirror', '$_kAlarmDeletedWeekdaysCursor') "
                     "AND name NOT LIKE '$_kAlarmDeletedPrefix%'";
               }
               return '';
@@ -15811,6 +15813,7 @@ class LocalDb {
                   // this install only; same-install salvage keeps them.
                   if (!tolerant &&
                       (name == kPendingHrvBackfill ||
+                          name == kProfileSyncConfirmed ||
                           name == kOxygenClearPending ||
                           name == kOxygenShareDenied ||
                           name == kOvernightEraseCursor ||

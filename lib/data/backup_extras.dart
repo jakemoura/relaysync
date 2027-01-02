@@ -14,6 +14,8 @@ import '../sync/reset_gate.dart';
 import 'activity_policy.dart';
 
 const Map<String, String> kPrefsNotBackedUp = {
+  'apple_profile_sync_enabled': 'Apple Health profile reads require consent on this installation',
+  'apple_profile_sync_last_at_ms': 'Profile refresh timing belongs to the local Health store',
   'local_oxygen_v1': 'Retired local oxygen binding must not travel between installations',
   'health_oxygen_saturation_from_ms': 'Blood Oxygen sharing requires separate consent on this install',
   'health_share_active_energy': 'Apple Health sharing belongs to this install',

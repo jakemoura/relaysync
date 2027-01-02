@@ -40,6 +40,17 @@ class HealthProfileSnapshot {
   /// flip.
   final String? sex;
 
+  /// Keep the same adoption limits for raw records and injected snapshots.
+  HealthProfileSnapshot get validated {
+    final weight = weightKg, height = heightCm, age = ageYears;
+    return HealthProfileSnapshot(
+      weightKg: weight != null && weight > 20 && weight < 400 ? weight : null,
+      heightCm: height != null && height > 50 && height < 260 ? height : null,
+      ageYears: age != null && age > 0 && age < 120 ? age : null,
+      sex: sex == 'm' || sex == 'f' ? sex : null,
+    );
+  }
+
   bool get isEmpty =>
       weightKg == null && heightCm == null && ageYears == null && sex == null;
 
@@ -58,10 +69,8 @@ class HealthProfileSnapshot {
 /// The rule differs per field, deliberately:
 ///   weight, height — the health store WINS. They change, and keeping them
 ///   current is the entire point of the feature.
-///   age, sex — only fill a GAP. Neither drifts, so a value already in the
-///   profile is a deliberate choice by the user, and overwriting it from
-///   another app's record would be presumptuous. Age is also the one the user
-///   is most likely to have entered as an approximation on purpose.
+///   age, sex — only fill a GAP for this legacy one-time merge. Opted-in
+///   Apple profile sync instead follows all four valid values over time.
 ///
 /// Pure, so the policy is testable without a health store.
 Map<String, dynamic> mergeHealthProfile(
@@ -127,7 +136,7 @@ class HealthProfileImporter {
         permissions: [for (final _ in types) HealthDataAccess.READ],
       );
     } catch (e) {
-      debugPrint('[health_profile] permission: $e');
+      debugPrint('[health_profile] permission: ${e.runtimeType}');
       return false;
     }
   }
@@ -197,7 +206,11 @@ class HealthProfileImporter {
     final dob = newest(HealthDataType.BIRTH_DATE)?.value;
     // An unset or unreadable birth date arrives as value:null, which the
     // plugin turns into 0, i.e. 1970-01-01 and an age of 56. Treat 0 as unset.
-    if (dob is NumericHealthValue && dob.numericValue != 0) {
+    if (dob is NumericHealthValue &&
+        dob.numericValue != 0 &&
+        dob.numericValue >=
+            DateTime(now.year - 120).millisecondsSinceEpoch / 1000 &&
+        dob.numericValue <= now.millisecondsSinceEpoch / 1000) {
       // SECONDS, not milliseconds. The plugin's iOS side sends
       // `dateOfBirth?.timeIntervalSince1970` (SwiftHealthPlugin.swift), which is
       // a Foundation TimeInterval — seconds since the epoch, as a double. Read
@@ -214,7 +227,7 @@ class HealthProfileImporter {
           (now.month == born.month && now.day < born.day)) {
         years--;
       }
-      if (years > 0 && years < 120) age = years;
+      age = years;
     }
 
     // HKBiologicalSex raw values: 0 notSet, 1 female, 2 male, 3 other. Only 1
@@ -223,7 +236,7 @@ class HealthProfileImporter {
     String? sex;
     final g = newest(HealthDataType.GENDER)?.value;
     if (g is NumericHealthValue) {
-      final raw = g.numericValue.toInt();
+      final raw = g.numericValue;
       if (raw == 1) sex = 'f';
       if (raw == 2) sex = 'm';
     }
@@ -232,12 +245,10 @@ class HealthProfileImporter {
       // Bounds are a sanity floor on a value being adopted without review, not
       // a claim about human bodies: a zero or a wildly out-of-range reading is
       // a bad record, and it would land straight in the calorie formula.
-      weightKg: (weight != null && weight > 20 && weight < 400) ? weight : null,
-      heightCm: (heightM != null && heightM > 0.5 && heightM < 2.6)
-          ? heightM * 100
-          : null,
+      weightKg: weight,
+      heightCm: heightM == null ? null : heightM * 100,
       ageYears: age,
       sex: sex,
-    );
+    ).validated;
   }
 }

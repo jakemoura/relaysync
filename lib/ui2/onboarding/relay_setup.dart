@@ -16,6 +16,7 @@ import '../profile/profile.dart' show goto;
 import '../profile/relay_settings.dart';
 import '../screens/signal.dart';
 import '../ui2.dart';
+import 'apple_profile_card.dart';
 import 'profile_setup.dart';
 
 enum RelaySetupStep {
@@ -282,6 +283,15 @@ class _RelaySetupState extends State<RelaySetup> {
                 ],
               ] else if (step == RelaySetupStep.profile) ...[
                 body(l.relaySetupProfile),
+                if (app.healthIsApple) ...[
+                  const SizedBox(height: S.x4),
+                  AppleProfileCard(
+                    enabled: !_busy,
+                    profile: c.select<AppState, Map<String, dynamic>?>((a) => a.user),
+                    units: c.watch<UnitsController>(),
+                    onBusy: (busy) => setState(() => _requesting = busy),
+                  ),
+                ],
                 const SizedBox(height: S.x4),
                 review(
                   l.profileEditProfile,

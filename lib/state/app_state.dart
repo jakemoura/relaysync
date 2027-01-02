@@ -145,10 +145,12 @@ import '../notify/notification_center.dart';
 import '../notify/notification_event.dart';
 import '../notify/notification_prefs.dart';
 import '../gestures/gesture_settings.dart';
+import '../health/apple_profile_sync.dart';
 import '../health/apple_sync_history.dart';
 import '../health/auto_workout_import.dart';
 import '../health/health_export.dart';
 import '../health/health_permission_status.dart';
+import '../health/health_profile_import.dart';
 import '../health/phone_pedometer.dart';
 import '../import/noop_import.dart';
 import '../import/whoop_import.dart';
@@ -184,6 +186,7 @@ import 'breathing_controller.dart';
 import 'coalescing_runner.dart';
 import 'package:uuid/uuid.dart';
 
+export '../health/apple_profile_sync.dart' show AppleProfileImportResult, AppleProfileImportStatus;
 export 'derive_coordinator.dart' show DeriveRunHook;
 export 'workout_controller.dart' show LiveWorkoutState;
 
@@ -707,6 +710,7 @@ class AppState extends ChangeNotifier {
     await resolveProfilePhoto(sweep: loadOnboardChoice &&
         !prefs.containsKey(Prefs.backupProfileUnconfirmed));
     if (loadOnboardChoice) _onboardChoice = prefs.getString(_kOnboard);
+    if (loadOnboardChoice && healthIsApple) await _appleProfileSync.restore(prefs);
     // The companion-URL override is loaded in _initCompanion (single source of
     // truth for every network call — announcements, OTA, telemetry, import).
     healthSyncEnabled = prefs.getBool(_kHealthSync) ?? false;
@@ -1048,6 +1052,25 @@ class AppState extends ChangeNotifier {
   HealthLinkState healthState = HealthLinkState.unknown;
   bool healthSyncEnabled = false;
   Set<HealthPermType> healthOptional = const {};
+
+  HealthProfileImporter? _profileImporter;
+  late final _appleProfileSync = AppleProfileSync(
+    importer: _profileImporter ?? HealthProfileImporter(isApple: true),
+    available: () => healthIsApple && !_disposed && !_resetting,
+    profile: () => user,
+    save: (fields, generation) => updateProfile(fields, resetGeneration: generation),
+    onChanged: notifyListeners,
+  );
+
+  bool get appleProfileSyncEnabled => healthIsApple && _appleProfileSync.enabled;
+
+  Future<bool> setAppleProfileSyncEnabled(bool on) => _appleProfileSync.setEnabled(on);
+
+  Future<AppleProfileImportResult> importProfileFromAppleHealth() => _appleProfileSync.importNow();
+
+  /// True when a nonempty read was saved, including an unchanged profile.
+  Future<bool> refreshProfileFromAppleHealthIfDue({DateTime? now, bool force = false}) =>
+      _appleProfileSync.refreshIfDue(now: now, force: force);
 
   Set<HealthPermType> get healthCore => appleCoreSelection(Prefs.appleCoreChoice);
 
@@ -2035,7 +2058,8 @@ class AppState extends ChangeNotifier {
     if (ResetGate.changedSince(resetGen)) {
       throw StateError('profile not saved: the app data was reset');
     }
-    final goalBefore = user?['step_goal'];
+    final refreshInsights = const ['step_goal', 'weight_kg', 'height_cm', 'age', 'sex']
+        .any((key) => fields.containsKey(key) && fields[key] != user?[key]);
     final merged = {...?user, ...fields};
     final encoded = jsonEncode(merged);
     final guard = ProfileBackupGuard(prefs, user);
@@ -2082,13 +2106,8 @@ class AppState extends ChangeNotifier {
     user = merged;
     guard.release();
     notifyListeners();
-    // Home bakes the step goal into its loaded data and re-reads only on the
-    // insights revision; `notifyListeners` alone left its "% of goal", "steps
-    // left" and goal ring on the old goal until the next derive, while the
-    // steps detail screen one tap away already showed the new one.
-    if (fields.containsKey('step_goal') && fields['step_goal'] != goalBefore) {
-      bumpInsights();
-    }
+    // Cached calorie estimates and the goal ring observe the insights revision.
+    if (refreshInsights) bumpInsights();
     return merged;
   }
 
@@ -2461,6 +2480,7 @@ class AppState extends ChangeNotifier {
       TelemetryService.instance.applyConsent(false);
       HealthUploader.instance.deviceId = null; // maybeUpload bails without one
       deviceId = '';
+      if (healthIsApple) await _appleProfileSync.reset();
 
       String? backupCleanupError;
       try {
@@ -3259,8 +3279,10 @@ class AppState extends ChangeNotifier {
   /// stream arming throws). When supplied it is used AS GIVEN — its callbacks
   /// are the test's responsibility, not wired back into this AppState.
   @visibleForTesting
-  AppState.forTesting({BleEngine? engine, EcgController? ecg, HealthExporter? healthExporter})
+  AppState.forTesting({BleEngine? engine, EcgController? ecg, HealthExporter? healthExporter,
+      HealthProfileImporter? healthProfileImporter})
       : _healthExport = healthExporter ?? HealthExporter.shared {
+    _profileImporter = healthProfileImporter;
     _background = false;
     _ecg = ecg;
     _gestureController = GestureController(
@@ -4835,6 +4857,9 @@ class AppState extends ChangeNotifier {
   Future<void> _init() async {
     try {
       await _initSteps();
+      if (!_background && !_disposed && !_resetting && appleProfileSyncEnabled) {
+        unawaited(refreshProfileFromAppleHealthIfDue());
+      }
     } catch (e, st) {
       _log('[init] FAILED: $e');
       TelemetryService.instance.recordNonFatal(e, st, reason: 'app_init_failed');

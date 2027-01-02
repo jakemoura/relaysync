@@ -24,6 +24,7 @@ import '../../state/units_controller.dart';
 import '../profile/health_store.dart';
 import '../screens/home_screen.dart' show monthShortName, weekdayShortName;
 import '../ui2.dart';
+import 'apple_profile_card.dart';
 
 class ProfileSetupScreen extends StatefulWidget {
   /// Called after the profile has been written. The router uses it to let a
@@ -43,9 +44,11 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
   @override
   Widget build(BuildContext c) {
     final app = context.read<AppState>();
+    final apple = widget.bevel && app.healthIsApple;
     return ProfileSetupView(
       bevel: widget.bevel,
       editing: widget.editing,
+      appleProfile: apple,
       healthBuilder:
           widget.bevel &&
               !widget.editing &&
@@ -65,7 +68,7 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
       units: context.watch<UnitsController>(),
       cycleTracking: app.cycleTrackingEnabled,
       onSave: (fields) async {
-        await app.updateProfile(fields);
+        if (fields.isNotEmpty) await app.updateProfile(fields);
         if (!mounted) return;
         if (widget.editing) {
           Navigator.of(context).pop();
@@ -104,6 +107,7 @@ class ProfileSetupView extends StatefulWidget {
   final bool bevel;
   final bool editing;
   final WidgetBuilder? healthBuilder;
+  final bool appleProfile;
 
   /// Storage is metric regardless of the selected display units.
   final UnitsController? units;
@@ -120,6 +124,7 @@ class ProfileSetupView extends StatefulWidget {
     this.bevel = false,
     this.editing = false,
     this.healthBuilder,
+    this.appleProfile = false,
     this.initial = const {},
     this.recoveryFields = const {},
     this.units,
@@ -144,6 +149,7 @@ class _ProfileSetupViewState extends State<ProfileSetupView> {
   final _weight = TextEditingController();
   late num? _shownCm = widget.initial['height_cm'] as num?;
   late num? _shownKg = widget.initial['weight_kg'] as num?;
+  late final Map<String, dynamic> _baseline;
 
   bool get _split => widget.bevel && _u.isImperial;
   String _draft(num? value) =>
@@ -156,11 +162,17 @@ class _ProfileSetupViewState extends State<ProfileSetupView> {
   @override
   void initState() {
     super.initState();
+    _baseline = {...widget.initial};
     _fill();
     if (widget.bevel) _units.addListener(_unitsChanged);
   }
 
   void _fill() {
+    _fillHeight();
+    _weight.text = _shownWeight;
+  }
+
+  void _fillHeight() {
     if (_split) {
       final (feet, inches) = UnitsController.feetAndInches(_shownCm);
       _feet.text = feet;
@@ -169,7 +181,23 @@ class _ProfileSetupViewState extends State<ProfileSetupView> {
       _feet.clear();
       _height.text = widget.bevel ? _draft(_shownCm) : _u.heightField(_shownCm);
     }
-    _weight.text = _shownWeight;
+  }
+
+  void _applyImport(Map<String, dynamic> changed) {
+    // The engine already committed this subset. Leave every other draft intact.
+    setState(() {
+      _baseline.addAll(changed);
+      if (changed['sex'] case final String sex) _sex = sex;
+      if (changed['age'] case final num age) _age.text = '$age';
+      if (changed['height_cm'] case final num cm) {
+        _shownCm = cm;
+        _fillHeight();
+      }
+      if (changed['weight_kg'] case final num kg) {
+        _shownKg = kg;
+        _weight.text = _shownWeight;
+      }
+    });
   }
 
   static String _str(Object? v) => v == null ? '' : '$v';
@@ -209,12 +237,15 @@ class _ProfileSetupViewState extends State<ProfileSetupView> {
   Map<String, dynamic> _fields() {
     final out = <String, dynamic>{if (_sex != null) 'sex': _sex};
     void put(String key, Object? v) {
-      if (v != null || widget.initial[key] != null) out[key] = v;
+      if (v != null || _baseline[key] != null) out[key] = v;
     }
 
     put('age', Typed.of(_age.text).value?.round());
     put('height_cm', _heightCm());
     put('weight_kg', _weightKg());
+    if (widget.editing && widget.appleProfile) {
+      out.removeWhere((key, value) => _baseline[key] == value);
+    }
     return out;
   }
 
@@ -342,7 +373,7 @@ class _ProfileSetupViewState extends State<ProfileSetupView> {
     final p = P.of(c);
     final l = AppLocalizations.of(c);
     final sexes = _sexes(c);
-    final recovery = widget.recoveryFields;
+    final recovery = widget.recoveryFields.where((key) => _baseline[key] == null).toSet();
     final recoverHeight = recovery.contains('height_cm');
     Iterable<Widget> measurements(List<Widget> fields) {
       if (!widget.bevel) return fields;
@@ -384,6 +415,14 @@ class _ProfileSetupViewState extends State<ProfileSetupView> {
                               'any of them blank and only the metrics that need it stay '
                               'unavailable.',
                 style: F.body.copyWith(color: p.ink2),
+              ),
+            ],
+            if (widget.bevel && widget.appleProfile) ...[
+              const SizedBox(height: S.x4),
+              AppleProfileCard(
+                enabled: !_saving,
+                onImported: _applyImport,
+                onBusy: (busy) => setState(() => _saving = busy),
               ),
             ],
             const SizedBox(height: S.x6),

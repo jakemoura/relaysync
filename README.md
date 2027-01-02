@@ -96,6 +96,12 @@ RelaySync can share eligible heart rate, resting heart rate, breathing rate,
 sleep stages, steps, HRV, temperature, blood oxygen and energy estimates.
 You don't need an Apple Shortcut for this flow.
 
+- **Profile import:** Separately, you can read height, weight, date of birth
+  (to calculate age) and sex from Apple Health. A successful import with
+  usable data enables automatic refresh on launch or return, at most every
+  six hours. Turn it off to keep your current values without further reads.
+  This does not read steps or workouts, or write your profile back to Health.
+  The opt-in and refresh timer do not travel in backups.
 - **Sleep:** Overnight readings can appear while sleep is still provisional.
   If you go back to sleep, a later sync can revise the night. Sleep is grouped
   by the local wake date. An interrupted transfer does not confirm wake-up.

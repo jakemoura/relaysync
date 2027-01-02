@@ -21,7 +21,9 @@ import 'package:openstrap_edge/data/local_repository_impl.dart';
 import 'package:openstrap_edge/data/models.dart' show DeviceState;
 import 'package:openstrap_edge/health/apple_sync_history.dart';
 import 'package:openstrap_edge/health/health_export.dart';
+import 'package:openstrap_edge/health/health_import_state.dart' show HealthImport;
 import 'package:openstrap_edge/health/health_permission_status.dart';
+import 'package:openstrap_edge/health/health_profile_import.dart';
 import 'package:openstrap_edge/l10n/app_localizations.dart';
 import 'package:openstrap_edge/models/overnight_vitals.dart';
 import 'package:openstrap_edge/notify/notification_service.dart';
@@ -35,6 +37,7 @@ import 'package:openstrap_edge/state/units_controller.dart';
 import 'package:openstrap_edge/sync/paired_device.dart';
 import 'package:openstrap_edge/theme/theme_controller.dart';
 import 'package:openstrap_edge/theme/theme_switcher.dart';
+import 'package:openstrap_edge/ui2/onboarding/apple_profile_card.dart';
 import 'package:openstrap_edge/ui2/onboarding/profile_setup.dart';
 import 'package:openstrap_edge/ui2/onboarding/relay_setup.dart';
 import 'package:openstrap_edge/ui2/pairing/pair_band_view.dart';
@@ -198,8 +201,46 @@ class _LongStepsRepo extends _Repo {
   }
 }
 
+class _ProfileReader extends HealthProfileImporter {
+  _ProfileReader() : super(isApple: true);
+  int requests = 0;
+  bool allowed = true;
+  bool locked = false;
+  HealthProfileSnapshot next = const HealthProfileSnapshot(
+    sex: 'f', ageYears: 34, heightCm: 177.8, weightKg: 72.5,
+  );
+
+  @override
+  Future<bool> requestPermission() async {
+    requests++;
+    return allowed;
+  }
+
+  @override
+  Future<HealthProfileSnapshot> read({DateTime? now}) async {
+    if (locked) throw StateError('locked');
+    return next;
+  }
+}
+
+class _ProfileApp extends _App {
+  _ProfileApp(_ProfileReader reader) : super(reader: reader);
+  final saves = <Map<String, dynamic>>[];
+  bool apple = true;
+
+  @override
+  bool get healthIsApple => apple;
+
+  @override
+  Future<Map<String, dynamic>> updateProfile(Map<String, dynamic> fields, {int? resetGeneration}) {
+    saves.add(fields);
+    return super.updateProfile(fields, resetGeneration: resetGeneration);
+  }
+}
+
 class _App extends AppState {
-  _App({SyncFakeEngine? engine, this.useReceipts = false}) : super.forTesting(engine: engine) {
+  _App({SyncFakeEngine? engine, this.useReceipts = false, HealthProfileImporter? reader})
+      : super.forTesting(engine: engine, healthProfileImporter: reader) {
     initialized = true;
     repo = _Repo();
     user = {'sex': 'm', 'weight_kg': 75, 'height_cm': 180, 'age': 30};
@@ -385,7 +426,14 @@ class _HeldSetupWrite extends FailingPreferencesStore {
 class _UpgradeApp extends _PermissionsApp {
   int sessions = 0;
   int healthResumes = 0;
+  int profileResumes = 0;
   int automaticPrompts = 0;
+
+  @override
+  Future<bool> refreshProfileFromAppleHealthIfDue({DateTime? now, bool force = false}) async {
+    profileResumes++;
+    return true;
+  }
 
   @override
   Future<void> openSession({bool foreground = true}) async {
@@ -2942,6 +2990,364 @@ void main() {
     for (final item in before.entries) {
       expect(stored[item.key], item.value, reason: item.key);
     }
+    await t.pumpWidget(const SizedBox.shrink());
+  }, variant: ios);
+
+  void visibleFeedback(WidgetTester t, Finder message) {
+    final bounds = t.getRect(message);
+    expect(bounds.intersect(Offset.zero & t.view.physicalSize), bounds);
+    expect(message.hitTestable(), findsOneWidget);
+    expect(t.getSemantics(message).flagsCollection.isLiveRegion, isTrue);
+  }
+
+  Future<void> profileDb(WidgetTester t) async {
+    const db = 'relay_profile_card.db';
+    await t.runAsync(() async {
+      await deriveDbSetUp(db);
+      await LocalDb.instance;
+    });
+    addTearDown(() => deriveDbTearDown(db));
+  }
+
+  Future<void> settleProfile(WidgetTester t) async {
+    await t.pump();
+    for (var i = 0; i < 400; i++) {
+      if (t.widget<AppleProfileCard>(find.byType(AppleProfileCard)).enabled) break;
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
+      await t.pump(const Duration(milliseconds: 16));
+    }
+    expect(t.widget<AppleProfileCard>(find.byType(AppleProfileCard)).enabled, isTrue);
+    await t.pumpAndSettle();
+  }
+
+  Future<void> tapProfile(WidgetTester t, Finder action) async {
+    await t.ensureVisible(action);
+    await t.pumpAndSettle();
+    await t.tap(action);
+    await settleProfile(t);
+  }
+
+  for (final fromSetup in [true, false]) {
+    testWidgets('Apple body stats pending stop follows navigation from setup: $fromSetup', (t) async {
+      await profileDb(t);
+      await t.runAsync(loadFonts);
+      SharedPreferences.setMockInitialValues({Prefs.setup21: 'profile', HealthImport.profile.key: 1});
+      await Prefs.reload();
+      final reader = _ProfileReader();
+      final app = _ProfileApp(reader);
+      expect(await t.runAsync(() => app.setAppleProfileSyncEnabled(true)), isTrue);
+      final lang = fromSetup ? 'en' : 'de';
+      await _mount(t, app, setupComplete: false, language: lang,
+          appearance: fromSetup ? AppThemeChoice.dark : AppThemeChoice.light,
+          size: const Size(320, 568), scale: 2);
+      final l = AppLocalizations.of(t.element(find.byType(RelaySetup)))!;
+      final warning = find.text(l.relayProfileStopFailed);
+      final refresh = find.text(l.relayProfileRefresh);
+      final toggle = find.widgetWithText(SetRow, l.relayProfilePeriodic);
+      Future<void> edit() async {
+        await _tap(t, find.text(l.profileEditProfile));
+        await t.scrollUntilVisible(toggle, 120, scrollable: find.byType(Scrollable).first);
+        await t.pumpAndSettle();
+      }
+      Future<void> back() async {
+        await t.binding.handlePopRoute();
+        await t.pumpAndSettle();
+      }
+      Future<void> checkBlocked() async {
+        await t.ensureVisible(refresh);
+        await t.pumpAndSettle();
+        expect(t.getSemantics(refresh).getSemanticsData().hasAction(SemanticsAction.tap), isFalse);
+        await t.tap(refresh);
+        await t.pumpAndSettle();
+        expect(reader.requests, 0);
+        expect(app.appleProfileSyncEnabled, isTrue);
+        expect(await app.refreshProfileFromAppleHealthIfDue(force: true), isFalse);
+      }
+      if (!fromSetup) await edit();
+      final store = SharedPreferencesStorePlatform.instance;
+      SharedPreferencesStorePlatform.instance =
+          FailingPreferencesStore(store, key: 'apple_profile_sync_enabled');
+      addTearDown(() => SharedPreferencesStorePlatform.instance = store);
+      await t.ensureVisible(toggle);
+      await t.pumpAndSettle();
+      await t.tap(toggle);
+      await settleProfile(t);
+      visibleFeedback(t, warning);
+      await checkBlocked();
+      if (fromSetup) {
+        await edit();
+      } else {
+        await back();
+      }
+      expect(warning, findsOneWidget);
+      await checkBlocked();
+      await Scrollable.ensureVisible(t.element(warning), alignment: .75);
+      await t.pumpAndSettle();
+      visibleFeedback(t, warning);
+      expect(toggle.hitTestable(), findsOneWidget);
+      await _setupFrame(t, 'pending-${fromSetup ? "edit" : "setup"}-$lang');
+      SharedPreferencesStorePlatform.instance =
+          FailingPreferencesStore(store, key: 'apple_profile_sync_enabled', throws: false);
+      await t.tap(toggle);
+      await settleProfile(t);
+      visibleFeedback(t, warning);
+      await checkBlocked();
+      await t.ensureVisible(toggle);
+      await t.pumpAndSettle();
+      await t.tap(toggle);
+      await settleProfile(t);
+      expect(warning, findsNothing);
+      expect(app.appleProfileSyncEnabled, isFalse);
+      if (fromSetup) {
+        await back();
+      } else {
+        await edit();
+      }
+      expect(warning, findsNothing);
+      await t.ensureVisible(refresh);
+      await t.pumpAndSettle();
+      expect(t.getSemantics(refresh).getSemanticsData().hasAction(SemanticsAction.tap), isTrue);
+      expect(reader.requests, 0);
+      await t.pumpWidget(const SizedBox.shrink());
+    }, variant: ios);
+  }
+
+  for (final (lang, appearance) in [('en', AppThemeChoice.dark), ('de', AppThemeChoice.light)]) {
+    testWidgets('Apple body stats import, refresh and refused off at 200% $lang', (t) async {
+      await profileDb(t);
+      await t.runAsync(loadFonts);
+      SharedPreferences.setMockInitialValues({Prefs.setup21: 'profile'});
+      await Prefs.reload();
+      final reader = _ProfileReader();
+      final app = _ProfileApp(reader)..user = null;
+      await _mount(t, app, setupComplete: false, language: lang, appearance: appearance,
+          size: const Size(320, 568), scale: 2);
+      final l = AppLocalizations.of(t.element(find.byType(RelaySetup)))!;
+      final action = find.text(l.workoutImportFromStore('Apple Health'));
+      final refresh = find.text(l.relayProfileRefresh);
+      final toggle = find.widgetWithText(SetRow, l.relayProfilePeriodic);
+      final switchNode = find.semantics.byLabel(l.relayProfilePeriodic);
+      Future<void> refuseOff(String screen) async {
+        await Scrollable.ensureVisible(t.element(toggle), alignment: .95);
+        await t.pumpAndSettle();
+        expect(t.getSize(toggle).height, greaterThanOrEqualTo(44));
+        final node = switchNode.evaluate().single;
+        expect(node.flagsCollection.isToggled, Tristate.isTrue);
+        expect(node.getSemanticsData().hasAction(SemanticsAction.tap), isTrue);
+        final store = SharedPreferencesStorePlatform.instance;
+        SharedPreferencesStorePlatform.instance =
+            FailingPreferencesStore(store, key: 'apple_profile_sync_enabled');
+        try {
+          await t.tap(toggle);
+          await settleProfile(t);
+          visibleFeedback(t, find.text(l.relayProfileStopFailed));
+          expect(toggle.hitTestable(), findsOneWidget);
+          expect(switchNode.evaluate().single.flagsCollection.isToggled, Tristate.isTrue);
+          expect(app.appleProfileSyncEnabled, isTrue);
+          expect(await app.refreshProfileFromAppleHealthIfDue(force: true), isFalse);
+          await _setupFrame(t, '$screen-refused-$lang');
+          t.semantics.tap(switchNode);
+          await settleProfile(t);
+          expect(find.text(l.relayProfileStopFailed), findsNothing);
+          expect(app.appleProfileSyncEnabled, isFalse);
+          expect(switchNode.evaluate().single.flagsCollection.isToggled, Tristate.isFalse);
+        } finally {
+          SharedPreferencesStorePlatform.instance = store;
+        }
+      }
+
+      expect(reader.requests, 0);
+      expect(action, findsOneWidget);
+      await _tap(t, find.text(l.profileEditProfile));
+      await t.scrollUntilVisible(action, 120, scrollable: find.byType(Scrollable).first);
+      await Scrollable.ensureVisible(t.element(action), alignment: .85);
+      await t.pumpAndSettle();
+      await _setupFrame(t, 'edit-import-$lang');
+      await t.binding.handlePopRoute();
+      await t.pumpAndSettle();
+      expect(reader.requests, 0);
+      await Scrollable.ensureVisible(t.element(action), alignment: .85);
+      await t.pumpAndSettle();
+      expect(t.getSize(find.widgetWithText(BigButton, l.workoutImportFromStore('Apple Health'))).height,
+          greaterThanOrEqualTo(44));
+      expect(t.getSemantics(action).getSemanticsData().hasAction(SemanticsAction.tap), isTrue);
+      await _setupFrame(t, 'setup-import-$lang');
+      await tapProfile(t, action);
+      expect(reader.requests, 1);
+      expect(app.saves, hasLength(1));
+      expect(app.appleProfileSyncEnabled, isTrue);
+      expect(app.healthRequests, 0);
+      expect(app.healthSyncEnabled, isFalse);
+      expect(find.textContaining('160 lb'), findsOneWidget);
+      expect(find.textContaining('5 ft 10 in'), findsOneWidget);
+      expect(find.textContaining(l.profileSetupSexFemale), findsOneWidget);
+      expect(find.textContaining('34'), findsOneWidget);
+      expect(refresh, findsOneWidget);
+      await Scrollable.ensureVisible(t.element(refresh), alignment: .95);
+      await t.pumpAndSettle();
+      await _setupFrame(t, 'setup-values-$lang');
+      await refuseOff('setup');
+      expect(reader.requests, 1);
+      await _tap(t, find.textContaining(l.settingsUnitsMetric));
+      expect(find.textContaining('72.5 kg'), findsOneWidget);
+      expect(find.textContaining('177.8 cm'), findsOneWidget);
+      await _tap(t, find.text(l.profileEditProfile));
+      expect(find.byType(ProfileSetupView), findsOneWidget);
+      await t.scrollUntilVisible(refresh, 120, scrollable: find.byType(Scrollable).first);
+      reader.next = const HealthProfileSnapshot(weightKg: 68.5);
+      await tapProfile(t, refresh);
+      expect(reader.requests, 2);
+      expect(app.saves.last, {'weight_kg': 68.5});
+      visibleFeedback(t, find.text(l.settingsImportUpdated(lang == 'en' ? 'weight' : 'Gewicht', 'Apple Health')));
+      await _setupFrame(t, 'edit-refresh-$lang');
+      await refuseOff('edit');
+      await t.scrollUntilVisible(find.text('68.5'), 140, scrollable: find.byType(Scrollable).first);
+      expect(find.text('177.8'), findsOneWidget);
+      expect(reader.requests, 2);
+      expect(app.saves, hasLength(2));
+      expect(app.healthRequests, 0);
+      await t.scrollUntilVisible(find.text(l.actionSave), 140, scrollable: find.byType(Scrollable).first);
+      await _tap(t, find.text(l.actionSave));
+      expect(app.saves, hasLength(2));
+      expect(find.textContaining('68.5 kg'), findsOneWidget);
+      await tapProfile(t, toggle);
+      expect(app.appleProfileSyncEnabled, isTrue);
+      expect(reader.requests, 2);
+      await t.pumpWidget(const SizedBox.shrink());
+    }, variant: ios);
+  }
+
+  testWidgets('Apple body stats Settings import preserves drafts, precision and explicit clears', (t) async {
+    await profileDb(t);
+    await t.runAsync(loadFonts);
+    SharedPreferences.setMockInitialValues({'onboard.completed': true});
+    await Prefs.reload();
+    final reader = _ProfileReader()
+      ..next = const HealthProfileSnapshot(heightCm: 177.8, weightKg: 71.4321, sex: 'f');
+    final app = _ProfileApp(reader)..user = {'sex': 'm', 'age': 29};
+    await _mount(t, app, size: const Size(390, 1600));
+    await _tap(t, find.bySemanticsLabel('Settings'));
+    await _tap(t, find.text('Edit profile'));
+    await _tap(t, find.textContaining('Imperial'));
+    final inputs = find.byType(TextField);
+    await t.enterText(inputs.first, '39');
+    await tapProfile(t, find.text('Import from Apple Health'));
+    expect(app.saves, hasLength(1));
+    expect(app.user!['age'], 29);
+    expect(app.user!['sex'], 'f');
+    expect(t.widgetList<TextField>(inputs).map((f) => f.controller!.text),
+        ['39', '5', '10', '157.48']);
+    await t.enterText(inputs.last, '148,2');
+    reader.next = const HealthProfileSnapshot(heightCm: 180);
+    await tapProfile(t, find.text('Refresh from Apple Health'));
+    expect(find.text('148,2'), findsOneWidget);
+    await _tap(t, find.textContaining('Metric'));
+    expect(find.text('180'), findsOneWidget);
+    await t.enterText(inputs.last, '');
+    await _tap(t, find.text('Save'));
+    expect(app.saves, hasLength(3));
+    expect(app.saves.last, {'age': 39, 'weight_kg': null});
+    expect(app.user!['height_cm'], 180);
+    expect(app.user!['weight_kg'], isNull);
+    expect(app.healthRequests, 0);
+    await t.pumpWidget(const SizedBox.shrink());
+  }, variant: ios);
+
+  testWidgets('Apple body stats denied, empty, unavailable read and retry leave setup optional', (t) async {
+    await t.runAsync(loadFonts);
+    _supportedHealth(t);
+    SharedPreferences.setMockInitialValues({Prefs.setup21: 'profile'});
+    await Prefs.reload();
+    final reader = _ProfileReader()..allowed = false;
+    final app = _ProfileApp(reader)..user = null;
+    await _mount(t, app, setupComplete: false, scale: 2, size: const Size(320, 568));
+    final l = AppLocalizations.of(t.element(find.byType(RelaySetup)))!;
+    final action = find.text(l.workoutImportFromStore('Apple Health'));
+    await _tap(t, action);
+    visibleFeedback(t, find.text(l.settingsImportNoPermission('Apple Health')));
+    reader
+      ..allowed = true
+      ..next = const HealthProfileSnapshot();
+    await _tap(t, action);
+    visibleFeedback(t, find.text(l.relayProfileEmpty));
+    reader.locked = true;
+    await _tap(t, action);
+    visibleFeedback(t, find.text(l.relayProfileReadFailed));
+    expect(app.saves, isEmpty);
+    expect(app.appleProfileSyncEnabled, isFalse);
+    expect(app.healthRequests, 0);
+    await _tap(t, find.text(l.profileEditProfile));
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    await _tap(t, find.text(l.actionContinue));
+    expect(Prefs.setupProgress, 'health');
+    await _tap(t, find.text(l.relaySetupSkip));
+    expect(Prefs.setupProgress, 'done');
+    expect(reader.requests, 3);
+    await t.pumpWidget(const SizedBox.shrink());
+  }, variant: ios);
+
+  testWidgets('Apple body stats committed before preference refusal appear without resaving', (t) async {
+    await profileDb(t);
+    await t.runAsync(loadFonts);
+    SharedPreferences.setMockInitialValues({Prefs.setup21: 'profile'});
+    await Prefs.reload();
+    final store = SharedPreferencesStorePlatform.instance;
+    SharedPreferencesStorePlatform.instance = FailingPreferencesStore(store, key: 'apple_profile_sync_enabled');
+    addTearDown(() => SharedPreferencesStorePlatform.instance = store);
+    final reader = _ProfileReader()..next = const HealthProfileSnapshot(ageYears: 38);
+    final app = _ProfileApp(reader)..user = {'sex': 'f'};
+    await _mount(t, app, setupComplete: false, size: const Size(390, 1550));
+    await _tap(t, find.text('Edit profile'));
+    final l = AppLocalizations.of(t.element(find.byType(ProfileSetupView)))!;
+    final action = find.text(l.workoutImportFromStore('Apple Health'));
+    await tapProfile(t, action);
+    visibleFeedback(t, find.textContaining(l.napAutoLogSaveFailed));
+    expect(find.text('38'), findsOneWidget);
+    expect(app.saves.single, {'age': 38});
+    expect(app.appleProfileSyncEnabled, isFalse);
+    await tapProfile(t, action);
+    visibleFeedback(t, find.text(l.settingsImportNoChange('age')));
+    expect(app.appleProfileSyncEnabled, isTrue);
+    expect(app.saves, hasLength(1));
+    await t.enterText(find.byType(TextField).first, '');
+    await _tap(t, find.text(l.actionSave));
+    expect(app.saves.last, {'age': null});
+    await t.pumpWidget(const SizedBox.shrink());
+  }, variant: ios);
+
+  testWidgets('Apple body stats controls are absent on other stores', (t) async {
+    SharedPreferences.setMockInitialValues({Prefs.setup21: 'profile'});
+    await Prefs.reload();
+    final reader = _ProfileReader();
+    await _mount(t, _ProfileApp(reader)..apple = false, setupComplete: false);
+    expect(find.textContaining('Apple Health'), findsNothing);
+    await _tap(t, find.text('Edit profile'));
+    expect(find.textContaining('Apple Health'), findsNothing);
+    expect(reader.requests, 0);
+    await t.pumpWidget(const SizedBox.shrink());
+  }, variant: ios);
+
+  testWidgets('Apple profile refresh resumes independently of sharing and stops on withdrawal', (t) async {
+    const db = 'relay_profile_resume.db';
+    await t.runAsync(() => deriveDbSetUp(db));
+    addTearDown(() => deriveDbTearDown(db));
+    SharedPreferences.setMockInitialValues({'onboard.completed': true});
+    await Prefs.reload();
+    final app = _UpgradeApp();
+    expect(await t.runAsync(() => app.setAppleProfileSyncEnabled(true)), isTrue);
+    await _mount(t, app, setupComplete: false, inactive: true);
+    expect(app.profileResumes, 0);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await t.pumpAndSettle();
+    expect(app.profileResumes, 1);
+    expect(app.healthResumes, 0);
+    expect(await t.runAsync(() => app.setAppleProfileSyncEnabled(false)), isTrue);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await t.pumpAndSettle();
+    expect(app.profileResumes, 1);
+    expect(app.healthRequests, 0);
     await t.pumpWidget(const SizedBox.shrink());
   }, variant: ios);
 

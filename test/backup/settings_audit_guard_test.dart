@@ -91,6 +91,7 @@ const _mustStay = {
   'health_share_rmssd', 'health_share_wrist_temperature',
   'health_hrv_from_ms', 'health_rmssd_from_ms',
   'health_oxygen_saturation_from_ms',
+  'apple_profile_sync_enabled', 'apple_profile_sync_last_at_ms',
   // Layout estimates depend on this phone's display.
   'ui.load_memory.v1',
   'onboard.completed', 'onboard.skipped_pairing', 'onboard.saw_profile_setup',
@@ -207,10 +208,12 @@ void main() {
   setUpAll(() async => env = await BackupEnv.create('bkx_audit_test.db'));
   tearDownAll(() async => env.dispose());
 
-  test('HRV consent recovery stays local across backups and support slices', () async {
+  test('HRV recovery and profile consent stay local across backups and support slices', () async {
     await env.wipe();
-    const key = LocalDb.kPendingHrvBackfill;
-    await LocalDb.setCursor(key, 'local');
+    const keys = [LocalDb.kPendingHrvBackfill, LocalDb.kProfileSyncConfirmed];
+    for (final key in keys) {
+      await LocalDb.setCursor(key, '1');
+    }
     final snapshot = await LocalDb.exportCopy();
     LocalDb.debugForceAttachExport = true;
     addTearDown(() => LocalDb.debugForceAttachExport = false);
@@ -218,18 +221,24 @@ void main() {
       final copy = await databaseFactoryFfi.openDatabase(path,
           options: OpenDatabaseOptions(singleInstance: false));
       try {
-        expect(await copy.query('sync_cursor', where: 'name = ?', whereArgs: [key]), isEmpty);
-        if (path == snapshot) {
-          await copy.insert('sync_cursor', {'name': key, 'value': 'foreign', 'updated_at': 1});
+        for (final key in keys) {
+          expect(await copy.query('sync_cursor', where: 'name = ?', whereArgs: [key]), isEmpty);
+          if (path == snapshot) {
+            await copy.insert('sync_cursor', {'name': key, 'value': '1', 'updated_at': 1});
+          }
         }
       } finally {
         await copy.close();
       }
     }
-    expect(await LocalDb.getCursor(key), 'local');
+    for (final key in keys) {
+      expect(await LocalDb.getCursor(key), '1');
+    }
     await env.wipe();
     await LocalDb.importFromDbFile(snapshot);
-    expect(await LocalDb.getCursor(key), isNull);
+    for (final key in keys) {
+      expect(await LocalDb.getCursor(key), isNull);
+    }
   });
 
   test('blood oxygen timestamp stays local even in an older typed backup', () async {
@@ -248,6 +257,31 @@ void main() {
     await LocalDb.importFromDbFile(path);
     final prefs = await allPrefs();
     expect(prefs[key], isNull);
+    expect(prefs['ui.shell_tab.v2'], 2);
+  });
+
+  test('Apple profile read consent and throttle never travel in either direction', () async {
+    await env.wipe();
+    const enabled = 'apple_profile_sync_enabled';
+    const last = 'apple_profile_sync_last_at_ms';
+    await setPrefs({enabled: true, last: 12345, 'ui.shell_tab.v2': 2});
+    final path = await LocalDb.exportCopy();
+    final exported = (await exportedPrefs(path))!;
+    expect(exported, isNot(contains(enabled)));
+    expect(exported, isNot(contains(last)));
+    final copy = await databaseFactoryFfi.openDatabase(path,
+        options: OpenDatabaseOptions(singleInstance: false));
+    try {
+      await copy.insert('backup_prefs', {'key': enabled, 'type': 'bool', 'value': 'true'});
+      await copy.insert('backup_prefs', {'key': last, 'type': 'int', 'value': '12345'});
+    } finally {
+      await copy.close();
+    }
+    await env.wipe();
+    await LocalDb.importFromDbFile(path);
+    final prefs = await allPrefs();
+    expect(prefs, isNot(contains(enabled)));
+    expect(prefs, isNot(contains(last)));
     expect(prefs['ui.shell_tab.v2'], 2);
   });
 

@@ -9,6 +9,17 @@ an instruction to share. Beta builds can contain errors.
 Optional integrations such as weather, barcode lookup and AI still involve
 their respective providers when you use them.
 
+**Apple Health profile import** is optional and separate from sharing.
+It requests read access only to height, weight, birth date and sex. RelaySync
+stores age, not the birth date. Available values replace those profile fields;
+missing values leave local entries intact. A nonempty successful import enables
+refresh on launch or return to the foreground, no more than once every six
+hours. Automatic refresh never asks for permission. Turning it off keeps the
+local profile. If the app cannot confirm your choice on restart, automatic
+reads stay off. Portable backups can include profile values, but not this
+opt-in, its confirmation or its refresh timer. This feature never reads workouts or steps,
+creates scale readings or writes profile data back to Apple Health.
+
 **Updating from 1.x:** The old database and its transaction files remain
 separate. RelaySync does not migrate them or use them for new calculations.
 The app's Documents folder is not published in Files or Finder. Selecting

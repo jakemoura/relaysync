@@ -171,6 +171,9 @@ class _OpenStrapAppState extends State<OpenStrapApp> with WidgetsBindingObserver
       unawaited(app.maybeStopBreathingFromLiveActivity());
       app.refreshAppStatus(); // re-check OTA + admin banner on every foreground
       app.runCadenceChecks(); // evening wind-down / weekly recap nudges (best-effort)
+      if (app.initialized && app.appleProfileSyncEnabled) {
+        unawaited(app.refreshProfileFromAppleHealthIfDue());
+      }
       // Write access to Apple Health / Health Connect can be revoked in OS
       // Settings while we are backgrounded, and an ungranted HealthKit write
       // silently no-ops — so re-read the per-type status here instead of

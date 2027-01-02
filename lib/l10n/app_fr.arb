@@ -1,5 +1,11 @@
 {
   "@@locale": "fr",
+  "relayProfileRead": "L’import enregistre dans votre profil les données disponibles (taille, poids, âge calculé à partir de la date de naissance et sexe) et active les mises à jour régulières.",
+  "relayProfileRefresh": "Actualiser depuis Apple Health",
+  "relayProfilePeriodic": "Mises à jour régulières depuis Apple Health",
+  "relayProfileEmpty": "Aucune donnée reçue. Vous pouvez saisir vos informations manuellement.",
+  "relayProfileReadFailed": "Lecture d’Apple Health impossible. Réessayez.",
+  "relayProfileStopFailed": "Mises à jour en pause. Touchez à nouveau le bouton pour enregistrer ce changement.",
   "relayBeforePairing": "Avant le jumelage",
   "relayDirectWarning": "Si votre bracelet est déconnecté de l’app WHOOP, ne le reconnectez pas pour le synchroniser. Une mise à jour automatique du micrologiciel pourrait bloquer l’accès aux données. Si une synchronisation WHOOP est déjà en cours, attendez la fin avant le jumelage.\n\nRelaySync se synchronise directement, sans mode compagnon. WHOOP 5.0 et MG peuvent effacer des lots de données du bracelet avant que l’app WHOOP ne les reçoive.",
   "relayLegacyNotice": "L’historique de l’app repart de zéro aujourd’hui. Votre historique 1.x n’apparaîtra pas dans RelaySync. Les données déjà enregistrées dans Santé d’Apple y restent.\n\nVotre bracelet peut encore envoyer des mesures antérieures. Si vos anciens fichiers sont sur cet iPhone, vous pouvez les exporter dans Réglages → Sauvegarde.",

@@ -1,5 +1,11 @@
 {
   "@@locale": "es",
+  "relayProfileRead": "La importación guarda en tu perfil los datos disponibles de altura, peso, edad (según la fecha de nacimiento) y sexo, y activa las actualizaciones periódicas.",
+  "relayProfileRefresh": "Actualizar desde Apple Health",
+  "relayProfilePeriodic": "Actualizaciones periódicas de Apple Health",
+  "relayProfileEmpty": "No se recibieron datos. Puedes introducirlos manualmente.",
+  "relayProfileReadFailed": "No se pudo leer Apple Health. Inténtalo de nuevo.",
+  "relayProfileStopFailed": "Actualizaciones en pausa. Vuelve a tocar el interruptor para guardar el cambio.",
   "relayBeforePairing": "Antes de enlazar",
   "relayDirectWarning": "Si la pulsera está desconectada de la app WHOOP, no vuelvas a conectarla para sincronizar. Una actualización automática del firmware podría bloquear el acceso a los datos. Si WHOOP ya está sincronizando, espera a que termine antes de enlazar.\n\nRelaySync sincroniza directamente, sin modo de aplicación complementaria. WHOOP 5.0 y MG pueden borrar lotes guardados en la pulsera antes de que la app WHOOP los reciba.",
   "relayLegacyNotice": "El historial de la app empieza de cero hoy. Tu historial de 1.x no aparecerá en RelaySync. Lo que ya se guardó en Salud de Apple seguirá allí.\n\nTu banda aún puede enviar mediciones anteriores. Si tus archivos antiguos están en este iPhone, puedes exportarlos en Ajustes → Copia de seguridad.",

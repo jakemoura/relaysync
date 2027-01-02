@@ -1,5 +1,11 @@
 {
   "@@locale": "it",
+  "relayProfileRead": "L’importazione salva nel profilo i dati disponibili su altezza, peso, età (dalla data di nascita) e sesso e attiva gli aggiornamenti periodici.",
+  "relayProfileRefresh": "Aggiorna da Apple Health",
+  "relayProfilePeriodic": "Aggiornamenti periodici da Apple Health",
+  "relayProfileEmpty": "Nessun dato ricevuto. Puoi inserirli manualmente.",
+  "relayProfileReadFailed": "Impossibile leggere Apple Health. Riprova.",
+  "relayProfileStopFailed": "Aggiornamenti in pausa. Tocca di nuovo l’interruttore per salvare la modifica.",
   "relayBeforePairing": "Prima dell’abbinamento",
   "relayDirectWarning": "Se il cinturino è disconnesso dall’app WHOOP, non ricollegarlo per sincronizzare. Un aggiornamento automatico del firmware potrebbe bloccare l’accesso ai dati. Se WHOOP sta già sincronizzando, attendi che finisca prima di abbinare il dispositivo.\n\nRelaySync si sincronizza direttamente, senza modalità app complementare. WHOOP 5.0 e MG possono cancellare gruppi di dati dal cinturino prima che l’app WHOOP li riceva.",
   "relayLegacyNotice": "La cronologia nell’app riparte da zero oggi. La cronologia di 1.x non apparirà in RelaySync. I dati già salvati in Salute di Apple resteranno lì.\n\nIl cinturino potrebbe ancora inviare misurazioni precedenti. Se i vecchi file sono su questo iPhone, puoi esportarli da Impostazioni → Backup.",

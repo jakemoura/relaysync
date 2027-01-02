@@ -18,6 +18,28 @@ import 'package:openstrap_edge/health/health_profile_import.dart';
 class _RecordingHealth implements Health {
   _RecordingHealth(this.windows);
   final List<(DateTime, DateTime)> windows;
+  final scopes = <List<HealthDataType>>[];
+  final access = <List<HealthDataAccess>?>[];
+
+  @override
+  Future<bool?> hasPermissions(
+    List<HealthDataType> types, {
+    List<HealthDataAccess>? permissions,
+  }) async {
+    scopes.add(types);
+    access.add(permissions);
+    return null;
+  }
+
+  @override
+  Future<bool> requestAuthorization(
+    List<HealthDataType> types, {
+    List<HealthDataAccess>? permissions,
+  }) async {
+    scopes.add(types);
+    access.add(permissions);
+    return true;
+  }
 
   @override
   Future<void> configure() async {}
@@ -30,10 +52,11 @@ class _RecordingHealth implements Health {
     List<RecordingMethod> recordingMethodsToFilter = const [],
   }) async {
     windows.add((startTime, endTime));
+    scopes.add(types);
     return const [];
   }
 
-  // Only the two members the importer actually calls are implemented. Anything
+  // Only the members the importer actually calls are implemented. Anything
   // else reaching this stub means `read()` changed shape, and that should fail
   // loudly rather than quietly returning null.
   @override
@@ -69,6 +92,25 @@ HealthDataPoint _point(HealthDataType type, num value, DateTime at) =>
 
 void main() {
   group('requested types', () {
+    test(
+      'Apple permission check, request and query use only the four profile reads',
+      () async {
+        final store = _RecordingHealth([]);
+        final importer = HealthProfileImporter(health: store, isApple: true);
+        expect(await importer.requestPermission(), isTrue);
+        await importer.read();
+        const types = [
+          HealthDataType.WEIGHT,
+          HealthDataType.HEIGHT,
+          HealthDataType.GENDER,
+          HealthDataType.BIRTH_DATE,
+        ];
+        expect(store.scopes, [types, types, types]);
+        final reads = List.filled(4, HealthDataAccess.READ);
+        expect(store.access, [reads, reads]);
+      },
+    );
+
     test('Apple asks for sex and date of birth', () {
       final t = HealthProfileImporter(isApple: true).types;
       expect(t, contains(HealthDataType.GENDER));
@@ -168,6 +210,19 @@ void main() {
         ),
       ], now: now);
       expect(afterBirthday.ageYears, 36);
+    });
+
+    test('birthday rolls over on the local date, invalid characteristics leave valid weight intact', () {
+      final dob = _point(HealthDataType.BIRTH_DATE,
+          DateTime(1996, 8, 16).millisecondsSinceEpoch / 1000, now);
+      expect(importer.snapshotFrom([dob], now: DateTime(2026, 8, 15, 23, 59)).ageYears, 29);
+      expect(importer.snapshotFrom([dob], now: DateTime(2026, 8, 16)).ageYears, 30);
+      final partial = importer.snapshotFrom([
+        _point(HealthDataType.BIRTH_DATE, double.infinity, now),
+        _point(HealthDataType.GENDER, 1.9, now),
+        _point(HealthDataType.WEIGHT, 70, now),
+      ], now: now);
+      expect(partial.found, ['weight']);
     });
 
     test('an unset date of birth (plugin sends 0) leaves age empty', () {
@@ -305,6 +360,13 @@ void main() {
     });
   });
 
+  test('iPhone declares why profile read access is requested', () {
+    final plist = File('ios/Runner/Info.plist').readAsStringSync();
+    final disclosure = RegExp(
+      r'<key>NSHealthShareUsageDescription</key>\s*<string>([^<]+)</string>',
+    ).firstMatch(plist);
+    expect(disclosure?.group(1), contains('profile'));
+  });
 
   test('Android declares the read permissions the import needs', () {
     // Health Connect silently returns NOTHING for an undeclared permission
@@ -326,5 +388,5 @@ void main() {
     // here is never exported (that source is `observation`, not the profile).
     expect(manifest, isNot(contains('android.permission.health.WRITE_HEIGHT')));
     expect(manifest, contains('android.permission.health.WRITE_WEIGHT'));
-  });
+  }, skip: Directory('android').existsSync() ? false : 'iPhone-only source tree has no Android target');
 }

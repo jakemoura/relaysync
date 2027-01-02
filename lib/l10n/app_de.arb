@@ -1,5 +1,11 @@
 {
   "@@locale": "de",
+  "relayProfileRead": "Der Import speichert verfügbare Angaben zu Größe, Gewicht, Alter (aus dem Geburtsdatum) und Geschlecht im Profil und aktiviert regelmäßige Updates.",
+  "relayProfileRefresh": "Aus Apple Health neu laden",
+  "relayProfilePeriodic": "Regelmäßige Updates aus Apple Health",
+  "relayProfileEmpty": "Keine Angaben erhalten. Du kannst sie manuell eingeben.",
+  "relayProfileReadFailed": "Apple Health konnte nicht gelesen werden. Versuche es erneut.",
+  "relayProfileStopFailed": "Updates pausiert. Tippe zum Speichern erneut auf den Schalter.",
   "relayBeforePairing": "Vor dem Koppeln",
   "relayDirectWarning": "Ist dein Band von der WHOOP-App getrennt, verbinde es zum Abgleich nicht erneut. Ein automatisches Firmware-Update könnte den Datenzugriff sperren. Wenn der Abgleich bereits läuft, warte mit dem Koppeln, bis er fertig ist.\n\nRelaySync synchronisiert direkt. Es gibt keinen Begleitmodus (Companion App Mode). WHOOP 5.0 und MG können gespeicherte Daten vom Band löschen, bevor die WHOOP-App sie erhält.",
   "relayLegacyNotice": "Der Verlauf in der App beginnt heute neu. Dein Verlauf aus 1.x erscheint nicht in RelaySync. Was bereits in Apple Health gespeichert ist, bleibt dort.\n\nDein Band kann noch ältere Messwerte senden. Wenn deine alten Dateien auf diesem iPhone sind, kannst du sie unter Einstellungen → Backup exportieren.",

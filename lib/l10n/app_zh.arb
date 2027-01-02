@@ -1,5 +1,11 @@
 {
   "@@locale": "zh",
+  "relayProfileRead": "导入会将可用的身高、体重、年龄（根据出生日期计算）和性别保存到个人资料中，并开启定期更新。",
+  "relayProfileRefresh": "从 Apple Health 更新",
+  "relayProfilePeriodic": "定期从 Apple Health 更新",
+  "relayProfileEmpty": "未收到数据。你可以手动输入。",
+  "relayProfileReadFailed": "无法读取 Apple Health 数据，请重试。",
+  "relayProfileStopFailed": "更新已暂停。请再次轻点开关以保存更改。",
   "relayBeforePairing": "配对前须知",
   "relayDirectWarning": "如果手环已与 WHOOP 应用断开连接，请勿为同步而重新连接。自动固件更新可能会阻止访问数据。如果 WHOOP 已在同步，请等同步完成后再配对。\n\nRelaySync 会直接同步，不再提供伴侣应用模式。WHOOP 5.0 和 MG 可能在 WHOOP 应用收到数据前清除手环中已保存的批次。",
   "relayLegacyNotice": "应用内的历史记录从今天重新开始。1.x 版的历史记录不会出现在 RelaySync 中。已存入 Apple 健康的数据仍会保留在那里。\n\n手环仍可能发送之前的测量数据。如果旧文件还在这台 iPhone 上，你可以在“设置”→“备份”中导出它们。",
