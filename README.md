@@ -6,14 +6,14 @@ Connect a WHOOP strap over Bluetooth, see your readings on your iPhone and
 choose what to send to Apple Health for apps like Bevel. RelaySync is free.
 You don't need a RelaySync account, a server or a subscription to RelaySync.
 
-**2.5.3 is built on OpenStrap Edge.** The app uses [OpenStrap Edge](https://github.com/OpenStrap/edge)
+**2.5.4 is built on OpenStrap Edge.** The app uses [OpenStrap Edge](https://github.com/OpenStrap/edge)
 for Bluetooth, storage and on-device analysis, with a Flutter interface and
 native iOS integrations (including a native Liquid Glass tab bar, HealthKit
 bridges, background Bluetooth restore and native iOS pickers). It no longer
 uses the NOOP Swift packages from 1.x.
 
 - **TestFlight Public Beta:** Join [RelaySynced on TestFlight](https://testflight.apple.com/join/GDs62UXV) (uses the original **RelaySynced** listing; update via **TestFlight → RelaySynced → Update**).
-- **Sideloading:** Download the unsigned `.ipa` for **v2.5.3** from [GitHub Releases](https://github.com/jakemoura/relaysync/releases/latest) and re-sign with SignTools using a profile with HealthKit and App Groups (`group.com.jakemoura.relaysync.shared`).
+- **Sideloading:** Download the unsigned `.ipa` for **v2.5.4** from [GitHub Releases](https://github.com/jakemoura/relaysync/releases/latest) and re-sign with SignTools using a profile with HealthKit and App Groups (`group.com.jakemoura.relaysync.shared`).
 
 [Upgrading from 1.x](#upgrading-from-1x) · [Setup](#setup) · [Apple Health](#apple-health-and-bevel) · [Build from source](#build-from-source) · [Privacy](PRIVACY.md)
 
@@ -27,11 +27,11 @@ Your strap may still supply earlier readings when you sync.
 Update in place rather than uninstalling. Pairing, alarms and sharing choices
 don't transfer from 1.x. Choose what to share again during setup.
 
-If the 1.x database is still on this iPhone, use **Settings → Backup →
+If the 1.x database is still on this iPhone, use **Settings → Backup & Debug →
 Export 1.x data**. Choose a passphrase, save the encrypted ZIP privately
 and keep the passphrase separately. Use an AES-compatible ZIP reader.
 Neither this archive nor a 1.x diagnostic ZIP is a 2.5 restore file.
-For a new 2.5 copy use **Settings → Backup → Export** instead.
+For a new 2.5 copy use **Settings → Backup & Debug → Export** instead.
 
 The old Apple Health entries stay in place. When sharing is enabled,
 RelaySync checks its own earlier writes before sending past readings.
@@ -42,7 +42,7 @@ overlapping readings do not block sharing.
 The public beta uses the original **RelaySynced** listing in TestFlight
 ([join Public Beta](https://testflight.apple.com/join/GDs62UXV)).
 When an update is available, use **TestFlight → RelaySynced → Update**.
-For sideloading, use the **v2.5.3** unsigned `.ipa` under [GitHub Releases](https://github.com/jakemoura/relaysync/releases/latest) — older downloads labeled 1.x contain the previous Swift app, not this rewrite.
+For sideloading, use the **v2.5.4** unsigned `.ipa` under [GitHub Releases](https://github.com/jakemoura/relaysync/releases/latest) — older downloads labeled 1.x contain the previous Swift app, not this rewrite.
 
 **Strap history works differently.** There is no Companion App Mode.
 On WHOOP 5.0 and MG, confirming a saved batch can let the strap
@@ -77,14 +77,27 @@ again on the next launch.
 You can revisit these choices in **Settings**. The app also includes local
 backup, import and app lock. Keep exports private: they can contain health data.
 
-## What's new in 2.5.3
+## What's new in 2.5.4
 
-- **End Sleep while Preliminary:** **End Sleep** now appears whenever today's
-  Overnight card is **Preliminary** with a detected sleep window — even while
-  still resting in bed (`night_in_progress`) — so you can confirm wake-up and
-  unlock SDNN, skin temperature, SpO₂ and Apple Health sleep export without
-  waiting for an hour of post-wake data, while keeping all incomplete-transfer
-  safety guards intact.
+- **Morning Preliminary sleep lock fixed:** Normal unpruned morning syncs that
+  refine sleep duration after you wake up now settle cleanly out of
+  **Preliminary** instead of locking the day in a disputed state, and mornings
+  already stuck in Preliminary auto-recover on launch — unlocking overnight HRV
+  (RMSSD & SDNN), skin temperature, blood oxygen, **End Sleep** and Apple
+  Health export while keeping pruning and failure safety guards intact.
+- **WHOOP 5.0 blood oxygen (SpO₂) reliability:** Fixed SpO₂ capture drops when
+  history begins before observer readiness, when intermediate metadata/padding
+  frames arrive, or when an individual page has a counter gap or short replay
+  (preserving clean bursts without weakening trim or competing-client safety).
+- **Backup & Debug → Collect logs:** Renamed **Settings → Backup** to
+  **Backup & Debug** across all 10 locales and added a local-only
+  **Diagnostics → Collect logs** action that packages sync logs, device details
+  and local app events into an unencrypted ZIP via the iOS Share Sheet after
+  explicit pre-share disclosure (no health database, no automatic upload).
+- **End Sleep while Preliminary (2.5.3):** **End Sleep** appears on today's
+  **Preliminary** Overnight card once a non-future wake edge is detected and no
+  sync is active, letting you confirm wake-up early without waiting for an hour
+  of post-wake data.
 - **Settings feedback link (2.5.2):** Added **Feedback → Report an issue** at
   the bottom of **Settings**, opening [GitHub Issues](https://github.com/jakemoura/relaysync/issues)
   in a browser or app without sending health data or telemetry.
@@ -212,7 +225,7 @@ are not exposed in RelaySync.
 
 ## Source and attribution
 
-RelaySync 2.5.3 is a modified fork of [OpenStrap Edge at f1bfd8d](https://github.com/OpenStrap/edge/tree/f1bfd8dd88ab9babca7c787951ece4001fd91551),
+RelaySync 2.5.4 is a modified fork of [OpenStrap Edge at f1bfd8d](https://github.com/OpenStrap/edge/tree/f1bfd8dd88ab9babca7c787951ece4001fd91551),
 updated January 2, 2027. The current code is licensed under the
 [GNU AGPL v3](LICENSE). See [NOTICE](NOTICE), [asset and data credits](NOTICE.md)
 and [trademarks](TRADEMARKS.md). Third-party assets retain their own licenses.
