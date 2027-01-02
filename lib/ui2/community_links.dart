@@ -7,6 +7,7 @@ import 'package:flutter_svg/flutter_svg.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 const kGithubUrl = 'https://github.com/OpenStrap/edge';
+const kRelaySyncIssuesUrl = 'https://github.com/jakemoura/relaysync/issues';
 const kRedditUrl = 'https://www.reddit.com/r/OpenStrap/';
 const kDiscordUrl = 'https://discord.gg/dUXds5MWkd';
 const kSponsorUrl = 'https://github.com/sponsors/abdulsaheel';

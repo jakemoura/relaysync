@@ -17,7 +17,9 @@ import 'profile.dart' show SetRow, goto, settingsGroup;
 import 'settings.dart' show toggleAppLock;
 
 class RelaySettings extends StatelessWidget {
-  const RelaySettings({super.key});
+  const RelaySettings({super.key, this.openExternalUrl});
+
+  final Future<bool> Function(Uri)? openExternalUrl;
 
   @override
   Widget build(BuildContext context) => RelayGlass.page(context, _content);
@@ -38,7 +40,7 @@ class RelaySettings extends StatelessWidget {
             ),
             Expanded(
               child: ListView(
-                padding: EdgeInsets.fromLTRB(S.x4, S.x2, S.x4, S.x10 + MediaQuery.paddingOf(context).bottom),
+                padding: const EdgeInsets.fromLTRB(S.x4, S.x2, S.x4, S.x10),
                 children: [
                   settingsGroup(context, l.settingsGroupGeneral, [
                     SetRow(
@@ -116,12 +118,90 @@ class RelaySettings extends StatelessWidget {
                       ),
                     ),
                   ]),
+                  const SizedBox(height: S.x5),
+                  _FeedbackGroup(openExternalUrl),
                 ],
               ),
             ),
           ],
         ),
       ),
+    );
+  }
+}
+
+class _FeedbackGroup extends StatefulWidget {
+  const _FeedbackGroup(this.openExternalUrl);
+
+  final Future<bool> Function(Uri)? openExternalUrl;
+
+  @override
+  State<_FeedbackGroup> createState() => _FeedbackGroupState();
+}
+
+class _FeedbackGroupState extends State<_FeedbackGroup> {
+  int _attempt = 0;
+  bool _failed = false;
+
+  Future<void> _openIssues() async {
+    final attempt = ++_attempt;
+    if (_failed) setState(() => _failed = false);
+    final launch = widget.openExternalUrl;
+    bool opened;
+    try {
+      opened = launch == null
+          ? await open3rdPartyLink(kRelaySyncIssuesUrl)
+          : await launch(Uri.parse(kRelaySyncIssuesUrl));
+    } catch (_) {
+      opened = false;
+    }
+    if (!mounted || attempt != _attempt || opened) return;
+    setState(() => _failed = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || attempt != _attempt || !_failed) return;
+      Scrollable.ensureVisible(
+        context,
+        alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+      );
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = AppLocalizations.of(context)!;
+    final p = P.of(context);
+    final row = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Semantics(
+          container: true,
+          child: SetRow(
+            LucideIcons.messageSquareText,
+            C.blue,
+            l.settingsReportIssueRowTitle,
+            sub: l.relayFeedbackSub,
+            external: true,
+            onTap: _openIssues,
+          ),
+        ),
+        if (_failed)
+          Semantics(
+            container: true,
+            liveRegion: true,
+            child: Padding(
+              padding: const EdgeInsets.only(bottom: S.x3),
+              child: Text(
+                l.relayFeedbackOpenFailed,
+                style: F.cap.copyWith(color: p.on(C.red)),
+              ),
+            ),
+          ),
+      ],
+    );
+    // Include the overlaid SignalBar in the bounds revealed by ensureVisible.
+    return Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.paddingOf(context).bottom),
+      child: settingsGroup(context, l.settingsGroupFeedback, [row]),
     );
   }
 }

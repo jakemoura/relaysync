@@ -12373,6 +12373,18 @@
   "@settingsGroupYourData": {
     "description": "Settings group heading for export/backup/health-write rows"
   },
+  "settingsGroupFeedback": "Feedback",
+  "@settingsGroupFeedback": {
+    "description": "RelaySync Settings heading for the external issue link."
+  },
+  "relayFeedbackSub": "Opens GitHub Issues in a browser or app without sending health data",
+  "@relayFeedbackSub": {
+    "description": "Subtitle for the RelaySync link, not the upstream report form."
+  },
+  "relayFeedbackOpenFailed": "Couldn’t open GitHub. Tap again to retry.",
+  "@relayFeedbackOpenFailed": {
+    "description": "Inline alert when the external issue link cannot open."
+  },
   "settingsExportBackupImportRowTitle": "Export, backup, import",
   "@settingsExportBackupImportRowTitle": {
     "description": "Settings row title opening the data screen"
